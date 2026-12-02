@@ -1,11 +1,12 @@
-use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
+use rune::{El, ScrollSpec, TextEdit, Tx, col, icon, row, text};
 use rune_kit::ScrollBar;
 
 use crate::avatars::providers::{GITHUB, GITLAB, is_builtin};
 use crate::state::AppState;
 
 use super::{
-    Theme, ghost_btn, labeled_field, plain_input, raised_btn, styled_input, ui_font, wrap_input_box,
+    ICON_CHECK, Theme, ghost_btn, labeled_field, plain_input, raised_btn, styled_input, ui_font,
+    wrap_input_box,
 };
 
 const GITHUB_TOKEN_URL: &str =
@@ -96,6 +97,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
                 theme,
                 &editor.custom_token,
                 "integration-custom-token",
+                "Paste access token",
                 |s| &mut s.integration_editor.custom_token,
             ),
         ));
@@ -204,17 +206,22 @@ fn hosted(
     }
     let pane = section(theme, label).child(account_row);
     let enabled = !s.integration_editor.busy;
+    let has_token = account.is_some();
     let mut actions = row().gap(8.0).center_y().child(button(
         theme,
         format!("integration-save-{host}"),
-        "Save token",
+        if has_token {
+            "Replace token"
+        } else {
+            "Save token"
+        },
         enabled && !edit.text.trim().is_empty(),
         move |s, tx| {
             tx.blur();
             s.save_avatar_integration(Some(host));
         },
     ));
-    if account.is_some() {
+    if has_token {
         actions = actions.child(button(
             theme,
             format!("integration-remove-{host}"),
@@ -235,6 +242,11 @@ fn hosted(
                 theme,
                 edit,
                 &format!("integration-token-{host}"),
+                if has_token {
+                    "Paste replacement token"
+                } else {
+                    "Paste access token"
+                },
                 on_edit,
             )))
             .child(actions),
@@ -253,25 +265,36 @@ fn section(theme: &Theme, title: &str) -> El {
 }
 
 fn status(theme: &Theme, account: Option<&str>) -> El {
-    text(account.map_or_else(
-        || "Public repositories".to_owned(),
-        |name| format!("Connected as {name}"),
-    ))
-    .font(ui_font(12.0, 400.0))
-    .color(theme.text_dim)
-    .truncate()
+    if let Some(name) = account {
+        row()
+            .gap(5.0)
+            .center_y()
+            .child(icon(&ICON_CHECK, 12.0).color(theme.green).a11y_hidden())
+            .child(
+                text(format!("Token saved for {name}"))
+                    .font(ui_font(12.0, 600.0))
+                    .color(theme.green)
+                    .truncate(),
+            )
+    } else {
+        text("Public repositories")
+            .font(ui_font(12.0, 400.0))
+            .color(theme.text_dim)
+            .truncate()
+    }
 }
 
 fn token_input(
     theme: &'static Theme,
     edit: &TextEdit,
     key: &str,
+    placeholder: &'static str,
     on_edit: impl for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + 'static,
 ) -> El {
     wrap_input_box(
         theme,
         edit.focused,
-        plain_input(edit, "Paste access token", "Access token", true, on_edit)
+        plain_input(edit, placeholder, "Access token", true, on_edit)
             .secure()
             .build(&theme.kit)
             .key(key),

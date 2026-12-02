@@ -762,7 +762,13 @@ fn scene_settings(s: &mut AppState) {
     let tab = match std::env::var("GITSQUID_SETTINGS_TAB").as_deref() {
         Ok("profiles") => SettingsTab::Profiles,
         Ok("groups") => SettingsTab::Groups,
-        Ok("integrations") => SettingsTab::Integrations,
+        Ok("integrations") => {
+            s.config.avatar_integrations.insert(
+                avatars::providers::GITHUB.into(),
+                Some("papertrail-demo".into()),
+            );
+            SettingsTab::Integrations
+        }
         _ => SettingsTab::General,
     };
     let first = s.config.profiles.first().cloned();
