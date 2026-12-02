@@ -18,6 +18,7 @@ use super::theme::{
 
 const ROW_H: f32 = 30.0;
 const REF_LABEL_H: f32 = 24.0;
+const REF_ICON_SIZE: f32 = 18.0;
 const BRANCH_COL_W: f32 = 172.0;
 const LANE_SPACING: f32 = 24.0;
 const LANE_OFFSET_X: f32 = 20.0;
@@ -125,18 +126,18 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
                 s.select_commit(commit.clone());
             });
         if reference.is_head {
-            item = item.child(icon(&ICON_CHECK, 11.0).color(theme.graph.head_mark));
+            item = item.child(icon(&ICON_CHECK, REF_ICON_SIZE).color(theme.graph.head_mark));
         }
         item = item
             .child(ref_label_text(reference, fg).wrap_anywhere())
-            .child(icon(glyph, 12.0).color(fg));
+            .child(icon(glyph, REF_ICON_SIZE).color(fg));
         if is_primary && let Some(remote) = remote {
             let remote_icon = row()
                 .key(format!("graph-folded-{}", remote.full_name))
-                .size(15.0, 18.0)
+                .size(REF_ICON_SIZE, REF_ICON_SIZE)
                 .center()
                 .label(remote.remote.as_deref().unwrap_or(&remote.name))
-                .child(icon(&ICON_REMOTE, 12.0).color(fg));
+                .child(icon(&ICON_REMOTE, REF_ICON_SIZE).color(fg));
             item = item.child(super::with_ref_context_menu(remote_icon, remote, true));
         }
         if reference.kind != RefKind::Tag && !reference.is_head {
@@ -730,7 +731,7 @@ fn build_branch_cell(
                 pill = pill.group_opacity(0.0, 1.0);
             }
             if ghost.is_head {
-                pill = pill.child(icon(&ICON_CHECK, 11.0).color(theme.cyan.alpha(0.45)));
+                pill = pill.child(icon(&ICON_CHECK, REF_ICON_SIZE).color(theme.cyan.alpha(0.45)));
             }
             pill = pill
                 .child(
@@ -741,7 +742,7 @@ fn build_branch_cell(
                         .min_w(0.0)
                         .truncate(),
                 )
-                .child(icon(ic, 11.5).color(theme.graph.ref_text.alpha(0.45)));
+                .child(icon(ic, REF_ICON_SIZE).color(theme.graph.ref_text.alpha(0.45)));
             return (base.child(pill), None);
         }
         return (base, None);
@@ -796,15 +797,15 @@ fn build_branch_cell(
         .max_w(BRANCH_COL_W - 36.0);
 
     if primary.is_head {
-        pill = pill.child(icon(&ICON_CHECK, 11.0).color(theme.graph.head_mark));
+        pill = pill.child(icon(&ICON_CHECK, REF_ICON_SIZE).color(theme.graph.head_mark));
     }
 
     pill = pill
         .child(ref_label_text(primary, pill_fg).truncate())
-        .child(icon(ic, 12.0).color(pill_fg));
+        .child(icon(ic, REF_ICON_SIZE).color(pill_fg));
 
     if remote.is_some() {
-        pill = pill.child(icon(&ICON_REMOTE, 11.5).color(pill_fg));
+        pill = pill.child(icon(&ICON_REMOTE, REF_ICON_SIZE).color(pill_fg));
     }
 
     if primary.kind != RefKind::Tag && !primary.is_head {
