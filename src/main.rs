@@ -1138,6 +1138,21 @@ mod tests {
     }
 
     #[test]
+    fn creating_a_tag_accepts_typing_without_clicking_the_name_field() {
+        let mut rt = runtime(fixture_state(false, true));
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        let sha = rt.state.repo.as_ref().unwrap().head_sha.as_ref().unwrap();
+        let (x, y) = rt.find(&format!("gr-{sha}")).unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(FRAME);
+        click(&mut rt, "commit-create-tag");
+        press(&mut rt, Key::Text("v".into()));
+        assert_eq!(rt.state.dialog_input1.text, "v");
+    }
+
+    #[test]
     fn destructive_ref_actions_wait_for_confirmation() {
         let (worker, jobs) = std::sync::mpsc::channel();
         let mut state = fixture_state(false, true);

@@ -460,14 +460,16 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                 )
                 .item(
                     MenuItem::new("Create tag here...")
+                        .key("commit-create-tag")
                         .icon(&ICON_TAG)
-                        .on_select(move |s: &mut AppState| {
+                        .on_select_tx(move |s: &mut AppState, tx| {
                             s.context_menu = None;
                             s.dialog_input1 = TextEdit::default();
                             s.dialog_input2 = TextEdit::default();
                             s.modal = Some(ModalState::CreateTag {
                                 target_sha: s_tag.clone(),
                             });
+                            tx.focus_when_shown("tag-name-input", true);
                         }),
                 )
                 .item(git_item("Checkout this commit", GitOpRequest::Checkout(sha.clone())))
@@ -794,6 +796,11 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             let t1 = target_sha.clone();
             let t2 = target_sha.clone();
             let short = &target_sha[..target_sha.len().min(7)];
+            let name_input = plain_input(&s.dialog_input1, "v1.0.0", "Tag name", true, |s| {
+                &mut s.dialog_input1
+            })
+            .build(&theme.kit)
+            .key("tag-name-input");
             ModalShell::new("dlg-tag", "Create tag")
                 .width(440.0)
                 .lead_icon(&ICON_TAG, theme.ui_accent())
@@ -813,14 +820,11 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                                 .color(theme.text_dim),
                         ),
                 )
-                .child(modal_text_field(
+                .child(labeled_field(
                     theme,
-                    &s.dialog_input1,
                     "Tag name",
                     None,
-                    "v1.0.0",
-                    true,
-                    |s: &mut AppState| &mut s.dialog_input1,
+                    wrap_input_box(theme, s.dialog_input1.focused, name_input),
                 ))
                 .child(modal_text_field_submit(
                     theme,
