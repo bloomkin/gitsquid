@@ -363,21 +363,82 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
         Some(IntegrationRemoval::Token(target)) if target == host
     );
 
-    let icon_tile = row()
+    let can_remove = spec.removable_host || has_token;
+    let confirming_header = confirming_host || (!spec.removable_host && confirming_token);
+    let brand_color = if spec.removable_host {
+        theme.text_dim
+    } else {
+        theme.text
+    };
+    let base_tile = row()
         .size(32.0, 32.0)
         .radius(6.0)
         .fill(if is_editing { theme.canvas } else { theme.panel })
-        .border(1.0, theme.border)
-        .center()
-        .child(
-            icon(spec.icon, 15.5)
-                .color(if spec.removable_host {
-                    theme.text_dim
+        .border(1.0, theme.border);
+
+    let icon_tile = if confirming_header {
+        let mut tile = base_tile
+            .key(format!("integration-remove-{host}"))
+            .role("button")
+            .label("Cancel removal")
+            .focusable(!busy)
+            .fill(theme.red.alpha(0.16))
+            .border(1.0, theme.red.alpha(0.5))
+            .center()
+            .child(icon(&ICON_TRASH, 14.5).color(theme.red).a11y_hidden());
+        if !busy {
+            tile = tile
+                .hover_fill(theme.red.alpha(0.22))
+                .on_press(|s: &mut AppState| s.arm_integration_removal(None));
+        } else {
+            tile = tile.opacity(0.5);
+        }
+        tile
+    } else if can_remove && !busy {
+        let remove_label = if spec.removable_host {
+            "Remove host"
+        } else {
+            "Remove token"
+        };
+        let remove_host = host.to_owned();
+        let removable_host = spec.removable_host;
+        base_tile
+            .key(format!("integration-remove-{host}"))
+            .role("button")
+            .label(remove_label)
+            .focusable(true)
+            .hover_group()
+            .hover_fill(theme.red.alpha(0.14))
+            .hover_border(theme.red.alpha(0.45))
+            .press_fill(theme.red.alpha(0.22))
+            .press_border(theme.red.alpha(0.65))
+            .on_press(move |s: &mut AppState| {
+                let removal = if removable_host {
+                    IntegrationRemoval::Host(remove_host.clone())
                 } else {
-                    theme.text
-                })
-                .a11y_hidden(),
-        );
+                    IntegrationRemoval::Token(remove_host.clone())
+                };
+                s.arm_integration_removal(Some(removal));
+            })
+            .child(
+                row()
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .center()
+                    .group_opacity(1.0, 0.0)
+                    .child(icon(spec.icon, 15.5).color(brand_color).a11y_hidden()),
+            )
+            .child(
+                row()
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .center()
+                    .group_opacity(0.0, 1.0)
+                    .child(icon(&ICON_TRASH, 14.5).color(theme.red).a11y_hidden()),
+            )
+    } else {
+        base_tile
+            .center()
+            .child(icon(spec.icon, 15.5).color(brand_color).a11y_hidden())
+    };
 
     let mut title_line = row().w_full().gap(8.0).center_y().child(
         text(spec.title)
@@ -415,8 +476,14 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
         .child(title_line)
         .child(status_line);
 
-    let mut actions = row().gap(6.0).center_y();
-    if confirming_host || (!spec.removable_host && confirming_token) {
+    let mut header = row()
+        .w_full()
+        .gap(12.0)
+        .center_y()
+        .child(icon_tile)
+        .child(info);
+
+    if confirming_header {
         let confirm_label = if confirming_host {
             "Remove host"
         } else {
@@ -433,7 +500,7 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
         .role("button")
         .label(confirm_label)
         .focusable(!busy)
-        .h(26.0)
+        .h(28.0)
         .px(10.0);
         if !busy {
             confirm = confirm.on_press(move |s: &mut AppState| {
@@ -452,84 +519,39 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
         .role("button")
         .label("Cancel")
         .focusable(!busy)
-        .h(26.0);
+        .h(28.0);
         if !busy {
             cancel = cancel.on_press(|s: &mut AppState| s.arm_integration_removal(None));
         } else {
             cancel = cancel.opacity(0.5);
         }
 
-        actions = actions.child(confirm).child(cancel);
-    } else {
-        if !is_editing {
-            let edit_label = if has_token { "Replace" } else { "Add token" };
-            let edit_host = host.to_owned();
-            let mut edit_btn = raised_btn(
-                theme,
-                format!("integration-edit-{host}"),
-                edit_label,
-                12.0,
-            )
-            .role("button")
-            .label(edit_label)
-            .focusable(!busy)
-            .h(26.0)
-            .px(10.0);
-            if !busy {
-                edit_btn = edit_btn.on_press_tx(move |s: &mut AppState, tx| {
-                    s.edit_integration_token(Some(edit_host.clone()));
-                    tx.scroll_into_view(format!("integration-host-{edit_host}"));
-                    tx.focus_when_shown("integration-edit-token-input", true);
-                });
-            } else {
-                edit_btn = edit_btn.opacity(0.5);
-            }
-            actions = actions.child(edit_btn);
+        header = header.child(row().gap(6.0).center_y().child(confirm).child(cancel));
+    } else if !is_editing {
+        let edit_label = if has_token { "Replace" } else { "Add token" };
+        let edit_host = host.to_owned();
+        let mut edit_btn = raised_btn(
+            theme,
+            format!("integration-edit-{host}"),
+            edit_label,
+            12.5,
+        )
+        .role("button")
+        .label(edit_label)
+        .focusable(!busy)
+        .h(28.0)
+        .px(11.0);
+        if !busy {
+            edit_btn = edit_btn.on_press_tx(move |s: &mut AppState, tx| {
+                s.edit_integration_token(Some(edit_host.clone()));
+                tx.scroll_into_view(format!("integration-host-{edit_host}"));
+                tx.focus_when_shown("integration-edit-token-input", true);
+            });
+        } else {
+            edit_btn = edit_btn.opacity(0.5);
         }
-
-        if spec.removable_host || has_token {
-            let remove_label = if spec.removable_host {
-                "Remove host"
-            } else {
-                "Remove token"
-            };
-            let remove_host = host.to_owned();
-            let removable_host = spec.removable_host;
-            let mut trash = row()
-                .key(format!("integration-remove-{host}"))
-                .role("button")
-                .label(remove_label)
-                .focusable(!busy)
-                .size(26.0, 26.0)
-                .radius(4.0)
-                .center()
-                .child(icon(&ICON_TRASH, 13.0).color(theme.text_muted).a11y_hidden());
-            if !busy {
-                trash = trash
-                    .hover(theme.red.alpha(0.16))
-                    .press(theme.red.alpha(0.24))
-                    .on_press(move |s: &mut AppState| {
-                        let removal = if removable_host {
-                            IntegrationRemoval::Host(remove_host.clone())
-                        } else {
-                            IntegrationRemoval::Token(remove_host.clone())
-                        };
-                        s.arm_integration_removal(Some(removal));
-                    });
-            } else {
-                trash = trash.opacity(0.5);
-            }
-            actions = actions.child(trash);
-        }
+        header = header.child(edit_btn);
     }
-
-    let header = row()
-        .w_full()
-        .gap(12.0)
-        .center_y()
-        .child(icon_tile)
-        .child(info)
-        .child(actions);
 
     let mut container = col()
         .key(format!("integration-host-{host}"))
@@ -555,7 +577,7 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
                 confirming_token,
             ));
     } else {
-        container = container.pl(14.0).pr(12.0).py(11.0).child(header);
+        container = container.py(11.0).child(header);
     }
 
     container
