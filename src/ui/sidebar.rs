@@ -6,7 +6,7 @@ use rune::{
 };
 use rune_kit::ScrollBar;
 
-use crate::config::repo_display_name;
+use crate::config::{SidebarSections, repo_display_name};
 use crate::git::{GitOpRequest, RefInfo, SubmoduleState};
 use crate::state::{
     ActiveDivider, AppState, ContextMenuState, ContextTarget, MAX_SECTION_HEIGHT,
@@ -84,6 +84,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 .child(icon(&ICON_SIDEBAR, 13.5).color(theme.text_dim)),
         );
 
+    let open = s.config.sidebar_sections;
     let mut sections: Vec<SidebarSection> = Vec::new();
     let mut push_section =
         |id: SidebarSectionId, sec_key: &'static str, expanded: bool, hdr: El, items: Vec<El>| {
@@ -98,7 +99,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
 
     // 1. LOCAL BRANCHES
     let local_refs: Vec<&RefInfo> = repo.local_branches().collect();
-    let local_items = if s.sections.local {
+    let local_items = if open.local {
         let mut tree = BranchFolder::default();
         for r in &local_refs {
             let parts: Vec<&str> = r.name.split('/').collect();
@@ -111,23 +112,23 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     push_section(
         SidebarSectionId::Local,
         "local",
-        s.sections.local,
+        open.local,
         section_header(
             theme,
             "sec-local",
             &ICON_LAPTOP,
             "LOCAL",
             local_refs.len(),
-            s.sections.local,
+            open.local,
             None,
-            |s| s.sections.local = !s.sections.local,
+            |open| open.local = !open.local,
         ),
         local_items,
     );
 
     // 2. REMOTE BRANCHES
     let mut remote_items = Vec::new();
-    if s.sections.remote {
+    if open.remote {
         let mut by_remote: BTreeMap<&str, Vec<&RefInfo>> = BTreeMap::new();
         for rem in &repo.remotes {
             by_remote.entry(rem.name.as_str()).or_default();
@@ -200,20 +201,20 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     push_section(
         SidebarSectionId::Remote,
         "remote",
-        s.sections.remote,
+        open.remote,
         section_header(
             theme,
             "sec-remote",
             &ICON_REMOTE,
             "REMOTE",
             repo.remotes.len(),
-            s.sections.remote,
+            open.remote,
             Some(("add-remote-btn", |s: &mut AppState| {
                 s.dialog_input1 = rune::TextEdit::default();
                 s.dialog_input2 = rune::TextEdit::default();
                 s.modal = Some(ModalState::AddRemote);
             })),
-            |s| s.sections.remote = !s.sections.remote,
+            |open| open.remote = !open.remote,
         ),
         remote_items,
     );
@@ -221,7 +222,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     // 3. STASHES (shown when repository has stashes)
     if !repo.stashes.is_empty() {
         let mut stash_items = Vec::new();
-        if s.sections.stashes {
+        if open.stashes {
             for st in &repo.stashes {
                 let sel_ctx = st.selector.clone();
                 let sha_ctx = st.sha.clone();
@@ -268,16 +269,16 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         push_section(
             SidebarSectionId::Stashes,
             "stashes",
-            s.sections.stashes,
+            open.stashes,
             section_header(
                 theme,
                 "sec-stashes",
                 &ICON_STASH,
                 "STASHES",
                 repo.stashes.len(),
-                s.sections.stashes,
+                open.stashes,
                 None,
-                |s| s.sections.stashes = !s.sections.stashes,
+                |open| open.stashes = !open.stashes,
             ),
             stash_items,
         );
@@ -287,7 +288,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     let tag_count = repo.tags().count();
     if tag_count > 0 {
         let mut tag_items = Vec::new();
-        if s.sections.tags {
+        if open.tags {
             for t in repo.tags() {
                 let tname = t.name.clone();
                 let sha = t.target_sha.clone();
@@ -323,16 +324,16 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         push_section(
             SidebarSectionId::Tags,
             "tags",
-            s.sections.tags,
+            open.tags,
             section_header(
                 theme,
                 "sec-tags",
                 &ICON_TAG,
                 "TAGS",
                 tag_count,
-                s.sections.tags,
+                open.tags,
                 None,
-                |s| s.sections.tags = !s.sections.tags,
+                |open| open.tags = !open.tags,
             ),
             tag_items,
         );
@@ -340,7 +341,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
 
     // 5. WORKTREES
     let mut wt_items = Vec::new();
-    if s.sections.worktrees {
+    if open.worktrees {
         for wt in &repo.worktrees {
             let dir_name = repo_display_name(&wt.path);
             let branch_lbl = wt.branch.as_deref().unwrap_or("detached").to_string();
@@ -395,28 +396,28 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     push_section(
         SidebarSectionId::Worktrees,
         "worktrees",
-        s.sections.worktrees,
+        open.worktrees,
         section_header(
             theme,
             "sec-worktrees",
             &ICON_WORKTREE,
             "WORKTREES",
             repo.worktrees.len(),
-            s.sections.worktrees,
+            open.worktrees,
             Some(("add-wt-btn", |s: &mut AppState| {
                 s.dialog_input1 = rune::TextEdit::default();
                 s.dialog_input2 = rune::TextEdit::default();
                 s.dialog_flag = true;
                 s.modal = Some(ModalState::AddWorktree);
             })),
-            |s| s.sections.worktrees = !s.sections.worktrees,
+            |open| open.worktrees = !open.worktrees,
         ),
         wt_items,
     );
 
     // 6. SUBMODULES
     let mut sub_items = Vec::new();
-    if s.sections.submodules {
+    if open.submodules {
         let repo_root = repo.path.clone();
         for sm in &repo.submodules {
             let dot_color = match sm.state {
@@ -470,20 +471,20 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     push_section(
         SidebarSectionId::Submodules,
         "submodules",
-        s.sections.submodules,
+        open.submodules,
         section_header(
             theme,
             "sec-submodules",
             &ICON_SUBMODULE,
             "SUBMODULES",
             repo.submodules.len(),
-            s.sections.submodules,
+            open.submodules,
             Some(("add-sub-btn", |s: &mut AppState| {
                 s.dialog_input1 = rune::TextEdit::default();
                 s.dialog_input2 = rune::TextEdit::default();
                 s.modal = Some(ModalState::AddSubmodule);
             })),
-            |s| s.sections.submodules = !s.sections.submodules,
+            |open| open.submodules = !open.submodules,
         ),
         sub_items,
     );
@@ -636,7 +637,7 @@ fn build_collapsed_rail(theme: &'static Theme, s: &AppState) -> El {
                      ic: &'static Icon,
                      count: usize,
                      label: &'static str,
-                     on_tap: fn(&mut AppState)| {
+                     on_tap: fn(&mut SidebarSections)| {
         col()
             .key(key)
             .w(36.0)
@@ -648,7 +649,8 @@ fn build_collapsed_rail(theme: &'static Theme, s: &AppState) -> El {
             .label(label)
             .on_press(move |s: &mut AppState| {
                 s.sidebar_collapsed = false;
-                on_tap(s);
+                on_tap(&mut s.config.sidebar_sections);
+                s.save_config();
             })
             .child(icon(ic, 15.5).color(theme.text_dim))
             .child(
@@ -678,23 +680,23 @@ fn build_collapsed_rail(theme: &'static Theme, s: &AppState) -> El {
                 .on_press(|s: &mut AppState| s.sidebar_collapsed = false)
                 .child(icon(&ICON_CHEVRON_RIGHT, 13.0).color(theme.text_dim)),
         )
-        .child(rail_item("rail-local", &ICON_BRANCH, local_n, "Local branches", |s| {
-            s.sections.local = true
+        .child(rail_item("rail-local", &ICON_BRANCH, local_n, "Local branches", |open| {
+            open.local = true
         }))
-        .child(rail_item("rail-remote", &ICON_REMOTE, remote_n, "Remotes", |s| {
-            s.sections.remote = true
+        .child(rail_item("rail-remote", &ICON_REMOTE, remote_n, "Remotes", |open| {
+            open.remote = true
         }))
-        .child(rail_item("rail-stash", &ICON_STASH, stash_n, "Stashes", |s| {
-            s.sections.stashes = true
+        .child(rail_item("rail-stash", &ICON_STASH, stash_n, "Stashes", |open| {
+            open.stashes = true
         }))
-        .child(rail_item("rail-tag", &ICON_TAG, tag_n, "Tags", |s| {
-            s.sections.tags = true
+        .child(rail_item("rail-tag", &ICON_TAG, tag_n, "Tags", |open| {
+            open.tags = true
         }))
-        .child(rail_item("rail-wt", &ICON_WORKTREE, wt_n, "Worktrees", |s| {
-            s.sections.worktrees = true
+        .child(rail_item("rail-wt", &ICON_WORKTREE, wt_n, "Worktrees", |open| {
+            open.worktrees = true
         }))
-        .child(rail_item("rail-sub", &ICON_SUBMODULE, sub_n, "Submodules", |s| {
-            s.sections.submodules = true
+        .child(rail_item("rail-sub", &ICON_SUBMODULE, sub_n, "Submodules", |open| {
+            open.submodules = true
         }))
 }
 
@@ -706,7 +708,7 @@ fn section_header(
     count: usize,
     expanded: bool,
     add_action: Option<(&'static str, fn(&mut AppState))>,
-    on_toggle: fn(&mut AppState),
+    on_toggle: fn(&mut SidebarSections),
 ) -> El {
     let mut r = row()
         .key(key)
@@ -717,7 +719,10 @@ fn section_header(
         .gap(7.0)
         .hover(theme.row_hover)
         .center_y()
-        .on_press(on_toggle);
+        .on_press(move |s: &mut AppState| {
+            on_toggle(&mut s.config.sidebar_sections);
+            s.save_config();
+        });
     r = r.child(
         icon(
             if expanded {

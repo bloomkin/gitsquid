@@ -123,29 +123,6 @@ pub enum ActiveDivider {
     Section(SidebarSectionId),
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct SidebarSections {
-    pub local: bool,
-    pub remote: bool,
-    pub stashes: bool,
-    pub tags: bool,
-    pub worktrees: bool,
-    pub submodules: bool,
-}
-
-impl Default for SidebarSections {
-    fn default() -> Self {
-        Self {
-            local: true,
-            remote: true,
-            stashes: true,
-            tags: false,
-            worktrees: false,
-            submodules: false,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivePopover {
     GroupSwitcher,
@@ -517,7 +494,6 @@ pub struct AppState {
     pub inspector_width: f32,
     pub section_heights: [Option<f32>; 6],
     pub dragging_divider: Option<ActiveDivider>,
-    pub sections: SidebarSections,
     pub collapsed_folders: HashSet<String>,
 
     pub search_open: bool,
@@ -615,7 +591,6 @@ impl AppState {
             inspector_width: DEFAULT_INSPECTOR_WIDTH,
             section_heights: [None; 6],
             dragging_divider: None,
-            sections: SidebarSections::default(),
             collapsed_folders: HashSet::new(),
             search_open: false,
             search_query: TextEdit::default(),

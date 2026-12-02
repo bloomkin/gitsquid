@@ -258,6 +258,8 @@ pub struct AppConfig {
     pub active_group: usize,
     #[serde(default)]
     pub settings: AppSettings,
+    #[serde(default)]
+    pub sidebar_sections: SidebarSections,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<SavedWindowPlacement>,
 }
@@ -275,7 +277,31 @@ impl Default for AppConfig {
             }],
             active_group: 0,
             settings: AppSettings::default(),
+            sidebar_sections: SidebarSections::default(),
             window: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SidebarSections {
+    pub local: bool,
+    pub remote: bool,
+    pub stashes: bool,
+    pub tags: bool,
+    pub worktrees: bool,
+    pub submodules: bool,
+}
+
+impl Default for SidebarSections {
+    fn default() -> Self {
+        Self {
+            local: true,
+            remote: true,
+            stashes: true,
+            tags: false,
+            worktrees: false,
+            submodules: false,
         }
     }
 }

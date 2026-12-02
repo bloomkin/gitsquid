@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use rune::{App, AppSpec, ImageCache, Key, KeyEvent, TextEdit, Titlebar, Tx, Waker};
 
-use config::{AppConfig, AppSettings, PROFILE_COLORS, Profile, RepoGroup};
+use config::{AppConfig, PROFILE_COLORS, Profile, RepoGroup};
 use git::diff::parse_unified_diff;
 use git::graph::compute_graph;
 use git::{
@@ -322,9 +322,7 @@ fn fixture_state(with_wip: bool, bind_profile: bool) -> AppState {
         profiles,
         repo_profiles,
         groups,
-        active_group: 0,
-        settings: AppSettings::default(),
-        window: None,
+        ..AppConfig::default()
     };
 
     let c_top = "8f3fa5f6ffcd67b1";
@@ -1013,7 +1011,7 @@ mod tests {
     #[test]
     fn grouped_graph_refs_use_sidebar_menus() {
         let mut state = fixture_state(false, true);
-        state.sections.tags = true;
+        state.config.sidebar_sections.tags = true;
         let repo = state.repo.as_mut().unwrap();
         let remote = repo.refs.iter_mut().find(|r| r.full_name == "refs/remotes/origin/staging").unwrap();
         remote.target_sha.clone_from(repo.head_sha.as_ref().unwrap());
@@ -1143,7 +1141,7 @@ mod tests {
     fn destructive_ref_actions_wait_for_confirmation() {
         let (worker, jobs) = std::sync::mpsc::channel();
         let mut state = fixture_state(false, true);
-        state.sections.tags = true;
+        state.config.sidebar_sections.tags = true;
         state.worker = Some(worker);
         let mut rt = runtime(state);
         rt.on_key = Some(on_key);
@@ -1413,6 +1411,43 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_sections_remember_header_and_rail_actions_after_relaunch() {
+        let fixture = git::test_repo::TestRepo::new();
+        let config_path = std::path::Path::new(fixture.path()).join("config.json");
+        let mut state = fixture_state(false, true);
+        state.config.save_to(&config_path).unwrap();
+        state.config_path = Some(config_path.clone());
+        let repo = state.repo.clone();
+        let relaunch = || {
+            let mut state = AppState::from_config(AppConfig::load_or_init_at(&config_path, None));
+            state.config_path = Some(config_path.clone());
+            state.repo = repo.clone();
+            let mut rt = runtime(state);
+            rt.frame(0.0);
+            rt
+        };
+
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        assert!(rt.find("stash-row-0").is_some());
+        assert!(rt.find("br-local-refs/heads/master").is_some());
+        click(&mut rt, "sec-stashes");
+        click(&mut rt, "sec-local");
+        drop(rt);
+
+        let mut rt = relaunch();
+        assert!(rt.find("stash-row-0").is_none());
+        assert!(rt.find("br-local-refs/heads/master").is_none());
+        click(&mut rt, "sidebar-collapse-btn");
+        click(&mut rt, "rail-stash");
+        drop(rt);
+
+        let rt = relaunch();
+        assert!(rt.find("stash-row-0").is_some());
+        assert!(rt.find("br-local-refs/heads/master").is_none());
+    }
+
+    #[test]
     fn wip_sync_search_autofocus_and_sidebar_accordion_work_in_runtime() {
         let st = fixture_state(true, true);
         assert!(st.config_path.is_none());
@@ -1490,9 +1525,8 @@ mod tests {
 
         click(&mut rt, "sec-local");
         rt.frame(1.0);
-        assert!(
-            !rt.state.sections.local && !rt.state.sections.remote && !rt.state.sections.stashes
-        );
+        let open = rt.state.config.sidebar_sections;
+        assert!(!open.local && !open.remote && !open.stashes);
         let (_, local_y3) = rt.find("sec-local").expect("sec-local collapsed");
         let (_, remote_y3) = rt.find("sec-remote").expect("sec-remote 3");
         let (_, stashes_y3) = rt.find("sec-stashes").expect("sec-stashes 3");
