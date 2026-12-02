@@ -132,7 +132,7 @@ fn poll(s: &mut AppState, clock: f64, _: &mut Tx) -> bool {
 }
 
 fn setup_waker(s: &mut AppState, waker: Waker) {
-    s.image_cache = ImageCache::new(waker);
+    s.image_cache = std::sync::Arc::new(ImageCache::new(waker));
     s.request_missing_avatars();
 }
 
@@ -762,6 +762,7 @@ fn scene_settings(s: &mut AppState) {
     let tab = match std::env::var("GITSQUID_SETTINGS_TAB").as_deref() {
         Ok("profiles") => SettingsTab::Profiles,
         Ok("groups") => SettingsTab::Groups,
+        Ok("integrations") => SettingsTab::Integrations,
         _ => SettingsTab::General,
     };
     let first = s.config.profiles.first().cloned();
@@ -1183,6 +1184,52 @@ mod tests {
             git::GitJob::RunOp { op: git::GitOpRequest::StashDrop { selector, sha }, .. }
                 if selector == "stash@{0}" && sha == "deadbeef01"
         ));
+    }
+
+    #[test]
+    fn integration_settings_scroll_to_and_persist_anonymous_gitlab_hosts() {
+        let config_path = std::env::temp_dir().join(format!(
+            "gitsquid-integrations-test-{}.json",
+            std::process::id(),
+        ));
+        let mut state = fixture_state(false, true);
+        state.config_path = Some(config_path.clone());
+        for index in 0..5 {
+            state.config.avatar_integrations.insert(format!("host{index}.example.org"), None);
+        }
+        state.open_settings(SettingsTab::General);
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+
+        click(&mut rt, "set-tab-integrations");
+        let viewport = "settings-integrations-scroll";
+        assert_eq!(rt.scroll_at_bottom(viewport), Some(false));
+        let (x, y) = rt.find(viewport).unwrap();
+        rt.wheel(x, y, -1000.0);
+        rt.frame(FRAME);
+        assert_eq!(rt.scroll_at_bottom(viewport), Some(true));
+        click(&mut rt, "integration-custom-host");
+        for ch in "Code.Example.Org".chars() {
+            rt.key(KeyEvent {
+                key: Key::Text(ch.to_string()),
+                mods: rune::Mods::default(),
+            });
+        }
+        rt.frame(FRAME);
+        click(&mut rt, "integration-save-custom");
+        assert_eq!(
+            AppConfig::load_or_init_at(&config_path, None)
+                .avatar_integrations.get("code.example.org"),
+            Some(&None),
+        );
+
+        rt.wheel(x, y, 1000.0);
+        rt.frame(FRAME);
+        click(&mut rt, "integration-remove-code.example.org");
+        let reloaded = AppConfig::load_or_init_at(&config_path, None);
+        assert!(!reloaded.avatar_integrations.contains_key("code.example.org"));
+        assert_eq!(reloaded.avatar_integrations.len(), 5);
+        std::fs::remove_file(config_path).unwrap();
     }
 
     #[test]

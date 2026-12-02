@@ -258,6 +258,9 @@ pub struct AppConfig {
     pub active_group: usize,
     #[serde(default)]
     pub settings: AppSettings,
+    /// Hostname to validated account name. An empty account enables anonymous GitLab lookups.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub avatar_integrations: BTreeMap<String, Option<String>>,
     #[serde(default)]
     pub sidebar_sections: SidebarSections,
     #[serde(default = "default_sidebar_width")]
@@ -281,6 +284,7 @@ impl Default for AppConfig {
             }],
             active_group: 0,
             settings: AppSettings::default(),
+            avatar_integrations: BTreeMap::new(),
             sidebar_sections: SidebarSections::default(),
             sidebar_width: default_sidebar_width(),
             sidebar_section_heights: [None; 6],

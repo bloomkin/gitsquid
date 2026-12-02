@@ -1,3 +1,5 @@
+mod integrations;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -8,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use rune::{AppHandle, Image, ImageCache, Live, PointerPress, ScrollPos, TextEdit, Tx};
 
-use crate::avatars::normalize_email;
+use crate::avatars::{ProviderAvatars, normalize_email};
+use integrations::IntegrationEditor;
 
 use crate::config::{
     AppConfig, DiffViewMode, PROFILE_COLORS, Profile, SavedWindowPlacement, canonical_repo_path,
@@ -168,6 +171,7 @@ pub enum SettingsTab {
     General,
     Profiles,
     Groups,
+    Integrations,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -513,6 +517,7 @@ pub struct AppState {
     pub identity_status: HashMap<String, Result<(), String>>,
     identity_revision: Arc<identity::ProfileRevision>,
     pub settings_tab: SettingsTab,
+    pub integration_editor: IntegrationEditor,
     pub editing_profile_id: Option<String>,
     pub prof_name: TextEdit,
     pub prof_git_name: TextEdit,
@@ -533,12 +538,13 @@ pub struct AppState {
     pub graph_version: u64,
     pub diff_version: u64,
 
-    pub image_cache: ImageCache,
+    pub image_cache: Arc<ImageCache>,
     pub avatar_handle: Option<AppHandle<AppState>>,
     avatar_worker: Option<mpsc::Sender<Vec<String>>>,
     pub avatars: HashMap<String, Image>,
     pub avatar_requested: HashSet<String>,
     pub avatar_version: u64,
+    provider_avatars: ProviderAvatars,
 
     pub tab_cache: HashMap<String, CachedTabState>,
     pub tab_drag: Option<TabDragState>,
@@ -607,6 +613,7 @@ impl AppState {
             identity_status: HashMap::new(),
             identity_revision: Arc::default(),
             settings_tab: SettingsTab::General,
+            integration_editor: IntegrationEditor::default(),
             editing_profile_id: None,
             prof_name: TextEdit::default(),
             prof_git_name: TextEdit::default(),
@@ -624,12 +631,13 @@ impl AppState {
             dialog_reset_mode: ResetMode::Mixed,
             graph_version: 1,
             diff_version: 1,
-            image_cache: ImageCache::new(Arc::new(|| {})),
+            image_cache: Arc::new(ImageCache::new(Arc::new(|| {}))),
             avatar_handle: None,
             avatar_worker: None,
             avatars: HashMap::new(),
             avatar_requested: HashSet::new(),
             avatar_version: 1,
+            provider_avatars: ProviderAvatars::default(),
             tab_cache: HashMap::new(),
             tab_drag: None,
             tab_rects: Mutex::new(Vec::new()),
@@ -680,27 +688,62 @@ impl AppState {
         if key.is_empty() {
             return None;
         }
-        self.avatars.get(&key)
+        self.provider_avatars.images.get(&key)
+            .or_else(|| self.avatars.get(&key))
     }
 
     pub fn request_missing_avatars(&mut self) {
         let (Some(repo), Some(handle)) = (&self.repo, &self.avatar_handle) else {
             return;
         };
+        if !repo.sidebar_loaded {
+            return;
+        }
+        if self.provider_avatars.schedule(
+            repo,
+            &self.config.avatar_integrations,
+            handle,
+            &self.image_cache,
+        ) {
+            self.avatar_version += 1;
+        }
+        if !self.provider_avatars.has_lookup() {
+            self.request_gravatar_fallbacks();
+        }
+    }
+
+    pub fn request_gravatar_fallbacks(&mut self) {
+        let (Some(repo), Some(handle)) = (&self.repo, &self.avatar_handle) else {
+            return;
+        };
         let mut batch = Vec::new();
-        for c in &repo.commits {
-            if c.is_wip || c.stash_index.is_some() {
+        for commit in &repo.commits {
+            if commit.is_wip || commit.stash_index.is_some() {
                 continue;
             }
-            let key = normalize_email(&c.author_email);
-            if !key.is_empty() && self.avatar_requested.insert(key.clone()) {
-                batch.push(key);
+            let email = normalize_email(&commit.author_email);
+            if !email.is_empty()
+                && !self.provider_avatars.images.contains_key(&email)
+                && self.avatar_requested.insert(email.clone())
+            {
+                batch.push(email);
             }
         }
         if !batch.is_empty() {
-            let worker = self.avatar_worker.get_or_insert_with(|| crate::avatars::spawn_avatar_worker(handle.clone()));
+            let worker = self
+                .avatar_worker
+                .get_or_insert_with(|| crate::avatars::spawn_avatar_worker(handle.clone()));
             let _ = worker.send(batch);
         }
+    }
+
+    pub fn on_provider_avatars(&mut self, batch: Vec<(String, Image)>) -> bool {
+        if batch.is_empty() {
+            return false;
+        }
+        self.provider_avatars.images.extend(batch);
+        self.avatar_version += 1;
+        true
     }
 
     pub fn on_avatar_bytes(&mut self, email: String, bytes: Vec<u8>) -> bool {
@@ -1068,6 +1111,7 @@ impl AppState {
     }
 
     pub fn clear_settings_transient(&mut self) {
+        self.integration_editor.clear();
         self.settings_new_group = TextEdit::default();
         self.settings_renaming_group = None;
         self.settings_rename_group_input = TextEdit::default();
@@ -1104,6 +1148,9 @@ impl AppState {
     }
 
     pub fn select_settings_tab(&mut self, tab: SettingsTab) {
+        if tab != SettingsTab::Integrations {
+            self.integration_editor.clear();
+        }
         self.settings_renaming_group = None;
         self.settings_rename_group_input = TextEdit::default();
         self.settings_confirm_delete_profile = None;
@@ -1147,6 +1194,7 @@ impl AppState {
             || self.settings_rename_group_input.focused
             || self.dialog_input1.focused
             || self.dialog_input2.focused
+            || self.integration_editor.focused()
     }
 
     pub fn request_load_active_repo(&mut self) {
@@ -1214,6 +1262,9 @@ impl AppState {
     }
 
     fn clear_active_inspector(&mut self) {
+        if self.provider_avatars.clear() {
+            self.avatar_version += 1;
+        }
         self.inspector_read.cancel();
         self.diff_read.cancel();
         self.inspector_files.clear();
@@ -1730,6 +1781,7 @@ impl AppState {
     pub fn on_repo_sidebar_loaded(&mut self, epoch: u64, sidebar: crate::git::repo::RepoSidebar) {
         if epoch == self.load_gen && let Some(repo) = &mut self.repo {
             sidebar.apply(repo);
+            self.request_missing_avatars();
         }
     }
 

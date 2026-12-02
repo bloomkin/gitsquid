@@ -9,6 +9,8 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "c52eab5944f33fda2f959
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "c52eab5944f33fda2f959c0be4237c4e6202b565", default-features = false, features = ["syntax"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ureq = { version = "3.5", features = ["json", "platform-verifier"] }
+url = "2.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

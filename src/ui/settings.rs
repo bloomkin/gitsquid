@@ -1,3 +1,5 @@
+mod integrations;
+
 use rune::{Color, El, FileDialogOptions, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{ControlSize, ScrollBar, Switch, TextInput};
 use rune_kit::syntax::Syntax;
@@ -12,7 +14,7 @@ use crate::state::{AppState, SettingsTab};
 #[cfg(not(target_os = "macos"))]
 use super::theme::ICON_BRANCH;
 use super::theme::{
-    ICON_CHECK, ICON_CLOSE, ICON_HUNK, ICON_LAYERS, ICON_LIST, ICON_PENCIL, ICON_PLUS,
+    ICON_CHECK, ICON_CLOSE, ICON_HUNK, ICON_LAYERS, ICON_LIST, ICON_PENCIL, ICON_PLUS, ICON_REMOTE,
     ICON_SETTINGS, ICON_SLIDERS, ICON_SPLIT, ICON_TRASH, ICON_USER, Theme, mono_font, parse_hex,
     ui_font,
 };
@@ -105,6 +107,15 @@ fn build_nav_rail(s: &AppState, theme: &'static Theme) -> El {
             Some(s.config.groups.len()),
             s.settings_tab == SettingsTab::Groups,
             SettingsTab::Groups,
+        ))
+        .child(nav_item(
+            theme,
+            "set-tab-integrations",
+            &ICON_REMOTE,
+            "Integrations",
+            None,
+            s.settings_tab == SettingsTab::Integrations,
+            SettingsTab::Integrations,
         ));
 
     #[cfg(target_os = "macos")]
@@ -234,6 +245,7 @@ fn build_content_pane(s: &AppState, theme: &'static Theme) -> El {
         SettingsTab::General => "General",
         SettingsTab::Profiles => "Profiles",
         SettingsTab::Groups => "Repository groups",
+        SettingsTab::Integrations => "Integrations",
     };
 
     let header = row()
@@ -270,6 +282,7 @@ fn build_content_pane(s: &AppState, theme: &'static Theme) -> El {
         SettingsTab::General => build_general_pane(s, theme),
         SettingsTab::Profiles => build_profiles_pane(s, theme),
         SettingsTab::Groups => build_groups_pane(s, theme),
+        SettingsTab::Integrations => integrations::build(s, theme),
     };
 
     col()

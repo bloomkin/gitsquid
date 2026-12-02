@@ -1,9 +1,17 @@
-use std::path::PathBuf;
-use std::process::Command;
-use std::sync::mpsc;
+pub mod providers;
 
-use rune::AppHandle;
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
+use ureq::Agent;
+use ureq::tls::{RootCerts, TlsConfig};
+
+use rune::{AppHandle, Image, ImageCache};
+
+use crate::git::RepoData;
 use crate::state::AppState;
 
 const K: [u32; 64] = [
@@ -95,8 +103,11 @@ pub fn normalize_email(email: &str) -> String {
 }
 
 pub fn gravatar_hash(email: &str) -> String {
-    let norm = normalize_email(email);
-    let digest = sha256(norm.as_bytes());
+    hash_key(&normalize_email(email))
+}
+
+fn hash_key(key: &str) -> String {
+    let digest = sha256(key.as_bytes());
     let mut hex = String::with_capacity(64);
     for b in digest {
         use std::fmt::Write;
@@ -156,7 +167,9 @@ pub fn spawn_avatar_worker(handle: AppHandle<AppState>) -> mpsc::Sender<Vec<Stri
                     if let Some(bytes) = resolve_avatar_bytes(&email, dir.as_deref()) {
                         ready.push((email, bytes));
                     }
-                    if !ready.is_empty() && (ready.len() >= 8 || last_update.elapsed().as_millis() >= 40) {
+                    if !ready.is_empty()
+                        && (ready.len() >= 8 || last_update.elapsed().as_millis() >= 40)
+                    {
                         publish_avatars(&handle, std::mem::take(&mut ready));
                         last_update = std::time::Instant::now();
                     }
@@ -192,34 +205,209 @@ pub fn resolve_avatar_bytes_sync(email: &str) -> Option<Vec<u8>> {
     resolve_avatar_bytes(&norm, dir.as_deref())
 }
 
-fn resolve_avatar_bytes(email: &str, dir: Option<&std::path::Path>) -> Option<Vec<u8>> {
+fn resolve_avatar_bytes(email: &str, dir: Option<&Path>) -> Option<Vec<u8>> {
     let hash = gravatar_hash(email);
-    if let Some(d) = dir {
-        let cached = d.join(format!("{hash}.png"));
-        if let Ok(bytes) = std::fs::read(&cached)
-            && looks_like_image(&bytes)
-        {
-            return Some(bytes);
+    cached_image(email, dir, || {
+        download_image(&format!(
+            "https://gravatar.com/avatar/{hash}?s=64&d=robohash"
+        ))
+    })
+}
+
+fn cached_image(
+    key: &str,
+    dir: Option<&Path>,
+    fetch: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let file = dir.map(|dir| dir.join(format!("{}.png", hash_key(key))));
+    if let Some(file) = &file
+        && let Ok(meta) = file.metadata()
+        && meta
+            .modified()
+            .ok()
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age < Duration::from_secs(7 * 24 * 3600))
+        && meta.len() <= 2 * 1024 * 1024
+        && let Ok(bytes) = std::fs::read(file)
+        && looks_like_image(&bytes)
+    {
+        return Some(bytes);
+    }
+    let bytes = fetch()?;
+    if let Some(file) = file {
+        let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            let _ = std::fs::rename(tmp, file);
         }
     }
+    Some(bytes)
+}
 
-    let url = format!("https://gravatar.com/avatar/{hash}?s=64&d=robohash");
-    let out = Command::new("curl")
-        .args(["-fsSL", "--max-time", "5", "--connect-timeout", "3", &url])
-        .output()
+fn download_image(url: &str) -> Option<Vec<u8>> {
+    static IMAGES: OnceLock<Agent> = OnceLock::new();
+    let agent = IMAGES.get_or_init(|| {
+        Agent::new_with_config(
+            Agent::config_builder()
+                .https_only(true)
+                .max_redirects(3)
+                .timeout_global(Some(Duration::from_secs(5)))
+                .tls_config(
+                    TlsConfig::builder()
+                        .root_certs(RootCerts::PlatformVerifier)
+                        .build(),
+                )
+                .build(),
+        )
+    });
+    let mut response = agent
+        .get(url)
+        .header("User-Agent", "GitSquid")
+        .call()
         .ok()?;
-    if !out.status.success() || !looks_like_image(&out.stdout) {
-        return None;
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(2 * 1024 * 1024)
+        .read_to_vec()
+        .ok()?;
+    looks_like_image(&bytes).then_some(bytes)
+}
+
+#[derive(PartialEq, Eq)]
+struct ProviderRequest {
+    repo: String,
+    revision: u64,
+    lookups: Vec<providers::Lookup>,
+    authors: HashMap<String, String>,
+}
+
+impl ProviderRequest {
+    fn new(
+        repo: &RepoData,
+        integrations: &BTreeMap<String, Option<String>>,
+        revision: u64,
+    ) -> Option<Self> {
+        let lookups = providers::lookups(repo, integrations);
+        if lookups.is_empty() {
+            return None;
+        }
+        let authors = repo
+            .commits
+            .iter()
+            .filter(|c| !c.is_wip && c.stash_index.is_none() && !c.author_email.trim().is_empty())
+            .map(|c| (c.sha.clone(), normalize_email(&c.author_email)))
+            .collect();
+        Some(Self {
+            repo: repo.path.clone(),
+            revision,
+            lookups,
+            authors,
+        })
+    }
+}
+
+struct ProviderJob {
+    request: Arc<ProviderRequest>,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub struct ProviderAvatars {
+    worker: Option<mpsc::Sender<ProviderJob>>,
+    active: Option<(ProviderJob, Instant)>,
+    pub images: HashMap<String, Image>,
+    pub revision: u64,
+}
+
+impl ProviderAvatars {
+    pub fn has_lookup(&self) -> bool {
+        self.active.is_some()
     }
 
-    if let Some(d) = dir {
-        let final_path = d.join(format!("{hash}.png"));
-        let tmp_path = d.join(format!("{hash}.tmp"));
-        if std::fs::write(&tmp_path, &out.stdout).is_ok() {
-            let _ = std::fs::rename(&tmp_path, &final_path);
+    pub fn clear(&mut self) -> bool {
+        if let Some((job, _)) = self.active.take() {
+            job.cancelled.store(true, Ordering::Release);
         }
+        let changed = !self.images.is_empty();
+        self.images.clear();
+        changed
     }
-    Some(out.stdout)
+
+    pub fn schedule(
+        &mut self,
+        repo: &RepoData,
+        integrations: &BTreeMap<String, Option<String>>,
+        handle: &AppHandle<AppState>,
+        image_cache: &Arc<ImageCache>,
+    ) -> bool {
+        let Some(request) = ProviderRequest::new(repo, integrations, self.revision) else {
+            return self.clear();
+        };
+        if let Some((job, started)) = &self.active
+            && *job.request == request
+        {
+            if started.elapsed() < providers::CACHE_TTL {
+                return false;
+            }
+        }
+        let changed = self.clear();
+        let job = ProviderJob {
+            request: Arc::new(request),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        let queue = self
+            .worker
+            .get_or_insert_with(|| spawn_provider_worker(handle.clone(), image_cache.clone()));
+        if queue
+            .send(ProviderJob {
+                request: job.request.clone(),
+                cancelled: job.cancelled.clone(),
+            })
+            .is_ok()
+        {
+            self.active = Some((job, Instant::now()));
+        }
+        changed
+    }
+}
+
+fn spawn_provider_worker(
+    handle: AppHandle<AppState>,
+    image_cache: Arc<ImageCache>,
+) -> mpsc::Sender<ProviderJob> {
+    let (tx, rx) = mpsc::channel::<ProviderJob>();
+    std::thread::Builder::new()
+        .name("gitsquid-avatar-providers".into())
+        .spawn(move || {
+            let mut resolver = providers::Resolver::new(image_cache);
+            while let Ok(ProviderJob { request, cancelled }) = rx.recv() {
+                resolver.resolve(
+                    request.revision,
+                    &request.lookups,
+                    &request.authors,
+                    || !cancelled.load(Ordering::Acquire),
+                    |batch| {
+                        let cancelled = cancelled.clone();
+                        handle.update_if(move |s, _| {
+                            if cancelled.load(Ordering::Acquire) {
+                                return false;
+                            }
+                            s.on_provider_avatars(batch)
+                        });
+                    },
+                );
+                if !cancelled.load(Ordering::Acquire) {
+                    handle.update_if(move |s, _| {
+                        if !cancelled.load(Ordering::Acquire) {
+                            s.request_gravatar_fallbacks();
+                        }
+                        false
+                    });
+                }
+            }
+        })
+        .expect("spawn provider avatar worker");
+    tx
 }
 
 /// Generates a crisp 32x32 geometric pixel-art avatar for deterministic headless scenes.
