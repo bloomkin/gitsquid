@@ -538,8 +538,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
             prev_was_divider = false;
         } else {
             let default_h = (31.0 + (item_count as f32) * 27.0 + 16.0).clamp(165.0, 260.0);
-            let saved = s.section_heights[sec.id as usize];
-            let cur_h = saved.unwrap_or(default_h);
+            let cur_h = s.section_heights[sec.id as usize].unwrap_or(default_h);
             sidebar_col = sidebar_col
                 .child(
                     col()
@@ -556,7 +555,6 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     sec.id,
                     sec.key,
                     cur_h,
-                    saved,
                     s.dragging_divider == Some(ActiveDivider::Section(sec.id)),
                 ));
             prev_was_divider = true;
@@ -571,9 +569,9 @@ fn section_resize_divider(
     id: SidebarSectionId,
     sec_key: &'static str,
     cur_h: f32,
-    saved: Option<f32>,
     active: bool,
 ) -> El {
+    let index = id as usize;
     el()
         .key(format!("sec-div-{sec_key}"))
         .w_full()
@@ -600,8 +598,8 @@ fn section_resize_divider(
                         let next = (d.data + d.dy)
                             .round()
                             .clamp(MIN_SECTION_HEIGHT, MAX_SECTION_HEIGHT);
-                        if (next - s.section_heights[id as usize].unwrap_or(cur_h)).abs() > 0.5 {
-                            s.section_heights[id as usize] = Some(next);
+                        if (next - s.section_heights[index].unwrap_or(cur_h)).abs() > 0.5 {
+                            s.section_heights[index] = Some(next);
                             tx.instant();
                         } else {
                             tx.live_only();
@@ -610,12 +608,18 @@ fn section_resize_divider(
                     Phase::Up => {
                         s.dragging_divider = None;
                         if d.cancelled() {
-                            s.section_heights[id as usize] = saved;
+                            s.section_heights[index] =
+                                s.config.sidebar_section_heights[index].map(|_| d.data);
+                        } else if s.section_heights[index] != s.config.sidebar_section_heights[index] {
+                            s.config.sidebar_section_heights[index] = s.section_heights[index];
+                            s.save_config();
                         }
                     }
                 })
                 .on_double_press(move |s: &mut AppState| {
-                    s.section_heights[id as usize] = None;
+                    s.section_heights[index] = None;
+                    s.config.sidebar_section_heights[index] = None;
+                    s.save_config();
                 }),
         )
 }

@@ -96,7 +96,6 @@ pub enum CenterView {
     Diff(DiffPanelState),
 }
 
-pub const DEFAULT_SIDEBAR_WIDTH: f32 = 285.0;
 pub const MIN_SIDEBAR_WIDTH: f32 = 168.0;
 pub const MAX_SIDEBAR_WIDTH: f32 = 520.0;
 pub const DEFAULT_INSPECTOR_WIDTH: f32 = 590.0;
@@ -566,6 +565,10 @@ impl AppState {
         Self {
             tab: TabViewState::default(),
             inspector_files: Default::default(),
+            sidebar_width: config.sidebar_width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH),
+            section_heights: config.sidebar_section_heights.map(|height| {
+                height.map(|h| h.clamp(MIN_SECTION_HEIGHT, MAX_SECTION_HEIGHT))
+            }),
             config,
             config_path: None,
             repo: None,
@@ -587,9 +590,7 @@ impl AppState {
             copied_commit_id: None,
             inspector_mode: InspectorViewMode::Path,
             sidebar_collapsed: false,
-            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
             inspector_width: DEFAULT_INSPECTOR_WIDTH,
-            section_heights: [None; 6],
             dragging_divider: None,
             collapsed_folders: HashSet::new(),
             search_open: false,

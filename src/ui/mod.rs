@@ -11,9 +11,10 @@ pub mod toolbar;
 use rune::{Color, Cursor, Cx, Drag, El, Phase, Transition, Tx, col, el, row};
 use rune_kit::root;
 
+use crate::config::default_sidebar_width;
 use crate::git::{RefInfo, RefKind};
 use crate::state::{
-    ActiveDivider, AppState, CenterView, ContextMenuState, ContextTarget, DEFAULT_INSPECTOR_WIDTH, DEFAULT_SIDEBAR_WIDTH,
+    ActiveDivider, AppState, CenterView, ContextMenuState, ContextTarget, DEFAULT_INSPECTOR_WIDTH,
     MAX_INSPECTOR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_INSPECTOR_WIDTH, MIN_SIDEBAR_WIDTH,
 };
 
@@ -158,10 +159,17 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     s.dragging_divider = None;
                     if d.cancelled() {
                         s.sidebar_width = d.data;
+                    } else if s.sidebar_width != s.config.sidebar_width {
+                        s.config.sidebar_width = s.sidebar_width;
+                        s.save_config();
                     }
                 }
             },
-            |s: &mut AppState| s.sidebar_width = DEFAULT_SIDEBAR_WIDTH,
+            |s: &mut AppState| {
+                s.sidebar_width = default_sidebar_width();
+                s.config.sidebar_width = s.sidebar_width;
+                s.save_config();
+            },
         );
         workspace = workspace.child(sidebar_pane).child(sidebar_divider);
     }

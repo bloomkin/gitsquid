@@ -260,6 +260,10 @@ pub struct AppConfig {
     pub settings: AppSettings,
     #[serde(default)]
     pub sidebar_sections: SidebarSections,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f32,
+    #[serde(default)]
+    pub sidebar_section_heights: [Option<f32>; 6],
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<SavedWindowPlacement>,
 }
@@ -278,9 +282,15 @@ impl Default for AppConfig {
             active_group: 0,
             settings: AppSettings::default(),
             sidebar_sections: SidebarSections::default(),
+            sidebar_width: default_sidebar_width(),
+            sidebar_section_heights: [None; 6],
             window: None,
         }
     }
+}
+
+pub const fn default_sidebar_width() -> f32 {
+    285.0
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

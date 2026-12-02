@@ -1411,7 +1411,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_sections_remember_header_and_rail_actions_after_relaunch() {
+    fn sidebar_remembers_section_visibility_and_sizes_after_relaunch() {
         let fixture = git::test_repo::TestRepo::new();
         let config_path = std::path::Path::new(fixture.path()).join("config.json");
         let mut state = fixture_state(false, true);
@@ -1431,6 +1431,24 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("stash-row-0").is_some());
         assert!(rt.find("br-local-refs/heads/master").is_some());
+        let sidebar_width = rt.presented("sidebar-pane").unwrap().0[2];
+        let local_height = rt.presented("exp-local").unwrap().0[3];
+        for (key, dx, dy) in [
+            ("sidebar-divider-handle", 40.0, 0.0),
+            ("sec-div-local-handle", 0.0, 35.0),
+        ] {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_move(x + dx, y + dy);
+            rt.frame(FRAME);
+            rt.pointer_up(x + dx, y + dy);
+            rt.frame(FRAME);
+        }
+        drop(rt);
+
+        let mut rt = relaunch();
+        assert_eq!(rt.presented("sidebar-pane").unwrap().0[2], sidebar_width + 40.0);
+        assert_eq!(rt.presented("exp-local").unwrap().0[3], local_height + 35.0);
         click(&mut rt, "sec-stashes");
         click(&mut rt, "sec-local");
         drop(rt);
@@ -1442,9 +1460,20 @@ mod tests {
         click(&mut rt, "rail-stash");
         drop(rt);
 
-        let rt = relaunch();
+        let mut rt = relaunch();
         assert!(rt.find("stash-row-0").is_some());
         assert!(rt.find("br-local-refs/heads/master").is_none());
+        click(&mut rt, "sec-local");
+        for key in ["sidebar-divider-handle", "sec-div-local-handle"] {
+            rt.frame(1.0);
+            click(&mut rt, key);
+            click(&mut rt, key);
+        }
+        drop(rt);
+
+        let rt = relaunch();
+        assert_eq!(rt.presented("sidebar-pane").unwrap().0[2], sidebar_width);
+        assert_eq!(rt.presented("exp-local").unwrap().0[3], local_height);
     }
 
     #[test]
