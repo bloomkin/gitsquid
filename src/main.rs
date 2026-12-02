@@ -775,7 +775,7 @@ fn scene_settings(s: &mut AppState) {
                 .avatar_integrations
                 .insert(integration.into(), Some("papertrail-demo".into()));
         }
-        s.edit_self_hosted_token(Some(host.into()));
+        s.edit_integration_token(Some(host.into()));
     }
 }
 
@@ -1203,15 +1203,18 @@ mod tests {
         ));
         let mut state = fixture_state(false, true);
         state.config_path = Some(config_path.clone());
-        for index in 0..5 {
+        for index in 0..7 {
             state.config.avatar_integrations.insert(format!("host{index}.example.org"), None);
         }
         state.open_settings(SettingsTab::General);
         let mut rt = runtime(state);
+        rt.on_key = Some(on_key);
         rt.frame(0.0);
 
         click(&mut rt, "set-tab-integrations");
+        click(&mut rt, "integration-edit-github.com");
         click(&mut rt, "integration-create-github-token");
+        click(&mut rt, "integration-edit-gitlab.com");
         click(&mut rt, "integration-create-gitlab-token");
         assert_eq!(
             rt.take_url_requests(),
@@ -1220,6 +1223,9 @@ mod tests {
                 "https://gitlab.com/-/user_settings/personal_access_tokens/legacy/new?name=GitSquid&scopes=read_api",
             ],
         );
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.integration_editor.editing_host.is_none());
+        assert!(matches!(rt.state.modal, Some(ModalState::Settings)));
 
         let viewport = "settings-integrations-scroll";
         assert_eq!(rt.scroll_at_bottom(viewport), Some(false));
@@ -1227,6 +1233,10 @@ mod tests {
         rt.wheel(x, y, -1000.0);
         rt.frame(FRAME);
         assert_eq!(rt.scroll_at_bottom(viewport), Some(true));
+        rt.wheel(x, y, 1000.0);
+        rt.frame(FRAME);
+
+        click(&mut rt, "integration-add-host");
         click(&mut rt, "integration-custom-host");
         for ch in "Code.Example.Org".chars() {
             rt.key(KeyEvent {
@@ -1242,21 +1252,21 @@ mod tests {
             Some(&None),
         );
 
+        click(&mut rt, "integration-add-host");
         click(&mut rt, "integration-custom-host");
         press(&mut rt, Key::Text("draft.example.org".into()));
-        rt.wheel(x, y, 1000.0);
-        rt.frame(FRAME);
+        click(&mut rt, "integration-edit-code.example.org");
+        assert_eq!(
+            rt.state.integration_editor.editing_host.as_deref(),
+            Some("code.example.org"),
+        );
         click(&mut rt, "integration-create-token-code.example.org");
         assert_eq!(
             rt.take_url_requests(),
             ["https://code.example.org/-/user_settings/personal_access_tokens?name=GitSquid&scopes=read_api"],
         );
 
-        click(&mut rt, "integration-edit-code.example.org");
-        assert_eq!(
-            rt.state.integration_editor.editing_host.as_deref(),
-            Some("code.example.org"),
-        );
+        click(&mut rt, "integration-edit-token-input");
         press(&mut rt, Key::Text("test-token".into()));
         assert_eq!(rt.state.integration_editor.edited_token.text, "test-token");
         assert_eq!(rt.state.integration_editor.custom_host.text, "draft.example.org");
@@ -1266,9 +1276,10 @@ mod tests {
         assert!(rt.state.integration_editor.edited_token.text.is_empty());
 
         click(&mut rt, "integration-remove-code.example.org");
+        click(&mut rt, "integration-remove-confirm-code.example.org");
         let reloaded = AppConfig::load_or_init_at(&config_path, None);
         assert!(!reloaded.avatar_integrations.contains_key("code.example.org"));
-        assert_eq!(reloaded.avatar_integrations.len(), 5);
+        assert_eq!(reloaded.avatar_integrations.len(), 7);
         std::fs::remove_file(config_path).unwrap();
     }
 

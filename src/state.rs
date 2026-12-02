@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use rune::{AppHandle, Image, ImageCache, Live, PointerPress, ScrollPos, TextEdit, Tx};
 
 use crate::avatars::{ProviderAvatars, normalize_email};
-use integrations::IntegrationEditor;
+pub use integrations::{IntegrationEditor, IntegrationRemoval};
 
 use crate::config::{
     AppConfig, DiffViewMode, PROFILE_COLORS, Profile, SavedWindowPlacement, canonical_repo_path,

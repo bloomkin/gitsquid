@@ -14,9 +14,9 @@ use crate::state::{AppState, SettingsTab};
 #[cfg(not(target_os = "macos"))]
 use super::theme::ICON_BRANCH;
 use super::theme::{
-    ICON_CHECK, ICON_CLOSE, ICON_HUNK, ICON_LAYERS, ICON_LIST, ICON_PENCIL, ICON_PLUS, ICON_REMOTE,
-    ICON_SETTINGS, ICON_SLIDERS, ICON_SPLIT, ICON_TRASH, ICON_USER, Theme, mono_font, parse_hex,
-    ui_font,
+    ICON_CHECK, ICON_CLOSE, ICON_EXTERNAL_LINK, ICON_GITHUB, ICON_GITLAB, ICON_HUNK, ICON_LAYERS,
+    ICON_LIST, ICON_PENCIL, ICON_PLUS, ICON_REMOTE, ICON_SETTINGS, ICON_SLIDERS, ICON_SPLIT,
+    ICON_TRASH, ICON_USER, Theme, mono_font, parse_hex, ui_font,
 };
 
 pub fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
@@ -50,6 +50,10 @@ pub fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
 pub(crate) fn handle_settings_escape(s: &mut AppState, tx: &mut Tx) {
     if s.settings_renaming_group.is_some() {
         stop_group_rename(s, tx);
+    } else if s.settings_tab == SettingsTab::Integrations
+        && s.integration_editor.cancel_transient()
+    {
+        tx.blur();
     } else if s.settings_confirm_delete_profile.is_some()
         || s.settings_confirm_delete_group.is_some()
     {
@@ -1562,40 +1566,9 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
         .build(&theme.kit)
         .key("settings-new-group-input");
 
-    let mut add_btn = row()
-        .key("set-grp-add")
-        .role("button")
-        .label("Add group")
-        .h(32.0)
-        .px(14.0)
-        .radius(4.0)
-        .fill(if can_add {
-            theme.commit_cta
-        } else {
-            theme.elevated
-        })
-        .border(
-            1.0,
-            if can_add {
-                Color::TRANSPARENT
-            } else {
-                theme.border
-            },
-        )
-        .center()
-        .child(
-            text("Add group")
-                .font(ui_font(12.5, 600.0))
-                .color(if can_add {
-                    theme.on_commit
-                } else {
-                    theme.text_muted
-                }),
-        );
+    let mut add_btn = primary_btn(theme, "set-grp-add", "Add group", can_add);
     if can_add {
-        add_btn = add_btn
-            .hover(theme.commit_cta_hover)
-            .on_press_tx(|s: &mut AppState, tx| create_group_inline(s, tx));
+        add_btn = add_btn.on_press_tx(|s: &mut AppState, tx| create_group_inline(s, tx));
     }
 
     let create_bar = row()
@@ -1861,6 +1834,50 @@ fn delete_group_inline(s: &mut AppState, idx: usize) {
     if was_active {
         s.repo = None;
         s.request_load_active_repo();
+    }
+}
+
+pub(super) fn primary_btn(
+    theme: &Theme,
+    key: impl Into<String>,
+    label: &'static str,
+    enabled: bool,
+) -> El {
+    let button = row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(enabled)
+        .h(32.0)
+        .px(14.0)
+        .radius(4.0)
+        .fill(if enabled {
+            theme.commit_cta
+        } else {
+            theme.elevated
+        })
+        .border(
+            1.0,
+            if enabled {
+                Color::TRANSPARENT
+            } else {
+                theme.border
+            },
+        )
+        .center()
+        .child(
+            text(label)
+                .font(ui_font(12.5, 600.0))
+                .color(if enabled {
+                    theme.on_commit
+                } else {
+                    theme.text_muted
+                }),
+        );
+    if enabled {
+        button.hover(theme.commit_cta_hover)
+    } else {
+        button
     }
 }
 
