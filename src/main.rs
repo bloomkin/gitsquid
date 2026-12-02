@@ -762,18 +762,21 @@ fn scene_settings(s: &mut AppState) {
     let tab = match std::env::var("GITSQUID_SETTINGS_TAB").as_deref() {
         Ok("profiles") => SettingsTab::Profiles,
         Ok("groups") => SettingsTab::Groups,
-        Ok("integrations") => {
-            s.config.avatar_integrations.insert(
-                avatars::providers::GITHUB.into(),
-                Some("papertrail-demo".into()),
-            );
-            SettingsTab::Integrations
-        }
+        Ok("integrations") => SettingsTab::Integrations,
         _ => SettingsTab::General,
     };
     let first = s.config.profiles.first().cloned();
     s.reset_profile_editor(first.as_ref());
     s.open_settings(tab);
+    if tab == SettingsTab::Integrations {
+        let host = "gitlab.papertrail.example";
+        for integration in [avatars::providers::GITHUB, host] {
+            s.config
+                .avatar_integrations
+                .insert(integration.into(), Some("papertrail-demo".into()));
+        }
+        s.edit_self_hosted_token(Some(host.into()));
+    }
 }
 
 fn scene_dialog(s: &mut AppState) {
@@ -1239,6 +1242,8 @@ mod tests {
             Some(&None),
         );
 
+        click(&mut rt, "integration-custom-host");
+        press(&mut rt, Key::Text("draft.example.org".into()));
         rt.wheel(x, y, 1000.0);
         rt.frame(FRAME);
         click(&mut rt, "integration-create-token-code.example.org");
@@ -1246,6 +1251,20 @@ mod tests {
             rt.take_url_requests(),
             ["https://code.example.org/-/user_settings/personal_access_tokens?name=GitSquid&scopes=read_api"],
         );
+
+        click(&mut rt, "integration-edit-code.example.org");
+        assert_eq!(
+            rt.state.integration_editor.editing_host.as_deref(),
+            Some("code.example.org"),
+        );
+        press(&mut rt, Key::Text("test-token".into()));
+        assert_eq!(rt.state.integration_editor.edited_token.text, "test-token");
+        assert_eq!(rt.state.integration_editor.custom_host.text, "draft.example.org");
+        assert!(rt.state.integration_editor.custom_token.text.is_empty());
+        click(&mut rt, "integration-cancel-token-edit");
+        assert!(rt.state.integration_editor.editing_host.is_none());
+        assert!(rt.state.integration_editor.edited_token.text.is_empty());
+
         click(&mut rt, "integration-remove-code.example.org");
         let reloaded = AppConfig::load_or_init_at(&config_path, None);
         assert!(!reloaded.avatar_integrations.contains_key("code.example.org"));

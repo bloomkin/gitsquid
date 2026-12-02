@@ -20,7 +20,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
         if is_builtin(host) {
             continue;
         }
-        let edit_host = host.clone();
+        let is_editing = editor.editing_host.as_deref() == Some(host);
         let remove_host = host.clone();
         let mut actions = row().gap(6.0).center_y();
         if let Ok(host) = custom_host(host) {
@@ -31,17 +31,24 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
                 gitlab_token_url(&host),
             ));
         }
-        actions = actions.child(button(
-            theme,
-            format!("integration-edit-{host}"),
-            "Edit token",
-            !editor.busy,
-            move |s, tx| {
-                s.integration_editor.custom_host = TextEdit::new(&edit_host);
-                s.integration_editor.custom_token = TextEdit::default();
-                tx.focus_when_shown("integration-custom-token", true);
-            },
-        ));
+        if !is_editing {
+            let host = host.clone();
+            actions = actions.child(button(
+                theme,
+                format!("integration-edit-{host}"),
+                if account.is_some() {
+                    "Edit token"
+                } else {
+                    "Add token"
+                },
+                !editor.busy,
+                move |s, tx| {
+                    s.edit_self_hosted_token(Some(host.clone()));
+                    tx.scroll_into_view(format!("integration-host-{host}"));
+                    tx.focus_when_shown("integration-edit-token-input", true);
+                },
+            ));
+        }
         if account.is_some() {
             let host = host.clone();
             actions = actions.child(button(
@@ -52,38 +59,95 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
                 move |s, _| s.remove_avatar_integration(host.clone(), true),
             ));
         }
-        custom = custom.child(
-            row()
-                .w_full()
-                .gap(10.0)
-                .center_y()
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(3.0)
-                        .child(
-                            text(host)
-                                .font(ui_font(13.0, 500.0))
-                                .color(theme.text)
-                                .truncate(),
-                        )
-                        .child(status(theme, account.as_deref())),
-                )
-                .child(actions)
-                .child(button(
+        let mut host_entry = col()
+            .w_full()
+            .gap(8.0)
+            .key(format!("integration-host-{host}"))
+            .child(
+                row()
+                    .w_full()
+                    .gap(10.0)
+                    .center_y()
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .gap(3.0)
+                            .child(
+                                text(host)
+                                    .font(ui_font(13.0, 500.0))
+                                    .color(theme.text)
+                                    .truncate(),
+                            )
+                            .child(status(theme, account.as_deref())),
+                    )
+                    .child(actions)
+                    .child(button(
+                        theme,
+                        format!("integration-remove-{host}"),
+                        "Remove host",
+                        !editor.busy,
+                        move |s, _| s.remove_avatar_integration(remove_host.clone(), false),
+                    )),
+            );
+        if is_editing {
+            let edit_key = format!("integration-edit-{host}");
+            host_entry = host_entry
+                .padding(8.0)
+                .radius(5.0)
+                .border(1.0, theme.control_border)
+                .child(labeled_field(
                     theme,
-                    format!("integration-remove-{host}"),
-                    "Remove host",
-                    !editor.busy,
-                    move |s, _| s.remove_avatar_integration(remove_host.clone(), false),
-                )),
-        );
+                    "Access token",
+                    Some("read_api"),
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(row().grow(1.0).min_w(0.0).child(token_input(
+                            theme,
+                            &editor.edited_token,
+                            "integration-edit-token-input",
+                            if account.is_some() {
+                                "Paste replacement token"
+                            } else {
+                                "Paste access token"
+                            },
+                            |s| &mut s.integration_editor.edited_token,
+                        )))
+                        .child(button(
+                            theme,
+                            "integration-save-edited-token".into(),
+                            "Save token",
+                            !editor.busy && !editor.edited_token.text.trim().is_empty(),
+                            |s, tx| {
+                                tx.blur();
+                                s.save_self_hosted_token();
+                            },
+                        ))
+                        .child(button(
+                            theme,
+                            "integration-cancel-token-edit".into(),
+                            "Cancel",
+                            !editor.busy,
+                            move |s, tx| {
+                                s.edit_self_hosted_token(None);
+                                tx.focus_when_shown(edit_key.clone(), true);
+                            },
+                        )),
+                ));
+        }
+        custom = custom.child(host_entry);
     }
 
     let custom_fields = col()
         .w_full()
         .gap(8.0)
+        .child(
+            text("Add GitLab host")
+                .font(ui_font(13.0, 600.0))
+                .color(theme.text),
+        )
         .child(labeled_field(
             theme,
             "Hostname",
@@ -110,19 +174,11 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
                 |s| &mut s.integration_editor.custom_token,
             ),
         ));
-    let hostname = editor.custom_host.text.trim().to_ascii_lowercase();
-    let replacing_token = s.config.avatar_integrations.contains_key(&hostname);
     custom = custom.child(custom_fields).child(row().child(button(
         theme,
         "integration-save-custom".into(),
-        if replacing_token {
-            "Save token"
-        } else {
-            "Save host"
-        },
-        !editor.busy
-            && !hostname.is_empty()
-            && (!replacing_token || !editor.custom_token.text.trim().is_empty()),
+        "Save host",
+        !editor.busy && !editor.custom_host.text.trim().is_empty(),
         |s, tx| {
             tx.blur();
             s.save_avatar_integration(None);

@@ -2,7 +2,7 @@ use rune::TextEdit;
 
 use crate::avatars::providers::{self, GITHUB, GITLAB};
 
-use super::AppState;
+use super::{AppState, ModalState, SettingsTab};
 
 #[derive(Default)]
 pub struct IntegrationEditor {
@@ -10,6 +10,8 @@ pub struct IntegrationEditor {
     pub gitlab_token: TextEdit,
     pub custom_host: TextEdit,
     pub custom_token: TextEdit,
+    pub editing_host: Option<String>,
+    pub edited_token: TextEdit,
     pub busy: bool,
 }
 
@@ -26,10 +28,29 @@ impl IntegrationEditor {
             || self.gitlab_token.focused
             || self.custom_host.focused
             || self.custom_token.focused
+            || self.edited_token.focused
     }
 }
 
 impl AppState {
+    pub fn edit_self_hosted_token(&mut self, host: Option<String>) {
+        self.integration_editor.editing_host = host;
+        self.integration_editor.edited_token = TextEdit::default();
+    }
+
+    pub fn save_self_hosted_token(&mut self) {
+        let editor = &mut self.integration_editor;
+        let Some(host) = editor.editing_host.clone() else {
+            return;
+        };
+        let token = editor.edited_token.text.trim().to_owned();
+        if editor.busy || token.is_empty() || self.avatar_handle.is_none() {
+            return;
+        }
+        editor.edited_token = TextEdit::default();
+        self.store_avatar_token(host, token, false);
+    }
+
     pub fn save_avatar_integration(&mut self, builtin: Option<&'static str>) {
         if self.integration_editor.busy {
             return;
@@ -40,6 +61,13 @@ impl AppState {
             Some(GITLAB) => (GITLAB.to_owned(), &mut editor.gitlab_token),
             Some(_) => return,
             None => match providers::custom_host(&editor.custom_host.text) {
+                Ok(host) if self.config.avatar_integrations.contains_key(&host) => {
+                    self.notify(
+                        format!("{host} is already added. Manage the token on its row."),
+                        true,
+                    );
+                    return;
+                }
                 Ok(host) => (host, &mut editor.custom_token),
                 Err(message) => {
                     self.notify(message, true);
@@ -49,25 +77,31 @@ impl AppState {
         };
         let token = input.text.trim().to_owned();
         if token.is_empty() {
-            if !providers::is_builtin(&host) && !self.config.avatar_integrations.contains_key(&host)
-            {
+            if builtin.is_none() {
                 self.integration_editor.custom_host = TextEdit::default();
                 self.commit_avatar_integration(host, None, true);
             }
             return;
         }
+        if self.avatar_handle.is_none() {
+            return;
+        }
+        *input = TextEdit::default();
+        self.store_avatar_token(host, token, builtin.is_none());
+    }
+
+    fn store_avatar_token(&mut self, host: String, token: String, adding_host: bool) {
         let Some(handle) = self.avatar_handle.clone() else {
             return;
         };
-        *input = TextEdit::default();
         self.integration_editor.busy = true;
         std::thread::spawn(move || {
             let result = providers::save_token(&host, &token);
-            handle.update(move |s, _| {
+            handle.update(move |s, tx| {
                 s.integration_editor.busy = false;
                 match result {
                     Ok(account) => {
-                        if !providers::is_builtin(&host)
+                        if adding_host
                             && s.integration_editor
                                 .custom_host
                                 .text
@@ -75,6 +109,17 @@ impl AppState {
                                 .eq_ignore_ascii_case(&host)
                         {
                             s.integration_editor.custom_host = TextEdit::default();
+                        }
+                        if s.integration_editor.editing_host.as_deref() == Some(&host) {
+                            s.edit_self_hosted_token(None);
+                        }
+                        if !providers::is_builtin(&host) {
+                            s.notify(format!("Token saved for {account} on {host}"), false);
+                            if matches!(s.modal, Some(ModalState::Settings))
+                                && s.settings_tab == SettingsTab::Integrations
+                            {
+                                tx.scroll_into_view(format!("integration-host-{host}"));
+                            }
                         }
                         s.commit_avatar_integration(host, Some(account), true);
                     }
@@ -120,6 +165,9 @@ impl AppState {
         if keep_host {
             self.config.avatar_integrations.insert(host, account);
         } else {
+            if self.integration_editor.editing_host.as_deref() == Some(&host) {
+                self.edit_self_hosted_token(None);
+            }
             self.config.avatar_integrations.remove(&host);
         }
         self.save_config();
