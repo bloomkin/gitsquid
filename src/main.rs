@@ -862,6 +862,133 @@ mod tests {
         rt.pointer_up(x, y);
     }
 
+    fn code_key(rt: &Runtime<AppState>, row: &str) -> String {
+        format!("{row}/code-text-{}", rt.state.diff_version)
+    }
+
+    #[test]
+    fn diff_code_selection_copies_across_virtualized_rows() {
+        let mut state = AppState::default();
+        scene_diff(&mut state);
+        state.config.settings.word_wrap_diff = true;
+        let clipboard = rune::clipboard::memory();
+        let mut rt = runtime(state);
+        rt.on_key = Some(on_key);
+        rt.use_clipboard(&clipboard);
+        rt.frame(0.0);
+
+        let command = |rt: &mut Runtime<AppState>, ch| {
+            rt.key(KeyEvent { key: Key::Command(ch), mods: rune::Mods { cmd: true, ..Default::default() } });
+            rt.frame(FRAME);
+        };
+        let body = code_key(&rt, "drow-1");
+        click(&mut rt, &body);
+        command(&mut rt, 'a');
+        command(&mut rt, 'c');
+        let copied = clipboard.text().unwrap();
+        assert!(copied.starts_with("    let body = fs::read_to_string(path)?;\n"));
+        assert!(copied.contains("\n    }\n    Ok(Note::from_markdown(&body))\n    let note"));
+
+        let source = "\tαbc\n\n\n".to_owned() + &"  wrapped text".repeat(160) + "\n"
+            + &"middle\n".repeat(100) + "last line";
+        rt.update(|s, _| {
+            s.switch_diff_panel_mode(state::DiffPanelMode::File);
+            let CenterView::Diff(d) = &s.tab.center_view else { unreachable!() };
+            s.on_file_view_loaded(s.load_gen, d.path.clone(), Ok(source.clone()), None);
+        });
+        rt.frame(FRAME);
+        assert!(rt.selected_text().is_none());
+        let first = rt.presented(&code_key(&rt, "fln-0")).unwrap().0;
+        let last = rt.presented(&code_key(&rt, "fln-3")).unwrap().0;
+        let start = (first[0] + 1.0, first[1] + first[3] * 0.5);
+        let whitespace = (first[0] + first[2] * 0.8, start.1);
+        rt.pointer_move(whitespace.0, whitespace.1);
+        rt.pointer_down(whitespace.0, whitespace.1);
+        rt.pointer_move(start.0, start.1);
+        rt.pointer_up(start.0, start.1);
+        rt.frame(FRAME);
+        command(&mut rt, 'c');
+        assert_eq!(clipboard.text().unwrap().as_str(), "\tαbc");
+
+        let end = (last[0] + 38.0, last[1] + 8.0);
+        rt.pointer_move(start.0, start.1);
+        rt.pointer_down(start.0, start.1);
+        rt.pointer_move(end.0, end.1);
+        rt.pointer_up(end.0, end.1);
+        rt.frame(FRAME);
+        command(&mut rt, 'c');
+        let copied = clipboard.text().unwrap();
+        assert!(copied.starts_with("\tαbc\n\n\n  ") && copied.len() < 30, "{copied:?}");
+
+        assert!(rt.find("fln-104").is_none());
+        rt.pointer_move(start.0, start.1);
+        rt.pointer_down(start.0, start.1);
+        let [_, y, _, h] = rt.presented("file-scroll").unwrap().0;
+        for _ in 0..8 {
+            rt.wheel(start.0, y + h * 0.6, -440.0);
+            rt.pointer_move(start.0, y + h * 0.8);
+            rt.frame(FRAME);
+        }
+        assert!(rt.presented("fln-0").is_none_or(|(rect, _)| rect[1] + rect[3] < y));
+        let [x, y, w, h] = rt.presented(&code_key(&rt, "fln-104")).unwrap().0;
+        let end = (x + w - 1.0, y + h * 0.5);
+        rt.pointer_move(end.0, end.1);
+        rt.pointer_up(end.0, end.1);
+        rt.frame(FRAME);
+        command(&mut rt, 'c');
+        assert_eq!(clipboard.text().unwrap().as_str(), source);
+
+        rt.update(|s, _| {
+            let CenterView::Diff(d) = &s.tab.center_view else { unreachable!() };
+            s.on_file_view_loaded(s.load_gen, d.path.clone(), Ok(source.replace("middle", "updated")), None);
+        });
+        rt.frame(FRAME);
+        assert!(rt.selected_text().is_none());
+    }
+
+    #[test]
+    fn split_diff_code_selection_stays_on_the_starting_side() {
+        let mut state = AppState::default();
+        scene_diff(&mut state);
+        state.config.settings.diff_mode = config::DiffViewMode::Split;
+        let patch = "@@ -1,4 +1,5 @@\n alpha\n-old\n-\n+new\n+\n+extra\n omega\n";
+        let CenterView::Diff(d) = &state.tab.center_view else { unreachable!() };
+        state.on_diff_loaded(
+            state.load_gen,
+            d.target.clone(),
+            config::DiffViewMode::Split,
+            false,
+            Ok(parse_unified_diff(patch, &d.path)),
+        );
+        let clipboard = rune::clipboard::memory();
+        let mut rt = runtime(state);
+        rt.on_key = Some(on_key);
+        rt.use_clipboard(&clipboard);
+        rt.frame(0.0);
+
+        let point = |row, fraction| {
+            let [x, y, w, h] = rt.presented(&code_key(&rt, row)).unwrap().0;
+            (x + w * fraction, y + h * 0.5)
+        };
+        let old_alpha = point("drow-1/old", 0.01);
+        let new_omega = point("drow-5/new", 0.99);
+        for (start, end, expected) in [
+            (old_alpha, new_omega, "alpha\nold\n\nomega"),
+            (new_omega, old_alpha, "alpha\nnew\n\nextra\nomega"),
+        ] {
+            rt.pointer_move(start.0, start.1);
+            rt.frame(FRAME);
+            rt.pointer_down(start.0, start.1);
+            rt.pointer_move(end.0, end.1);
+            rt.frame(FRAME);
+            rt.pointer_up(end.0, end.1);
+            rt.frame(FRAME);
+            rt.key(KeyEvent { key: Key::Command('c'), mods: rune::Mods { cmd: true, ..Default::default() } });
+            rt.frame(FRAME);
+            assert_eq!(clipboard.text().as_deref().map(String::as_str), Some(expected));
+        }
+    }
+
     #[test]
     fn switching_loaded_tabs_opens_long_history_at_the_top() {
         let mut state = fixture_state(false, true);

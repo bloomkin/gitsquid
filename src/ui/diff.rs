@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 use rune::{
@@ -7,7 +7,7 @@ use rune::{
     icon, rich, row, text,
 };
 use rune_kit::ScrollBar;
-use rune_kit::syntax::{SyntaxTheme, highlight, lang_for_path};
+use rune_kit::syntax::{highlight, lang_for_path};
 
 use crate::config::DiffViewMode;
 use crate::git::diff::{
@@ -77,6 +77,8 @@ fn resolve_file_status(s: &AppState, d: &DiffPanelState) -> FileStatus {
 pub struct DiffPresentation {
     file: DiffFile,
     layout: OnceCell<DiffLayout>,
+    copy_right: Cell<bool>,
+    selection_drag_point: Cell<Option<(f32, f32)>>,
 }
 
 impl DiffPresentation {
@@ -84,6 +86,8 @@ impl DiffPresentation {
         Rc::new(Self {
             file,
             layout: OnceCell::new(),
+            copy_right: Cell::new(true),
+            selection_drag_point: Cell::new(None),
         })
     }
 
@@ -562,8 +566,7 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
     let diff_mode = d.loaded_diff_mode;
     let wrap = s.config.settings.word_wrap_diff;
     let font_size = s.config.settings.font_size;
-    let lang = lang_for_path(&d.path).map(|s| s.to_string());
-    let syn = theme.diff.syntax;
+    let code = CodeStyle::new(s, d, theme);
 
     let count = presentation.layout(diff_mode).rows.len();
     let total_rows = count.max(1) as f32;
@@ -599,6 +602,7 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
     let ver = (
         s.diff_version,
         mode_tag,
+        presentation.copy_right.get(),
         wrap,
         (font_size * 10.0) as i32,
         busy_tag,
@@ -606,8 +610,7 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
         s.config.settings.theme,
     );
 
-    let vrows = col()
-        .key("diff-virtual-rows")
+    let vrows = code_selection(col().key("diff-virtual-rows"))
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows_version(ver)
@@ -628,16 +631,12 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
                     theme,
                 ),
                 DiffRowItem::Unified { hunk, line } => build_unified_line_row(
-                    theme,
+                    &code,
                     &diff.file.hunks[hunk].lines[line],
-                    lang.as_deref(),
-                    &syn,
-                    font_size,
-                    wrap,
                 ),
                 DiffRowItem::Split { hunk, row } => {
                     let cells = row.lines(&diff.file.hunks[hunk]);
-                    build_split_line_row(theme, cells, lang.as_deref(), &syn, font_size, wrap)
+                    build_split_line_row(&code, cells, &diff)
                 }
             },
         );
@@ -855,34 +854,67 @@ fn line_colors(theme: &'static Theme, kind: DiffLineKind) -> (Color, Color, Colo
     }
 }
 
-fn highlighted_line_el(
+struct CodeStyle {
     theme: &'static Theme,
-    ln: &DiffLine,
-    lang: Option<&str>,
-    syn: &SyntaxTheme,
+    lang: Option<&'static str>,
     font_size: f32,
     wrap: bool,
-    word_bg: Color,
-) -> El {
-    let hl = highlight(lang, &ln.text);
-    let mut spans = syn.spans(&hl, 0);
-    for &(a, b) in &ln.word_ranges {
-        let mut sp = Span::new(a, b);
-        sp.bg = Some(word_bg);
-        sp.bg_pad = 1.0;
-        spans.push(sp);
+    // A replacement snapshot clears text selection while keeping scroll row identities stable.
+    key: String,
+}
+
+impl CodeStyle {
+    fn new(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> Self {
+        Self {
+            theme,
+            lang: lang_for_path(&d.path),
+            font_size: s.config.settings.font_size,
+            wrap: s.config.settings.word_wrap_diff,
+            key: format!("code-text-{}", s.diff_version),
+        }
     }
-    let mut t = rich(&ln.text, spans)
-        .font(mono_font(font_size, 400.0))
-        .color(if ln.kind == DiffLineKind::NoNewline {
-            theme.text_muted
+
+    fn text(
+        &self,
+        line: &str,
+        word_change: Option<(&[(usize, usize)], Color)>,
+        selectable: bool,
+    ) -> El {
+        let code = if line.is_empty() {
+            // Give a blank line a selectable range without putting a space on the clipboard.
+            text(" ").uncopied(0..1)
         } else {
-            theme.text
-        });
-    if wrap {
-        t = t.wrap();
+            let hl = highlight(self.lang, line);
+            let mut spans = self.theme.diff.syntax.spans(&hl, 0);
+            if let Some((ranges, bg)) = word_change {
+                for &(a, b) in ranges {
+                    let mut span = Span::new(a, b);
+                    span.bg = Some(bg);
+                    span.bg_pad = 1.0;
+                    spans.push(span);
+                }
+            }
+            rich(line, spans)
+        };
+        let code = code.key(&self.key)
+            .font(mono_font(self.font_size, 400.0))
+            .color(self.theme.text)
+            .selectable(selectable)
+            .selection_color(self.theme.kit.selection());
+        if self.wrap { code.wrap() } else { code }
     }
-    t
+}
+
+fn code_selection(list: El) -> El {
+    list.selection_group(true)
+        .selection_copy(|selection| {
+            // Rune's default joins paragraphs, which collapses consecutive blank lines.
+            Some(selection.texts().iter()
+                .filter(|line| line.is_selected())
+                .map(|line| line.text())
+                .collect::<Vec<_>>().join("\n"))
+        })
+        .selection_copy_html(|_| None)
 }
 
 fn fmt_num(n: Option<u32>) -> String {
@@ -900,40 +932,55 @@ fn line_number(theme: &Theme, number: Option<u32>, width: f32, right_padding: f3
 }
 
 fn code_line(
-    theme: &'static Theme, ln: &DiffLine, lang: Option<&str>, syn: &SyntaxTheme,
-    font_size: f32, wrap: bool, split: bool,
+    style: &CodeStyle, ln: &DiffLine, split: bool, selectable: bool,
 ) -> El {
-    let (bg, bar, word_bg, prefix) = line_colors(theme, ln.kind);
-    let code = highlighted_line_el(theme, ln, lang, syn, font_size, wrap, word_bg);
-    row().grow(1.0).min_w(0.0).fill(bg)
+    let (bg, bar, word_bg, prefix) = line_colors(style.theme, ln.kind);
+    let is_code = ln.kind != DiffLineKind::NoNewline;
+    let code = style.text(&ln.text, Some((&ln.word_ranges, word_bg)), selectable && is_code);
+    let code = if is_code { code } else { code.color(style.theme.text_muted) };
+    row().grow(1.0).min_w(0.0).self_stretch().fill(bg)
         .child(row().w(if split { 14.0 } else { 16.0 }).py(2.0).child(
-            text(prefix).font(mono_font(font_size, 500.0))
-                .color(if bar.a > 0.0 { bar } else { theme.text_muted })
+            text(prefix).font(mono_font(style.font_size, 500.0))
+                .color(if bar.a > 0.0 { bar } else { style.theme.text_muted })
                 .w_full().align(Align::Center),
         ))
-        .child(row().grow(1.0).min_w(0.0).py(2.0).pr(if split { 8.0 } else { 10.0 }).child(code))
+        .child(code.grow(1.0).min_w(0.0).self_stretch().py(2.0).pr(if split { 8.0 } else { 10.0 }))
 }
 
-fn build_unified_line_row(
-    theme: &'static Theme, ln: &DiffLine, lang: Option<&str>, syn: &SyntaxTheme,
-    font_size: f32, wrap: bool,
-) -> El {
+fn build_unified_line_row(style: &CodeStyle, ln: &DiffLine) -> El {
+    let theme = style.theme;
     row().w_full().min_h(21.0)
         .child(line_number(theme, ln.old_line, 34.0, 6.0))
         .child(line_number(theme, ln.new_line, 34.0, 6.0))
-        .child(code_line(theme, ln, lang, syn, font_size, wrap, false))
+        .child(code_line(style, ln, false, true))
 }
 
 fn build_split_line_row(
-    theme: &'static Theme, cells: (Option<&DiffLine>, Option<&DiffLine>),
-    lang: Option<&str>, syn: &SyntaxTheme, font_size: f32, wrap: bool,
+    style: &CodeStyle, cells: (Option<&DiffLine>, Option<&DiffLine>), diff: &Rc<DiffPresentation>,
 ) -> El {
+    let theme = style.theme;
     let half = |cell: Option<&DiffLine>, right: bool| {
-        let base = row().grow(1.0).min_w(0.0).min_h(21.0);
+        let base = row().key(if right { "new" } else { "old" })
+            .grow(1.0).min_w(0.0).min_h(21.0).self_stretch();
         if let Some(line) = cell {
             let number = if right { line.new_line } else { line.old_line };
+            let selectable = diff.copy_right.get() == right;
+            let diff = diff.clone();
             base.child(line_number(theme, number, 34.0, 6.0))
-                .child(code_line(theme, line, lang, syn, font_size, wrap, true))
+                .child(
+                    code_line(style, line, true, selectable)
+                        .on_pointer_move_any(move |pointer, tx| {
+                            let point = (pointer.window_x, pointer.window_y);
+                            // Rune also reports a pointer move when a press releases.
+                            let was_dragging_here = diff.selection_drag_point
+                                .replace(pointer.pressing.then_some(point)) == Some(point);
+                            if pointer.pressing || was_dragging_here
+                                || diff.copy_right.replace(right) == right
+                            {
+                                tx.live_only();
+                            }
+                        }),
+                )
         } else {
             base.fill(theme.inset.alpha(0.6))
         }
@@ -964,11 +1011,9 @@ fn build_file_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
     let blame_on = d.blame_on;
     let font_size = s.config.settings.font_size;
     let wrap = s.config.settings.word_wrap_diff;
-    let lang = lang_for_path(&d.path).map(|s| s.to_string());
-    let syn = theme.diff.syntax;
+    let code = CodeStyle::new(s, d, theme);
 
-    let vrows = col()
-        .key("file-virtual-rows")
+    let vrows = code_selection(col().key("file-virtual-rows"))
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows_version((
@@ -985,14 +1030,7 @@ fn build_file_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
             move |s: &AppState, i| {
                 let CenterView::Diff(d) = &s.tab.center_view else { return el().h(21.0) };
                 let Some(line_text) = d.file_content.as_ref().and_then(|file| file.line(i)) else { return el().h(21.0) };
-                let hl = highlight(lang.as_deref(), line_text);
-                let spans = syn.spans(&hl, 0);
-                let mut code = rich(line_text, spans)
-                    .font(mono_font(font_size, 400.0))
-                    .color(theme.text);
-                if wrap {
-                    code = code.wrap();
-                }
+                let code_text = code.text(line_text, None, true);
 
                 let mut r = row().w_full().min_h(21.0);
                 if blame_on {
@@ -1016,7 +1054,7 @@ fn build_file_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
                     );
                 }
                 r.child(line_number(theme, Some((i + 1) as u32), 44.0, 10.0))
-                .child(row().grow(1.0).min_w(0.0).px(10.0).py(2.0).child(code))
+                .child(code_text.grow(1.0).min_w(0.0).self_stretch().px(10.0).py(2.0))
             },
         );
 
