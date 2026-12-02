@@ -1814,7 +1814,7 @@ mod tests {
             additions: 21,
             deletions: 15,
         };
-        rt.update(move |s, _| {
+        rt.update(|s, _| {
             s.sidebar_collapsed = true;
             s.inspector_width = 360.0;
             s.tab.selected_file_path = Some("src/handlers/import.rs".into());
@@ -1823,7 +1823,7 @@ mod tests {
                 path: "src/handlers/import.rs".into(),
                 commit_sha: None,
                 mode: state::DiffPanelMode::Diff,
-                diff: Some(ui::diff::DiffPresentation::new(synth_diff)),
+                diff: Some(ui::diff::DiffPresentation::new(synth_diff.clone())),
                 file_content: None,
                 blame_on: false,
                 blame: Vec::new(),
@@ -1891,11 +1891,42 @@ mod tests {
             rt.state.diff_minimap_lens.get()
         );
         rt.update(|s, _| {
+            let target = DiffTarget::WipUnstaged("src/handlers/import.rs".into());
+            s.on_diff_loaded(
+                s.load_gen,
+                target,
+                config::DiffViewMode::Unified,
+                false,
+                Ok(synth_diff.clone()),
+            );
+        });
+        rt.frame(FRAME);
+        assert_eq!(
+            rt.state.diff_scroll_metrics.lock().unwrap().offset,
+            metrics_after.offset,
+        );
+
+        let next_path = "src/models/note_draft.rs";
+        rt.update(|s, _| {
+            let target = DiffTarget::WipUnstaged(next_path.into());
+            s.open_diff(target.clone(), next_path.into(), None);
+            // A fast read can replace the diff before a loading frame unmounts its viewport.
+            let mut diff = synth_diff;
+            diff.path = next_path.into();
+            diff.old_path = next_path.into();
+            s.on_diff_loaded(s.load_gen, target, config::DiffViewMode::Unified, false, Ok(diff));
+        });
+        rt.frame(FRAME);
+        let next_metrics = *rt.state.diff_scroll_metrics.lock().unwrap();
+        assert!(next_metrics.max[1] > 0.0);
+        assert_eq!(next_metrics.offset[1], 0.0);
+
+        rt.update(|s, _| {
             s.switch_diff_panel_mode(state::DiffPanelMode::File);
             let content = "α\r\n\r\n".repeat(100) + "last line";
             s.on_file_view_loaded(
                 s.load_gen,
-                "src/handlers/import.rs".into(),
+                next_path.into(),
                 Ok(content),
                 None,
             );
@@ -1906,6 +1937,15 @@ mod tests {
         rt.update(|_, tx| tx.scroll_to_bottom_instant("file-scroll"));
         rt.frame(FRAME);
         assert!(rt.find("fln-200").is_some());
+        rt.update(|s, _| {
+            let path = "src/handlers/import.rs";
+            s.open_diff(DiffTarget::WipUnstaged(path.into()), path.into(), None);
+            s.switch_diff_panel_mode(state::DiffPanelMode::File);
+            s.on_file_view_loaded(s.load_gen, path.into(), Ok("line\n".repeat(200)), None);
+        });
+        rt.frame(FRAME);
+        assert!(rt.find("fln-0").is_some());
+        assert!(rt.find("fln-200").is_none());
         rt.update(|s, _| s.close_diff());
         rt.frame(0.0);
         assert!(rt.state.config_path.is_none());

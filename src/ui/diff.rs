@@ -444,7 +444,15 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
         .fill(theme.canvas)
         .child(top_bar)
         .child(toolbar)
-        .child(body)
+        .child(
+            // Rune keeps scroll state for mounted elements with the same key path.
+            col()
+                .key(format!("diff-body-{:?}-{:?}", s.active_repo_path(), d.target))
+                .grow(1.0)
+                .min_h(0.0)
+                .w_full()
+                .child(body),
+        )
 }
 
 fn segmented_group(theme: &'static Theme, items: impl IntoIterator<Item = El>) -> El {
