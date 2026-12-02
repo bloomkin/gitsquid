@@ -4,7 +4,12 @@ use rune_kit::ScrollBar;
 use crate::avatars::providers::{GITHUB, GITLAB, is_builtin};
 use crate::state::AppState;
 
-use super::{Theme, labeled_field, plain_input, raised_btn, styled_input, ui_font, wrap_input_box};
+use super::{
+    Theme, ghost_btn, labeled_field, plain_input, raised_btn, styled_input, ui_font, wrap_input_box,
+};
+
+const GITHUB_TOKEN_URL: &str =
+    "https://github.com/settings/personal-access-tokens/new?name=GitSquid&contents=read";
 
 pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
     let editor = &s.integration_editor;
@@ -173,7 +178,31 @@ fn hosted(
         .avatar_integrations
         .get(host)
         .and_then(Option::as_deref);
-    let pane = section(theme, label).child(status(theme, account));
+    let mut account_row = row()
+        .w_full()
+        .center_y()
+        .child(status(theme, account).grow(1.0).min_w(0.0));
+    if host == GITHUB {
+        account_row = account_row.child(
+            ghost_btn(
+                theme,
+                "integration-create-github-token",
+                "Create GitHub token",
+                theme.ui_accent(),
+            )
+            .role("link")
+            .focusable(true)
+            .h(18.0)
+            .on_press_tx(|_: &mut AppState, tx| {
+                let _ = tx.open_url_then(GITHUB_TOKEN_URL, |s: &mut AppState, result, _| {
+                    if let Err(error) = result {
+                        s.notify(format!("Could not open GitHub: {error}"), true);
+                    }
+                });
+            }),
+        );
+    }
+    let pane = section(theme, label).child(account_row);
     let enabled = !s.integration_editor.busy;
     let mut actions = row().gap(8.0).center_y().child(button(
         theme,

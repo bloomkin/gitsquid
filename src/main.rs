@@ -1202,6 +1202,12 @@ mod tests {
         rt.frame(0.0);
 
         click(&mut rt, "set-tab-integrations");
+        click(&mut rt, "integration-create-github-token");
+        assert_eq!(
+            rt.take_url_requests(),
+            ["https://github.com/settings/personal-access-tokens/new?name=GitSquid&contents=read"],
+        );
+
         let viewport = "settings-integrations-scroll";
         assert_eq!(rt.scroll_at_bottom(viewport), Some(false));
         let (x, y) = rt.find(viewport).unwrap();
