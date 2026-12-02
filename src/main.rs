@@ -1209,9 +1209,13 @@ mod tests {
 
         click(&mut rt, "set-tab-integrations");
         click(&mut rt, "integration-create-github-token");
+        click(&mut rt, "integration-create-gitlab-token");
         assert_eq!(
             rt.take_url_requests(),
-            ["https://github.com/settings/personal-access-tokens/new?name=GitSquid&contents=read"],
+            [
+                "https://github.com/settings/personal-access-tokens/new?name=GitSquid&contents=read",
+                "https://gitlab.com/-/user_settings/personal_access_tokens/legacy/new?name=GitSquid&scopes=read_api",
+            ],
         );
 
         let viewport = "settings-integrations-scroll";
@@ -1237,6 +1241,11 @@ mod tests {
 
         rt.wheel(x, y, 1000.0);
         rt.frame(FRAME);
+        click(&mut rt, "integration-create-token-code.example.org");
+        assert_eq!(
+            rt.take_url_requests(),
+            ["https://code.example.org/-/user_settings/personal_access_tokens?name=GitSquid&scopes=read_api"],
+        );
         click(&mut rt, "integration-remove-code.example.org");
         let reloaded = AppConfig::load_or_init_at(&config_path, None);
         assert!(!reloaded.avatar_integrations.contains_key("code.example.org"));

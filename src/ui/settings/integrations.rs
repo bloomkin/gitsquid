@@ -1,7 +1,7 @@
 use rune::{El, ScrollSpec, TextEdit, Tx, col, icon, row, text};
 use rune_kit::ScrollBar;
 
-use crate::avatars::providers::{GITHUB, GITLAB, is_builtin};
+use crate::avatars::providers::{GITHUB, GITLAB, custom_host, is_builtin};
 use crate::state::AppState;
 
 use super::{
@@ -11,6 +11,7 @@ use super::{
 
 const GITHUB_TOKEN_URL: &str =
     "https://github.com/settings/personal-access-tokens/new?name=GitSquid&contents=read";
+const GITLAB_TOKEN_URL: &str = "https://gitlab.com/-/user_settings/personal_access_tokens/legacy/new?name=GitSquid&scopes=read_api";
 
 pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
     let editor = &s.integration_editor;
@@ -22,6 +23,14 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
         let edit_host = host.clone();
         let remove_host = host.clone();
         let mut actions = row().gap(6.0).center_y();
+        if let Ok(host) = custom_host(host) {
+            actions = actions.child(token_link(
+                theme,
+                format!("integration-create-token-{host}"),
+                "Create token",
+                gitlab_token_url(&host),
+            ));
+        }
         actions = actions.child(button(
             theme,
             format!("integration-edit-{host}"),
@@ -101,8 +110,8 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
                 |s| &mut s.integration_editor.custom_token,
             ),
         ));
-    let custom_host = editor.custom_host.text.trim().to_ascii_lowercase();
-    let replacing_token = s.config.avatar_integrations.contains_key(&custom_host);
+    let hostname = editor.custom_host.text.trim().to_ascii_lowercase();
+    let replacing_token = s.config.avatar_integrations.contains_key(&hostname);
     custom = custom.child(custom_fields).child(row().child(button(
         theme,
         "integration-save-custom".into(),
@@ -112,7 +121,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
             "Save host"
         },
         !editor.busy
-            && !custom_host.is_empty()
+            && !hostname.is_empty()
             && (!replacing_token || !editor.custom_token.text.trim().is_empty()),
         |s, tx| {
             tx.blur();
@@ -180,31 +189,28 @@ fn hosted(
         .avatar_integrations
         .get(host)
         .and_then(Option::as_deref);
-    let mut account_row = row()
-        .w_full()
-        .center_y()
-        .child(status(theme, account).grow(1.0).min_w(0.0));
-    if host == GITHUB {
-        account_row = account_row.child(
-            ghost_btn(
-                theme,
-                "integration-create-github-token",
-                "Create GitHub token",
-                theme.ui_accent(),
-            )
-            .role("link")
-            .focusable(true)
-            .h(18.0)
-            .on_press_tx(|_: &mut AppState, tx| {
-                let _ = tx.open_url_then(GITHUB_TOKEN_URL, |s: &mut AppState, result, _| {
-                    if let Err(error) = result {
-                        s.notify(format!("Could not open GitHub: {error}"), true);
-                    }
-                });
-            }),
-        );
-    }
-    let pane = section(theme, label).child(account_row);
+    let link = if host == GITHUB {
+        token_link(
+            theme,
+            "integration-create-github-token",
+            "Create GitHub token",
+            GITHUB_TOKEN_URL.into(),
+        )
+    } else {
+        token_link(
+            theme,
+            "integration-create-gitlab-token",
+            "Create GitLab token",
+            GITLAB_TOKEN_URL.into(),
+        )
+    };
+    let pane = section(theme, label).child(
+        row()
+            .w_full()
+            .center_y()
+            .child(status(theme, account).grow(1.0).min_w(0.0))
+            .child(link),
+    );
     let enabled = !s.integration_editor.busy;
     let has_token = account.is_some();
     let mut actions = row().gap(8.0).center_y().child(button(
@@ -251,6 +257,29 @@ fn hosted(
             )))
             .child(actions),
     ))
+}
+
+fn gitlab_token_url(host: &str) -> String {
+    format!("https://{host}/-/user_settings/personal_access_tokens?name=GitSquid&scopes=read_api")
+}
+
+fn token_link(
+    theme: &'static Theme,
+    key: impl Into<String>,
+    label: &'static str,
+    url: String,
+) -> El {
+    ghost_btn(theme, key, label, theme.ui_accent())
+        .role("link")
+        .focusable(true)
+        .h(18.0)
+        .on_press_tx(move |_: &mut AppState, tx| {
+            let _ = tx.open_url_then(&url, |s: &mut AppState, result, _| {
+                if let Err(error) = result {
+                    s.notify(format!("Could not open token page: {error}"), true);
+                }
+            });
+        })
 }
 
 fn section(theme: &Theme, title: &str) -> El {
