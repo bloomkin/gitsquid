@@ -132,7 +132,7 @@ fn setup_waker(s: &mut AppState, waker: Waker) {
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
-        if std::mem::take(&mut s.prof_signing_key_open) {
+        if std::mem::take(&mut s.profile_editor.signing_key_open) {
             return true;
         }
         if s.context_menu.is_some() {

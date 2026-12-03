@@ -46,20 +46,20 @@ pub fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
 }
 
 pub(crate) fn handle_settings_escape(s: &mut AppState, tx: &mut Tx) {
-    if std::mem::take(&mut s.prof_signing_key_open) {
+    if std::mem::take(&mut s.profile_editor.signing_key_open) {
         return;
     }
-    if s.settings_renaming_group.is_some() {
+    if s.settings_edits.renaming_group.is_some() {
         stop_group_rename(s, tx);
     } else if s.settings_tab == SettingsTab::Integrations
         && s.integration_editor.cancel_transient()
     {
         tx.blur();
-    } else if s.settings_confirm_delete_profile.is_some()
-        || s.settings_confirm_delete_group.is_some()
+    } else if s.settings_edits.confirm_delete_profile.is_some()
+        || s.settings_edits.confirm_delete_group.is_some()
     {
-        s.settings_confirm_delete_profile = None;
-        s.settings_confirm_delete_group = None;
+        s.settings_edits.confirm_delete_profile = None;
+        s.settings_edits.confirm_delete_group = None;
     } else {
         s.close_settings();
     }
@@ -812,7 +812,7 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
         .press(theme.text_emphasis.alpha(0.14))
         .center()
         .on_press(|s: &mut AppState| {
-            s.settings_confirm_delete_profile = None;
+            s.settings_edits.confirm_delete_profile = None;
             s.reset_profile_editor(None);
         })
         .child(icon(&ICON_PLUS, 12.5).color(theme.ui_accent()))
@@ -823,13 +823,13 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
         );
 
     let mut list_items = col().w_full().padding(8.0).gap(4.0);
-    if s.editing_profile_id.is_none() {
-        let draft_name = if s.prof_name.text.trim().is_empty() {
+    if s.profile_editor.id.is_none() {
+        let draft_name = if s.profile_editor.name.text.trim().is_empty() {
             "New profile"
         } else {
-            s.prof_name.text.trim()
+            s.profile_editor.name.text.trim()
         };
-        let draft_color = parse_hex(PROFILE_COLORS[s.prof_color_idx % PROFILE_COLORS.len()]);
+        let draft_color = parse_hex(PROFILE_COLORS[s.profile_editor.color_idx % PROFILE_COLORS.len()]);
         list_items = list_items.child(profile_list_row(
             theme,
             "set-prof-draft",
@@ -842,7 +842,7 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
     }
 
     for prof in &s.config.profiles {
-        let active = s.editing_profile_id.as_deref() == Some(prof.id.as_str());
+        let active = s.profile_editor.id.as_deref() == Some(prof.id.as_str());
         let subtitle = if prof.git_email.trim().is_empty() {
             prof.git_name.as_str()
         } else {
@@ -875,22 +875,22 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
             settings_scroll(theme, "settings-profiles-scroll", list_items),
         );
 
-    let preview_name = if s.prof_name.text.trim().is_empty() {
+    let preview_name = if s.profile_editor.name.text.trim().is_empty() {
         "New profile"
     } else {
-        s.prof_name.text.trim()
+        s.profile_editor.name.text.trim()
     };
-    let preview_color = parse_hex(PROFILE_COLORS[s.prof_color_idx % PROFILE_COLORS.len()]);
+    let preview_color = parse_hex(PROFILE_COLORS[s.profile_editor.color_idx % PROFILE_COLORS.len()]);
     let preview_identity = match (
-        s.prof_git_name.text.trim().is_empty(),
-        s.prof_git_email.text.trim().is_empty(),
+        s.profile_editor.git_name.text.trim().is_empty(),
+        s.profile_editor.git_email.text.trim().is_empty(),
     ) {
-        (false, false) => format!("{} <{}>", s.prof_git_name.text.trim(), s.prof_git_email.text.trim()),
-        (false, true) => s.prof_git_name.text.trim().to_string(),
-        (true, false) => s.prof_git_email.text.trim().to_string(),
+        (false, false) => format!("{} <{}>", s.profile_editor.git_name.text.trim(), s.profile_editor.git_email.text.trim()),
+        (false, true) => s.profile_editor.git_name.text.trim().to_string(),
+        (true, false) => s.profile_editor.git_email.text.trim().to_string(),
         (true, true) => "Author name and email required".to_string(),
     };
-    let assignment_note = match s.editing_profile_id.as_deref() {
+    let assignment_note = match s.profile_editor.id.as_deref() {
         Some(id) => {
             let count = s
                 .config
@@ -1043,7 +1043,7 @@ fn profile_list_row(
 
     if let Some(prof) = profile {
         item = item.on_press(move |s: &mut AppState| {
-            s.settings_confirm_delete_profile = None;
+            s.settings_edits.confirm_delete_profile = None;
             s.reset_profile_editor(Some(&prof));
         });
     }
@@ -1060,8 +1060,8 @@ fn build_profile_footer(s: &AppState, theme: &'static Theme) -> El {
         .border_sides([1.0, 0.0, 0.0, 0.0], theme.border)
         .center_y();
 
-    if let Some(editing_id) = s.editing_profile_id.clone() {
-        if s.settings_confirm_delete_profile.as_deref() == Some(editing_id.as_str()) {
+    if let Some(editing_id) = s.profile_editor.id.clone() {
+        if s.settings_edits.confirm_delete_profile.as_deref() == Some(editing_id.as_str()) {
             let del_id = editing_id.clone();
             footer = footer
                 .child(
@@ -1071,7 +1071,7 @@ fn build_profile_footer(s: &AppState, theme: &'static Theme) -> El {
                 )
                 .child(
                     ghost_btn(theme, "set-del-prof-cancel", "Cancel", theme.text_dim)
-                        .on_press(|s: &mut AppState| s.settings_confirm_delete_profile = None),
+                        .on_press(|s: &mut AppState| s.settings_edits.confirm_delete_profile = None),
                 );
         } else {
             let arm_id = editing_id.clone();
@@ -1085,7 +1085,7 @@ fn build_profile_footer(s: &AppState, theme: &'static Theme) -> El {
                     .press(theme.red.alpha(0.22))
                     .center()
                     .on_press(move |s: &mut AppState| {
-                        s.settings_confirm_delete_profile = Some(arm_id.clone());
+                        s.settings_edits.confirm_delete_profile = Some(arm_id.clone());
                     })
                     .child(
                         text("Delete")
@@ -1099,7 +1099,7 @@ fn build_profile_footer(s: &AppState, theme: &'static Theme) -> El {
     footer = footer.child(row().grow(1.0));
 
     if let Some(saved) = s
-        .editing_profile_id
+        .profile_editor.id
         .as_deref()
         .and_then(|id| s.config.profile_by_id(id))
         .cloned()
@@ -1108,28 +1108,28 @@ fn build_profile_footer(s: &AppState, theme: &'static Theme) -> El {
         footer = footer.child(
             ghost_btn(theme, "set-reset-prof", "Reset", theme.text_dim).on_press(
                 move |s: &mut AppState| {
-                    s.settings_confirm_delete_profile = None;
+                    s.settings_edits.confirm_delete_profile = None;
                     s.reset_profile_editor(Some(&saved));
                 },
             ),
         );
     }
 
-    let save_label = if s.editing_profile_id.is_some() {
+    let save_label = if s.profile_editor.id.is_some() {
         "Save profile"
     } else {
         "Create profile"
     };
 
-    let enabled = profile_editor_valid(s) && s.editing_profile_id.as_deref()
+    let enabled = profile_editor_valid(s) && s.profile_editor.id.as_deref()
         .and_then(|id| s.config.profile_by_id(id)).is_none_or(|saved| profile_editor_dirty(s, saved));
     let mut button = primary_btn(theme, "set-save-prof", save_label, enabled).h(30.0);
     if enabled {
         button = button.on_press(|s: &mut AppState| {
                 if let Some(pid) = save_profile_from_editor(s) {
                     s.sync_edited_profile(&pid);
-                    s.editing_profile_id = Some(pid);
-                    s.settings_confirm_delete_profile = None;
+                    s.profile_editor.id = Some(pid);
+                    s.settings_edits.confirm_delete_profile = None;
                 }
         });
     }
@@ -1137,27 +1137,27 @@ fn build_profile_footer(s: &AppState, theme: &'static Theme) -> El {
 }
 
 pub(super) fn profile_editor_valid(s: &AppState) -> bool {
-    !s.prof_name.text.trim().is_empty()
-        && !s.prof_git_name.text.trim().is_empty()
-        && !s.prof_git_email.text.trim().is_empty()
-        && (!s.prof_sign_commits || s.prof_signing_key.is_some())
+    !s.profile_editor.name.text.trim().is_empty()
+        && !s.profile_editor.git_name.text.trim().is_empty()
+        && !s.profile_editor.git_email.text.trim().is_empty()
+        && (!s.profile_editor.sign_commits || s.profile_editor.signing_key.is_some())
 }
 
 fn profile_editor_dirty(s: &AppState, saved: &Profile) -> bool {
-    let color = PROFILE_COLORS[s.prof_color_idx % PROFILE_COLORS.len()];
-    s.prof_name.text.trim() != saved.name
-        || s.prof_git_name.text.trim() != saved.git_name
-        || s.prof_git_email.text.trim() != saved.git_email
-        || s.prof_ssh_key.text.trim() != saved.ssh_key
-        || s.prof_sign_commits != saved.sign_commits
-        || s.prof_signing_key != saved.signing_key
+    let color = PROFILE_COLORS[s.profile_editor.color_idx % PROFILE_COLORS.len()];
+    s.profile_editor.name.text.trim() != saved.name
+        || s.profile_editor.git_name.text.trim() != saved.git_name
+        || s.profile_editor.git_email.text.trim() != saved.git_email
+        || s.profile_editor.ssh_key.text.trim() != saved.ssh_key
+        || s.profile_editor.sign_commits != saved.sign_commits
+        || s.profile_editor.signing_key != saved.signing_key
         || color != saved.color
 }
 
 pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact: bool) -> El {
     let mut swatches = row().gap(8.0).center_y();
     for (idx, hex) in PROFILE_COLORS.iter().enumerate() {
-        let active = s.prof_color_idx == idx;
+        let active = s.profile_editor.color_idx == idx;
         let fill = parse_hex(hex);
         swatches = swatches.child(
             row()
@@ -1178,18 +1178,18 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
                     },
                 )
                 .center()
-                .on_press(move |s: &mut AppState| s.prof_color_idx = idx)
+                .on_press(move |s: &mut AppState| s.profile_editor.color_idx = idx)
                 .children(active.then(|| icon(&ICON_CHECK, 11.5).color(Theme::contrast_ink(fill)))),
         );
     }
 
     let ssh_input = styled_input(
         theme,
-        &s.prof_ssh_key,
+        &s.profile_editor.ssh_key,
         "~/.ssh/id_ed25519",
         "SSH key path",
         true,
-        |s: &mut AppState| &mut s.prof_ssh_key,
+        |s: &mut AppState| &mut s.profile_editor.ssh_key,
     );
 
     let ssh_row = if compact {
@@ -1199,7 +1199,7 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
             let opts = FileDialogOptions { title: "Select SSH Private Key".into(), ..Default::default() };
             tx.open_file(opts, |s: &mut AppState, res, _| {
                 if let Ok(Some(path)) = res {
-                    s.prof_ssh_key = TextEdit::new(path.to_string_lossy().into_owned());
+                    s.profile_editor.ssh_key = TextEdit::new(path.to_string_lossy().into_owned());
                 }
             });
         })
@@ -1207,20 +1207,20 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
 
     type EditField = fn(&mut AppState) -> &mut TextEdit;
     let fields: [(_, _, _, _, EditField); 3] = [
-        ("Display name", "Work, Personal, Open Source", &s.prof_name, false, |s| &mut s.prof_name),
-        ("Git author name", "Your full name", &s.prof_git_name, false, |s| &mut s.prof_git_name),
-        ("Git email", "dev@company.com", &s.prof_git_email, true, |s| &mut s.prof_git_email),
+        ("Display name", "Work, Personal, Open Source", &s.profile_editor.name, false, |s| &mut s.profile_editor.name),
+        ("Git author name", "Your full name", &s.profile_editor.git_name, false, |s| &mut s.profile_editor.git_name),
+        ("Git email", "dev@company.com", &s.profile_editor.git_email, true, |s| &mut s.profile_editor.git_email),
     ];
     let signing = segmented_bar(theme, [
         ("set-prof-sign-on", "On", true),
         ("set-prof-sign-off", "Off", false),
     ].into_iter().map(|(key, label, value)| {
-        let active = s.prof_sign_commits == value;
+        let active = s.profile_editor.sign_commits == value;
         settings_segment(theme, key, active)
             .role("radio").label(label).checked(active).focusable(true).px(12.0)
             .on_press(move |s: &mut AppState| {
-                s.prof_sign_commits = value;
-                s.prof_signing_key_open = false;
+                s.profile_editor.sign_commits = value;
+                s.profile_editor.signing_key_open = false;
                 if value {
                     s.load_signing_keys();
                 }
@@ -1249,7 +1249,7 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
         )
         .child(labeled_field(theme, "SSH key path", Some("Optional"), ssh_row))
         .child(labeled_field(theme, "Commit signing", None, signing))
-        .children(s.prof_sign_commits.then(|| {
+        .children(s.profile_editor.sign_commits.then(|| {
             labeled_field(theme, "GPG signing key", None, signing_key_select(s).trigger(&theme.kit))
         }))
 }
@@ -1258,41 +1258,41 @@ fn signing_key_select(s: &AppState) -> Select {
     let keys = s.signing_keys.as_ref().and_then(|result| result.as_ref().ok())
         .map_or(&[][..], Vec::as_slice);
     let labels: Vec<_> = keys.iter().map(|key| key.label.as_str()).collect();
-    let current = keys.iter().find(|key| Some(&key.fingerprint) == s.prof_signing_key.as_ref())
+    let current = keys.iter().find(|key| Some(&key.fingerprint) == s.profile_editor.signing_key.as_ref())
         .map(|key| key.label.as_str());
     let placeholder = match (&s.signing_keys, s.signing_keys_loading) {
         (_, true) => "Loading GPG keys…",
         (Some(Err(error)), _) => error,
         (Some(Ok(_)), _) if keys.is_empty() => "No signing keys found",
-        _ => s.prof_signing_key.as_deref().unwrap_or("Choose a signing key"),
+        _ => s.profile_editor.signing_key.as_deref().unwrap_or("Choose a signing key"),
     };
     Select::new("profile-signing-key", &labels)
         .appearance(SelectAppearance::Field).fill()
         .label("GPG signing key").placeholder(placeholder).current(current)
-        .open(s.prof_signing_key_open && !keys.is_empty())
+        .open(s.profile_editor.signing_key_open && !keys.is_empty())
         .on_toggle(|s: &mut AppState| {
             let has_keys = s.signing_keys.as_ref().and_then(|result| result.as_ref().ok())
                 .is_some_and(|keys| !keys.is_empty());
-            s.prof_signing_key_open = !s.prof_signing_key_open || !has_keys;
-            if s.prof_signing_key_open {
+            s.profile_editor.signing_key_open = !s.profile_editor.signing_key_open || !has_keys;
+            if s.profile_editor.signing_key_open {
                 s.load_signing_keys();
             }
         })
-        .on_close(|s: &mut AppState| s.prof_signing_key_open = false)
+        .on_close(|s: &mut AppState| s.profile_editor.signing_key_open = false)
         .on_choose(|s: &mut AppState, label, _| {
             if let Some(key) = s.signing_keys.as_ref().and_then(|result| result.as_ref().ok())
                 .and_then(|keys| keys.iter().find(|key| key.label == label))
             {
-                s.prof_signing_key = Some(key.fingerprint.clone());
+                s.profile_editor.signing_key = Some(key.fingerprint.clone());
             }
-            s.prof_signing_key_open = false;
+            s.profile_editor.signing_key_open = false;
         })
 }
 
 pub(super) fn build_signing_key_dropdown(
     s: &AppState, theme: &Theme, cx: &mut Cx<AppState>, layer: &mut Vec<El>,
 ) {
-    if s.prof_sign_commits && s.prof_signing_key_open
+    if s.profile_editor.sign_commits && s.profile_editor.signing_key_open
         && (matches!(s.modal, Some(crate::state::ModalState::Settings)) && s.settings_tab == SettingsTab::Profiles
             || matches!(s.modal, Some(crate::state::ModalState::SelectRepoProfile { creating_new: true, .. })))
         && let Some([width, _]) = cx.layout_size("profile-signing-key-trigger")
@@ -1419,19 +1419,19 @@ pub(super) fn wrap_input_box(theme: &'static Theme, focused: bool, input: El) ->
 }
 
 pub(super) fn save_profile_from_editor(s: &mut AppState) -> Option<String> {
-    let name = s.prof_name.text.trim().to_string();
-    let git_name = s.prof_git_name.text.trim().to_string();
-    let git_email = s.prof_git_email.text.trim().to_string();
+    let name = s.profile_editor.name.text.trim().to_string();
+    let git_name = s.profile_editor.git_name.text.trim().to_string();
+    let git_email = s.profile_editor.git_email.text.trim().to_string();
     if name.is_empty() || git_name.is_empty() || git_email.is_empty() {
         s.notify("Profile name, Git name, and Git email are required", true);
         return None;
     }
-    if s.prof_sign_commits && s.prof_signing_key.is_none() {
+    if s.profile_editor.sign_commits && s.profile_editor.signing_key.is_none() {
         s.notify("Choose a GPG signing key to enable commit signing", true);
         return None;
     }
     let id = s
-        .editing_profile_id
+        .profile_editor.id
         .clone()
         .unwrap_or_else(|| s.config.next_profile_id(&name));
     let prof = Profile {
@@ -1439,10 +1439,10 @@ pub(super) fn save_profile_from_editor(s: &mut AppState) -> Option<String> {
         name,
         git_name,
         git_email,
-        ssh_key: s.prof_ssh_key.text.trim().to_string(),
-        sign_commits: s.prof_sign_commits,
-        signing_key: s.prof_signing_key.clone(),
-        color: PROFILE_COLORS[s.prof_color_idx % PROFILE_COLORS.len()].to_string(),
+        ssh_key: s.profile_editor.ssh_key.text.trim().to_string(),
+        sign_commits: s.profile_editor.sign_commits,
+        signing_key: s.profile_editor.signing_key.clone(),
+        color: PROFILE_COLORS[s.profile_editor.color_idx % PROFILE_COLORS.len()].to_string(),
     };
     s.config.add_or_update_profile(prof);
     s.save_config();
@@ -1450,9 +1450,9 @@ pub(super) fn save_profile_from_editor(s: &mut AppState) -> Option<String> {
 }
 
 fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
-    let can_add = !s.settings_new_group.text.trim().is_empty();
+    let can_add = !s.settings_edits.new_group.text.trim().is_empty();
     let new_input = plain_input(
-        &s.settings_new_group, "New group name", "New group name", false, |s| &mut s.settings_new_group,
+        &s.settings_edits.new_group, "New group name", "New group name", false, |s| &mut s.settings_edits.new_group,
     )
         .on_submit(create_group_inline)
         .build(&theme.kit)
@@ -1471,7 +1471,7 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
             row()
                 .grow(1.0)
                 .min_w(0.0)
-                .child(wrap_input_box(theme, s.settings_new_group.focused, new_input)),
+                .child(wrap_input_box(theme, s.settings_edits.new_group.focused, new_input)),
         )
         .child(add_btn);
 
@@ -1483,8 +1483,8 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
             list = list.child(el().w_full().h(1.0).fill(theme.border));
         }
         let active = idx == s.config.active_group;
-        let renaming = s.settings_renaming_group == Some(idx);
-        let confirming_delete = s.settings_confirm_delete_group == Some(idx);
+        let renaming = s.settings_edits.renaming_group == Some(idx);
+        let confirming_delete = s.settings_edits.confirm_delete_group == Some(idx);
         let gname = g.name.clone();
 
         let mut row_el = row()
@@ -1504,8 +1504,8 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
 
         if renaming {
             let rename_input = plain_input(
-                &s.settings_rename_group_input, "Group name", "Rename repository group", false,
-                |s| &mut s.settings_rename_group_input,
+                &s.settings_edits.rename_group_input, "Group name", "Rename repository group", false,
+                |s| &mut s.settings_edits.rename_group_input,
             )
                 .on_submit(move |s: &mut AppState, tx| commit_group_rename(s, idx, tx))
                 .on_key(|s: &mut AppState, ev: &KeyEvent, tx| {
@@ -1523,7 +1523,7 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                 .child(
                     row().grow(1.0).min_w(0.0).child(wrap_input_box(
                         theme,
-                        s.settings_rename_group_input.focused,
+                        s.settings_edits.rename_group_input.focused,
                         rename_input,
                     )),
                 )
@@ -1590,7 +1590,7 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                     .child(
                         ghost_btn(theme, format!("set-grp-del-cancel-{idx}"), "Cancel", theme.text_dim)
                             .h(26.0)
-                            .on_press(|s: &mut AppState| s.settings_confirm_delete_group = None),
+                            .on_press(|s: &mut AppState| s.settings_edits.confirm_delete_group = None),
                     );
             } else {
                 if !active {
@@ -1598,7 +1598,7 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                         raised_btn(theme, format!("set-grp-sw-{idx}"), "Switch", 12.0)
                             .h(26.0).px(10.0)
                             .on_press(move |s: &mut AppState| {
-                                s.settings_confirm_delete_group = None;
+                                s.settings_edits.confirm_delete_group = None;
                                 s.switch_group(idx);
                             }),
                     );
@@ -1615,9 +1615,9 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                         .press(theme.text_emphasis.alpha(0.14))
                         .center()
                         .on_press_tx(move |s: &mut AppState, tx| {
-                            s.settings_confirm_delete_group = None;
-                            s.settings_renaming_group = Some(idx);
-                            s.settings_rename_group_input = TextEdit::new(&gname);
+                            s.settings_edits.confirm_delete_group = None;
+                            s.settings_edits.renaming_group = Some(idx);
+                            s.settings_edits.rename_group_input = TextEdit::new(&gname);
                             tx.focus_when_shown("settings-rename-group-input", true);
                         })
                         .child(icon(&ICON_PENCIL, 13.0).color(theme.text_dim)),
@@ -1635,8 +1635,8 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                             .press(theme.red.alpha(0.24))
                             .center()
                             .on_press(move |s: &mut AppState| {
-                                s.settings_renaming_group = None;
-                                s.settings_confirm_delete_group = Some(idx);
+                                s.settings_edits.renaming_group = None;
+                                s.settings_edits.confirm_delete_group = Some(idx);
                             })
                             .child(icon(&ICON_TRASH, 13.0).color(theme.text_muted)),
                     );
@@ -1680,22 +1680,22 @@ fn format_group_repos(repos: &[String]) -> String {
 }
 
 fn create_group_inline(s: &mut AppState, tx: &mut Tx) {
-    let name = s.settings_new_group.text.trim().to_string();
+    let name = s.settings_edits.new_group.text.trim().to_string();
     if name.is_empty() {
         return;
     }
     s.config.add_group(name);
     s.save_config();
-    s.settings_new_group = TextEdit::default();
-    s.settings_renaming_group = None;
-    s.settings_confirm_delete_group = None;
+    s.settings_edits.new_group = TextEdit::default();
+    s.settings_edits.renaming_group = None;
+    s.settings_edits.confirm_delete_group = None;
     s.repo = None;
     s.request_load_active_repo();
     tx.blur();
 }
 
 fn commit_group_rename(s: &mut AppState, idx: usize, tx: &mut Tx) {
-    let name = s.settings_rename_group_input.text.trim().to_string();
+    let name = s.settings_edits.rename_group_input.text.trim().to_string();
     if !name.is_empty() {
         s.config.rename_group(idx, name);
         s.save_config();
@@ -1704,8 +1704,8 @@ fn commit_group_rename(s: &mut AppState, idx: usize, tx: &mut Tx) {
 }
 
 fn stop_group_rename(s: &mut AppState, tx: &mut Tx) {
-    s.settings_renaming_group = None;
-    s.settings_rename_group_input = TextEdit::default();
+    s.settings_edits.renaming_group = None;
+    s.settings_edits.rename_group_input = TextEdit::default();
     tx.blur();
 }
 
@@ -1713,8 +1713,8 @@ fn delete_group_inline(s: &mut AppState, idx: usize) {
     let was_active = idx == s.config.active_group;
     s.config.delete_group(idx);
     s.prune_closed_tabs();
-    s.settings_confirm_delete_group = None;
-    s.settings_renaming_group = None;
+    s.settings_edits.confirm_delete_group = None;
+    s.settings_edits.renaming_group = None;
     s.save_config();
     if was_active {
         s.repo = None;

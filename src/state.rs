@@ -505,6 +505,43 @@ struct SearchMatches {
     rows: Arc<[usize]>,
 }
 
+#[derive(Default)]
+pub struct ProfileEditor {
+    pub id: Option<String>,
+    pub name: TextEdit,
+    pub git_name: TextEdit,
+    pub git_email: TextEdit,
+    pub ssh_key: TextEdit,
+    pub sign_commits: bool,
+    pub signing_key: Option<String>,
+    pub signing_key_open: bool,
+    pub color_idx: usize,
+}
+
+impl ProfileEditor {
+    fn focused(&self) -> bool {
+        self.name.focused || self.git_name.focused || self.git_email.focused || self.ssh_key.focused
+    }
+
+    fn is_blank(&self) -> bool {
+        self.id.is_none()
+            && self.name.text.is_empty()
+            && self.git_name.text.is_empty()
+            && self.git_email.text.is_empty()
+            && self.ssh_key.text.is_empty()
+            && !self.sign_commits
+    }
+}
+
+#[derive(Default)]
+pub struct SettingsEdits {
+    pub new_group: TextEdit,
+    pub renaming_group: Option<usize>,
+    pub rename_group_input: TextEdit,
+    pub confirm_delete_profile: Option<String>,
+    pub confirm_delete_group: Option<usize>,
+}
+
 pub struct AppState {
     pub tab: TabViewState,
     pub(crate) inspector_files: crate::ui::inspector::InspectorFiles,
@@ -560,22 +597,10 @@ pub struct AppState {
     identity_revision: Arc<identity::ProfileRevision>,
     pub settings_tab: SettingsTab,
     pub integration_editor: IntegrationEditor,
-    pub editing_profile_id: Option<String>,
-    pub prof_name: TextEdit,
-    pub prof_git_name: TextEdit,
-    pub prof_git_email: TextEdit,
-    pub prof_ssh_key: TextEdit,
-    pub prof_sign_commits: bool,
-    pub prof_signing_key: Option<String>,
-    pub prof_signing_key_open: bool,
+    pub profile_editor: ProfileEditor,
+    pub settings_edits: SettingsEdits,
     pub signing_keys: Option<Result<Vec<crate::git::signing::SigningKey>, String>>,
     pub signing_keys_loading: bool,
-    pub prof_color_idx: usize,
-    pub settings_new_group: TextEdit,
-    pub settings_renaming_group: Option<usize>,
-    pub settings_rename_group_input: TextEdit,
-    pub settings_confirm_delete_profile: Option<String>,
-    pub settings_confirm_delete_group: Option<usize>,
 
     pub dialog_input1: TextEdit,
     pub dialog_input2: TextEdit,
@@ -663,22 +688,10 @@ impl AppState {
             identity_revision: Arc::default(),
             settings_tab: SettingsTab::General,
             integration_editor: IntegrationEditor::default(),
-            editing_profile_id: None,
-            prof_name: TextEdit::default(),
-            prof_git_name: TextEdit::default(),
-            prof_git_email: TextEdit::default(),
-            prof_ssh_key: TextEdit::default(),
-            prof_sign_commits: false,
-            prof_signing_key: None,
-            prof_signing_key_open: false,
+            profile_editor: ProfileEditor::default(),
+            settings_edits: SettingsEdits::default(),
             signing_keys: None,
             signing_keys_loading: false,
-            prof_color_idx: 0,
-            settings_new_group: TextEdit::default(),
-            settings_renaming_group: None,
-            settings_rename_group_input: TextEdit::default(),
-            settings_confirm_delete_profile: None,
-            settings_confirm_delete_group: None,
             dialog_input1: TextEdit::default(),
             dialog_input2: TextEdit::default(),
             dialog_flag: true,
@@ -964,6 +977,16 @@ impl AppState {
             .collect()
     }
 
+    fn check_linked_profiles(&self, path: &str, id: &str, message: &str) -> Result<(), String> {
+        if self.related_profile_paths(path)?
+            .iter()
+            .any(|other| self.config.repo_profiles[other] != id)
+        {
+            return Err(message.into());
+        }
+        Ok(())
+    }
+
     pub fn sync_edited_profile(&mut self, id: &str) {
         self.invalidate_profile_checks();
         let Some(profile) = self.config.profile_by_id(id).cloned() else {
@@ -972,15 +995,9 @@ impl AppState {
         let paths = self.paths_for_profile(id);
         let mut errors = Vec::new();
         for path in paths {
-            let result = self.related_profile_paths(&path).and_then(|related| {
-                if related
-                    .iter()
-                    .any(|other| self.config.repo_profiles[other] != id)
-                {
-                    return Err("Choose one profile for the linked worktrees".into());
-                }
-                identity::sync(&path, &profile)
-            });
+            let result = self
+                .check_linked_profiles(&path, id, "Choose one profile for the linked worktrees")
+                .and_then(|()| identity::sync(&path, &profile));
             if let Err(error) = &result {
                 errors.push(format!("{path}: {error}"));
             }
@@ -1001,15 +1018,9 @@ impl AppState {
         let paths = self.paths_for_profile(id);
         let mut errors = Vec::new();
         for path in paths {
-            let result = self.related_profile_paths(&path).and_then(|related| {
-                if related
-                    .iter()
-                    .any(|other| self.config.repo_profiles[other] != id)
-                {
-                    return Err("Choose one profile for the linked worktrees first".into());
-                }
-                identity::remove(&path)
-            });
+            let result = self
+                .check_linked_profiles(&path, id, "Choose one profile for the linked worktrees first")
+                .and_then(|()| identity::remove(&path));
             match result {
                 Ok(()) => {
                     self.config.repo_profiles.remove(&path);
@@ -1022,7 +1033,7 @@ impl AppState {
             self.config.delete_profile(id);
             let next = self.config.profiles.first().cloned();
             self.reset_profile_editor(next.as_ref());
-            self.settings_confirm_delete_profile = None;
+            self.settings_edits.confirm_delete_profile = None;
         } else {
             self.notify(
                 format!("Could not remove identity from:\n{}", errors.join("\n")),
@@ -1102,31 +1113,28 @@ impl AppState {
     }
 
     pub fn reset_profile_editor(&mut self, existing: Option<&Profile>) {
-        self.prof_signing_key_open = false;
-        if let Some(p) = existing {
-            self.editing_profile_id = Some(p.id.clone());
-            self.prof_name = TextEdit::new(&p.name);
-            self.prof_git_name = TextEdit::new(&p.git_name);
-            self.prof_git_email = TextEdit::new(&p.git_email);
-            self.prof_ssh_key = TextEdit::new(&p.ssh_key);
-            self.prof_sign_commits = p.sign_commits;
-            self.prof_signing_key = p.signing_key.clone();
-            if self.prof_sign_commits && self.signing_keys.is_none() {
-                self.load_signing_keys();
-            }
-            self.prof_color_idx = PROFILE_COLORS
-                .iter()
-                .position(|&c| c == p.color)
-                .unwrap_or(0);
-        } else {
-            self.editing_profile_id = None;
-            self.prof_name = TextEdit::default();
-            self.prof_git_name = TextEdit::default();
-            self.prof_git_email = TextEdit::default();
-            self.prof_ssh_key = TextEdit::default();
-            self.prof_sign_commits = false;
-            self.prof_signing_key = None;
-            self.prof_color_idx = self.config.profiles.len() % PROFILE_COLORS.len();
+        self.profile_editor = match existing {
+            Some(profile) => ProfileEditor {
+                id: Some(profile.id.clone()),
+                name: TextEdit::new(&profile.name),
+                git_name: TextEdit::new(&profile.git_name),
+                git_email: TextEdit::new(&profile.git_email),
+                ssh_key: TextEdit::new(&profile.ssh_key),
+                sign_commits: profile.sign_commits,
+                signing_key: profile.signing_key.clone(),
+                signing_key_open: false,
+                color_idx: PROFILE_COLORS
+                    .iter()
+                    .position(|&color| color == profile.color)
+                    .unwrap_or(0),
+            },
+            None => ProfileEditor {
+                color_idx: self.config.profiles.len() % PROFILE_COLORS.len(),
+                ..Default::default()
+            },
+        };
+        if self.profile_editor.sign_commits && self.signing_keys.is_none() {
+            self.load_signing_keys();
         }
     }
 
@@ -1146,27 +1154,18 @@ impl AppState {
     }
 
     pub fn clear_settings_transient(&mut self) {
-        self.prof_signing_key_open = false;
+        self.profile_editor.signing_key_open = false;
         self.integration_editor.clear();
-        self.settings_new_group = TextEdit::default();
-        self.settings_renaming_group = None;
-        self.settings_rename_group_input = TextEdit::default();
-        self.settings_confirm_delete_profile = None;
-        self.settings_confirm_delete_group = None;
+        self.settings_edits = SettingsEdits::default();
     }
 
     pub fn ensure_profile_editor_loaded(&mut self) {
         let missing = self
-            .editing_profile_id
+            .profile_editor
+            .id
             .as_deref()
             .is_some_and(|id| self.config.profile_by_id(id).is_none());
-        let blank = self.editing_profile_id.is_none()
-            && self.prof_name.text.is_empty()
-            && self.prof_git_name.text.is_empty()
-            && self.prof_git_email.text.is_empty()
-            && self.prof_ssh_key.text.is_empty()
-            && !self.prof_sign_commits;
-        if missing || blank {
+        if missing || self.profile_editor.is_blank() {
             let target = self
                 .active_profile()
                 .cloned()
@@ -1188,10 +1187,10 @@ impl AppState {
         if tab != SettingsTab::Integrations {
             self.integration_editor.clear();
         }
-        self.settings_renaming_group = None;
-        self.settings_rename_group_input = TextEdit::default();
-        self.settings_confirm_delete_profile = None;
-        self.settings_confirm_delete_group = None;
+        self.settings_edits = SettingsEdits {
+            new_group: std::mem::take(&mut self.settings_edits.new_group),
+            ..Default::default()
+        };
         self.settings_tab = tab;
         if tab == SettingsTab::Profiles {
             self.ensure_profile_editor_loaded();
@@ -1223,12 +1222,9 @@ impl AppState {
             || self.tab.wip_inline_summary.focused
             || self.tab.commit_desc.focused
             || self.message_edit.as_ref().is_some_and(|e| e.summary.focused || e.description.focused)
-            || self.prof_name.focused
-            || self.prof_git_name.focused
-            || self.prof_git_email.focused
-            || self.prof_ssh_key.focused
-            || self.settings_new_group.focused
-            || self.settings_rename_group_input.focused
+            || self.profile_editor.focused()
+            || self.settings_edits.new_group.focused
+            || self.settings_edits.rename_group_input.focused
             || self.dialog_input1.focused
             || self.dialog_input2.focused
             || self.integration_editor.focused()
@@ -1392,14 +1388,7 @@ impl AppState {
         {
             return;
         }
-        let now = Instant::now();
-        self.stash_current_tab(now);
-        self.config.active_group_mut().active_repo = idx;
-        self.save_config();
-        self.tab_drag = None;
-        self.popover = None;
-        self.context_menu = None;
-        self.restore_or_load_active_repo(now);
+        self.change_active_tab(|config| config.active_group_mut().active_repo = idx);
     }
 
     pub fn reorder_repo_tab(&mut self, from: usize, to: usize) {
@@ -1442,14 +1431,9 @@ impl AppState {
             self.activate_repo_tab(pos);
             return;
         }
-        let now = Instant::now();
-        self.stash_current_tab(now);
-        self.config.add_repo_to_active_group(&top);
-        self.save_config();
-        self.tab_drag = None;
-        self.popover = None;
-        self.context_menu = None;
-        self.restore_or_load_active_repo(now);
+        self.change_active_tab(|config| {
+            config.add_repo_to_active_group(&top);
+        });
     }
 
     pub fn close_repo_tab(&mut self, idx: usize) {
@@ -1469,9 +1453,15 @@ impl AppState {
             self.popover = None;
             return;
         }
+        self.change_active_tab(|config| {
+            config.switch_group(idx);
+        });
+    }
+
+    fn change_active_tab(&mut self, update: impl FnOnce(&mut AppConfig)) {
         let now = Instant::now();
         self.stash_current_tab(now);
-        self.config.switch_group(idx);
+        update(&mut self.config);
         self.save_config();
         self.tab_drag = None;
         self.popover = None;
@@ -1502,10 +1492,16 @@ impl AppState {
 
     fn request_commit_files(&mut self, sha: String) {
         self.commit_files_sha = Some(sha.clone());
+        self.request_repo_read(&self.inspector_read, RepoRead::CommitFiles(sha));
+    }
+
+    fn request_repo_read(&self, slot: &ReadSlot, kind: RepoRead) {
         if let (Some(repo), Some(worker)) = (self.active_repo_path(), &self.worker) {
             let _ = worker.send(GitJob::Read {
-                request: self.inspector_read.replace(), repo: repo.into(), epoch: self.load_gen,
-                kind: RepoRead::CommitFiles(sha),
+                request: slot.replace(),
+                repo: repo.into(),
+                epoch: self.load_gen,
+                kind,
             });
         }
     }
@@ -1605,11 +1601,7 @@ impl AppState {
                 path: d.target.path().to_owned(), sha: d.commit_sha.clone(),
             },
         };
-        if let (Some(repo), Some(worker)) = (self.active_repo_path(), &self.worker) {
-            let _ = worker.send(GitJob::Read {
-                request: self.diff_read.replace(), repo: repo.into(), epoch: self.load_gen, kind,
-            });
-        }
+        self.request_repo_read(&self.diff_read, kind);
     }
 
     pub fn open_file_history(&mut self) {
@@ -1636,17 +1628,10 @@ impl AppState {
     }
 
     fn request_file_history(&self) {
-        if let (Some(history), Some(repo), Some(worker)) =
-            (&self.file_history, self.active_repo_path(), &self.worker)
-        {
-            let _ = worker.send(GitJob::Read {
-                request: self.file_history_read.replace(),
-                repo: repo.into(),
-                epoch: self.load_gen,
-                kind: RepoRead::FileHistory {
-                    target: history.selected.clone(),
-                    include_revisions: history.revisions.is_none(),
-                },
+        if let Some(history) = &self.file_history {
+            self.request_repo_read(&self.file_history_read, RepoRead::FileHistory {
+                target: history.selected.clone(),
+                include_revisions: history.revisions.is_none(),
             });
         }
     }
@@ -1906,81 +1891,62 @@ impl AppState {
             return;
         }
         self.repo_loading = false;
-        match res {
-            Ok(data) => {
-                let prev_sel = self.tab.selected_commit.clone();
-                let wip_present = data.total_wip_changes() > 0;
-                let default_sel = if wip_present {
-                    Some("__wip__".to_string())
+        let data = match res {
+            Ok(data) => data,
+            Err(error) => return self.notify(error, true),
+        };
+        let previous = self.tab.selected_commit.as_deref();
+        let selected = previous
+            .filter(|sha| data.commit_by_sha(sha).is_some())
+            .or_else(|| {
+                if data.total_wip_changes() > 0 {
+                    Some("__wip__")
                 } else {
-                    data.head_sha
-                        .clone()
-                        .or_else(|| data.commits.first().map(|c| c.sha.clone()))
-                };
-                let keep_sel = prev_sel
-                    .filter(|s| data.commit_by_sha(s).is_some())
-                    .or(default_sel);
-                self.repo = Some(data);
-                self.graph_version += 1;
-                self.request_missing_avatars();
-                if let Some(sel) = keep_sel {
-                    if self.tab.selected_commit.as_deref() == Some(sel.as_str()) && sel != "__wip__" {
-                        self.request_commit_files(sel);
-                    } else {
-                        self.select_commit(sel);
-                    }
-                } else {
-                    self.tab.selected_commit = None;
-                    self.commit_files.clear();
-                    self.commit_files_sha = None;
-                    self.commit_metadata = None;
-                    self.message_edit = None;
+                    data.head_sha.as_deref().or_else(|| data.commits.first().map(|c| c.sha.as_str()))
                 }
-                self.sync_open_wip_diff();
-                self.reload_active_diff();
-            }
-            Err(e) => {
-                self.notify(e, true);
+            });
+        let refresh_selection = selected == previous && selected != Some("__wip__");
+        let selected = selected.map(str::to_owned);
+
+        self.repo = Some(data);
+        self.graph_version += 1;
+        self.request_missing_avatars();
+        match selected {
+            Some(sha) if refresh_selection => self.request_commit_files(sha),
+            Some(sha) => self.select_commit(sha),
+            None => {
+                self.tab.selected_commit = None;
+                self.commit_files.clear();
+                self.commit_files_sha = None;
+                self.commit_metadata = None;
+                self.message_edit = None;
             }
         }
+        self.sync_open_wip_diff();
+        self.reload_active_diff();
     }
 
     fn sync_open_wip_diff(&mut self) {
-        let Some(repo) = &self.repo else {
+        let (Some(repo), CenterView::Diff(diff)) = (&self.repo, &mut self.tab.center_view) else {
             return;
         };
-        let next_action = match &self.tab.center_view {
-            CenterView::Diff(d) => match &d.target {
-                DiffTarget::WipUnstaged(path) => {
-                    if repo.unstaged.iter().any(|f| &f.path == path) {
-                        None
-                    } else if repo.staged.iter().any(|f| &f.path == path) {
-                        Some(Some(DiffTarget::WipStaged(path.clone())))
-                    } else {
-                        Some(None)
-                    }
-                }
-                DiffTarget::WipStaged(path) => {
-                    if repo.staged.iter().any(|f| &f.path == path) {
-                        None
-                    } else if repo.unstaged.iter().any(|f| &f.path == path) {
-                        Some(Some(DiffTarget::WipUnstaged(path.clone())))
-                    } else {
-                        Some(None)
-                    }
-                }
-                _ => None,
-            },
-            CenterView::Graph => None,
+        let (current, other) = match &diff.target {
+            DiffTarget::WipUnstaged(_) => (&repo.unstaged, &repo.staged),
+            DiffTarget::WipStaged(_) => (&repo.staged, &repo.unstaged),
+            _ => return,
         };
-        match next_action {
-            Some(Some(new_target)) => {
-                if let CenterView::Diff(ref mut d) = self.tab.center_view {
-                    d.target = new_target;
-                }
-            }
-            Some(None) => self.close_diff(),
-            None => {}
+        let path = diff.target.path();
+        if current.iter().any(|file| file.path == path) {
+            return;
+        }
+        if other.iter().any(|file| file.path == path) {
+            diff.target = if matches!(diff.target, DiffTarget::WipUnstaged(_)) {
+                DiffTarget::WipStaged(path.into())
+            } else {
+                DiffTarget::WipUnstaged(path.into())
+            };
+        } else {
+            self.close_diff();
         }
     }
 

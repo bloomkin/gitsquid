@@ -240,7 +240,7 @@ fn profile_signing_picker_enables_save_and_configures_assigned_repositories() {
     click(&mut rt, "profile-signing-key-trigger");
     rt.frame(FRAME);
     click(&mut rt, "option0");
-    assert_eq!(rt.state.prof_signing_key.as_deref(), Some(fingerprint));
+    assert_eq!(rt.state.profile_editor.signing_key.as_deref(), Some(fingerprint));
     click(&mut rt, "set-save-prof");
     let config_path = rt.state.config_path.as_ref().unwrap();
     let saved = AppConfig::load_or_init_at(config_path, None);

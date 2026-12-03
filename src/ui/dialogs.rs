@@ -1620,7 +1620,7 @@ fn select_profile_modal(
             super::settings::profile_editor_valid(s),
             move |s| {
                 if let Some(pid) = super::settings::save_profile_from_editor(s) {
-                    s.editing_profile_id = Some(pid.clone());
+                    s.profile_editor.id = Some(pid.clone());
                     if let Some(url) = &url {
                         s.clone_with_profile(&rp, url, &pid);
                     } else {

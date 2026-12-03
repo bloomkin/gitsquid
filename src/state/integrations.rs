@@ -34,7 +34,7 @@ impl IntegrationEditor {
 
     pub(super) fn clear(&mut self) {
         *self = Self {
-            busy: self.busy.clone(),
+            busy: self.busy.take(),
             ..Self::default()
         };
     }
@@ -52,12 +52,16 @@ impl IntegrationEditor {
             return true;
         }
         if self.adding_host {
-            self.adding_host = false;
-            self.custom_host = TextEdit::default();
-            self.custom_token = TextEdit::default();
+            self.clear_add_host();
             return true;
         }
         false
+    }
+
+    fn clear_add_host(&mut self) {
+        self.adding_host = false;
+        self.custom_host = TextEdit::default();
+        self.custom_token = TextEdit::default();
     }
 }
 
@@ -74,14 +78,13 @@ impl AppState {
 
     pub fn set_adding_integration_host(&mut self, open: bool) {
         let editor = &mut self.integration_editor;
-        editor.adding_host = open;
         editor.confirm_remove = None;
         if open {
+            editor.adding_host = true;
             editor.editing_host = None;
             editor.edited_token = TextEdit::default();
         } else {
-            editor.custom_host = TextEdit::default();
-            editor.custom_token = TextEdit::default();
+            editor.clear_add_host();
         }
     }
 
@@ -122,9 +125,7 @@ impl AppState {
         };
         let token = self.integration_editor.custom_token.text.trim().to_owned();
         if token.is_empty() {
-            self.integration_editor.adding_host = false;
-            self.integration_editor.custom_host = TextEdit::default();
-            self.integration_editor.custom_token = TextEdit::default();
+            self.integration_editor.clear_add_host();
             self.commit_avatar_integration(host, None, true);
             return;
         }
@@ -156,9 +157,7 @@ impl AppState {
                                 .trim()
                                 .eq_ignore_ascii_case(&host)
                         {
-                            s.integration_editor.adding_host = false;
-                            s.integration_editor.custom_host = TextEdit::default();
-                            s.integration_editor.custom_token = TextEdit::default();
+                            s.integration_editor.clear_add_host();
                         }
                         if s.integration_editor.editing_host.as_deref() == Some(&host) {
                             s.edit_integration_token(None);
