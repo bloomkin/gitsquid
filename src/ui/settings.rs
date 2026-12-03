@@ -6,17 +6,15 @@ use rune_kit::syntax::Syntax;
 
 #[cfg(target_os = "macos")]
 use crate::config::DockIcon;
-use crate::config::{
-    DiffViewMode, PROFILE_COLORS, Profile, ThemeId, initials_of, repo_display_name,
-};
+use crate::config::{PROFILE_COLORS, Profile, ThemeId, initials_of, repo_display_name};
 use crate::state::{AppState, SettingsTab};
 
 #[cfg(not(target_os = "macos"))]
 use super::theme::ICON_BRANCH;
 use super::theme::{
-    ICON_CHECK, ICON_CLOSE, ICON_EXTERNAL_LINK, ICON_GITHUB, ICON_GITLAB, ICON_HUNK, ICON_LAYERS,
-    ICON_LIST, ICON_PENCIL, ICON_PLUS, ICON_REMOTE, ICON_SETTINGS, ICON_SLIDERS, ICON_SPLIT,
-    ICON_TRASH, ICON_USER, Theme, mono_font, parse_hex, ui_font,
+    ICON_CHECK, ICON_CLOSE, ICON_EXTERNAL_LINK, ICON_GITHUB, ICON_GITLAB, ICON_LAYERS, ICON_PENCIL,
+    ICON_PLUS, ICON_REMOTE, ICON_SETTINGS, ICON_SLIDERS, ICON_TRASH, ICON_USER, Theme, mono_font,
+    parse_hex, ui_font,
 };
 
 pub fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
@@ -395,37 +393,6 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
             max_control,
         ));
 
-    let cur_diff = s.config.settings.diff_mode;
-    let diff_control = segmented_bar(
-        theme,
-        vec![
-            seg_icon_option(
-                theme,
-                "set-diff-Hunk",
-                &ICON_HUNK,
-                "Hunk",
-                cur_diff == DiffViewMode::Unified,
-                |s| s.set_diff_view_mode(DiffViewMode::Unified),
-            ),
-            seg_icon_option(
-                theme,
-                "set-diff-Inline",
-                &ICON_LIST,
-                "Inline",
-                cur_diff == DiffViewMode::Inline,
-                |s| s.set_diff_view_mode(DiffViewMode::Inline),
-            ),
-            seg_icon_option(
-                theme,
-                "set-diff-Split",
-                &ICON_SPLIT,
-                "Split",
-                cur_diff == DiffViewMode::Split,
-                |s| s.set_diff_view_mode(DiffViewMode::Split),
-            ),
-        ],
-    );
-
     let cur_fs = s.config.settings.font_size;
     let fs_control = segmented_bar(
         theme,
@@ -447,12 +414,6 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
                 .font(ui_font(13.0, 600.0))
                 .color(theme.text),
         )
-        .child(setting_row(
-            theme,
-            "Default layout",
-            "How file diffs open when inspecting a change.",
-            diff_control,
-        ))
         .child(
             col()
                 .w_full()
@@ -932,26 +893,6 @@ fn seg_text_option(
         .px(11.0)
         .on_press(on_tap)
         .child(segment_label(theme, label, active, true))
-}
-
-fn seg_icon_option(
-    theme: &'static Theme,
-    key: &'static str,
-    ic: &'static Icon,
-    label: &'static str,
-    active: bool,
-    on_tap: fn(&mut AppState),
-) -> El {
-    settings_segment(theme, key, active)
-        .px(10.0)
-        .gap(6.0)
-        .on_press(on_tap)
-        .child(icon(ic, 12.5).color(if active {
-            theme.ui_accent()
-        } else {
-            theme.text_muted
-        }))
-        .child(segment_label(theme, label, active, false))
 }
 
 fn seg_font_option(theme: &'static Theme, size: u8, cur_fs: f32) -> El {
