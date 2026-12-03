@@ -179,17 +179,28 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     // 2. REMOTE BRANCHES
     let mut remote_items = Vec::new();
     if open.remote {
-        let mut by_remote: BTreeMap<&str, Vec<&RefInfo>> = BTreeMap::new();
-        for rem in &repo.remotes {
-            by_remote.entry(rem.name.as_str()).or_default();
+        let remote_root = |name| {
+            let key = format!("remote-root:{name}");
+            let tree = (!s.collapsed_folders.contains(&key)).then(BranchFolder::default);
+            (key, tree)
+        };
+        let mut by_remote: BTreeMap<_, _> = repo
+            .remotes
+            .iter()
+            .map(|remote| (remote.name.as_str(), remote_root(remote.name.as_str())))
+            .collect();
+        for reference in repo.remote_branches() {
+            let remote = reference.remote.as_deref().unwrap_or("origin");
+            if let Some(tree) = &mut by_remote
+                .entry(remote)
+                .or_insert_with(|| remote_root(remote))
+                .1
+            {
+                tree.insert(reference);
+            }
         }
-        for r in repo.remote_branches() {
-            let rem = r.remote.as_deref().unwrap_or("origin");
-            by_remote.entry(rem).or_default().push(r);
-        }
-        for (rem_name, branches) in by_remote {
-            let rem_key = format!("remote-root:{rem_name}");
-            let expanded = !s.collapsed_folders.contains(&rem_key);
+        for (rem_name, (rem_key, tree)) in by_remote {
+            let expanded = tree.is_some();
             let rem_ctx = rem_name.to_string();
             remote_items.push(
                 sidebar_row(theme, format!("rem-{rem_name}"), 14.0)
@@ -206,11 +217,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     .child(icon(&ICON_REMOTE, 13.5).color(theme.remote_fg))
                     .child(entry_name(rem_name, theme.text, 500.0)),
             );
-            if expanded {
-                let mut tree = BranchFolder::default();
-                for reference in branches {
-                    tree.insert(reference);
-                }
+            if let Some(tree) = tree {
                 render_branch_tree(
                     theme,
                     &format!("rem:{rem_name}"),
