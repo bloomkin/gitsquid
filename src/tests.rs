@@ -1,0 +1,257 @@
+use super::*;
+use crate::scenes::{fixture_state, scene_diff};
+use crate::git::DiffTarget;
+use crate::config::AppConfig;
+use rune::{Env, Runtime};
+
+const FRAME: f64 = 1.0 / 60.0;
+
+fn runtime(state: AppState) -> Runtime<AppState> {
+    Runtime::new(state, ui::view, (1440.0, 900.0), Env::new(true, 2.0))
+}
+
+fn click(rt: &mut Runtime<AppState>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing control {key}"));
+    click_at(rt, x, y);
+    rt.frame(FRAME);
+}
+
+fn press(rt: &mut Runtime<AppState>, key: Key) {
+    rt.key(KeyEvent { key, mods: rune::Mods::default() });
+    rt.frame(FRAME);
+}
+
+fn click_at(rt: &mut Runtime<AppState>, x: f32, y: f32) {
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+}
+
+fn code_key(rt: &Runtime<AppState>, row: &str) -> String {
+    format!("{row}/code-text-{}", rt.state.diff_version)
+}
+
+#[test]
+fn file_history_switches_blamed_revisions_without_leaving_the_original_diff() {
+    let repo = git::test_repo::TestRepo::with_author();
+    let root = std::path::Path::new(repo.path());
+    std::fs::write(root.join("before.txt"), "first line\nsecond line\nthird line\n").unwrap();
+    repo.git(&["add", "before.txt"]);
+    repo.git(&["commit", "-m", "Original file"]);
+    let first = repo.oid("HEAD");
+    repo.git(&["mv", "before.txt", "after.txt"]);
+    repo.git(&["commit", "-m", "Rename file"]);
+
+    let content = "first line\nchanged line\nthird line\n";
+    std::fs::write(root.join("after.txt"), content).unwrap();
+    repo.git(&["commit", "-am", "Edit the middle line"]);
+
+    let staged = format!("{content}staged line {}\n", "long ".repeat(120));
+    std::fs::write(root.join("after.txt"), &staged).unwrap();
+    repo.git(&["add", "after.txt"]);
+    std::fs::write(root.join("after.txt"), format!("{content}working line\n")).unwrap();
+    let target = DiffTarget::WipStaged("after.txt".into());
+    let revisions = git::repo::load_file_history(repo.path(), &target, 200).unwrap();
+    assert_eq!(revisions.last().unwrap().path, "before.txt");
+    let snapshot = git::repo::load_blamed_file(repo.path(), &target).unwrap();
+    assert_eq!(snapshot.content, staged);
+    let blame = snapshot.blame.as_ref().unwrap();
+    assert_eq!(blame[0].subject, "Original file");
+    assert_ne!(blame[1].sha, blame[0].sha);
+    assert_eq!(blame[1].email, blame[0].email);
+    assert_eq!(blame[2].sha, first);
+    assert_eq!(blame[3].line_no, 4);
+
+    let mut state = AppState::default();
+    scene_diff(&mut state);
+    let CenterView::Diff(d) = &mut state.tab.center_view else { unreachable!() };
+        d.target = target.clone();
+    let mut rt = runtime(state);
+    rt.on_key = Some(on_key);
+    rt.frame(FRAME);
+    click(&mut rt, "diff-history-btn");
+    rt.update(|s, _| {
+        s.on_file_history_loaded(s.load_gen, target.clone(), Some(Ok(revisions)), Ok(snapshot));
+    });
+    rt.frame(FRAME);
+    assert!(rt.find("file-history-view").is_some());
+    assert!(rt.find("titlebar").is_some() && rt.find("toolbar").is_some());
+    assert!(rt.state.modal.is_none());
+    let history = rt.state.file_history.as_ref().unwrap();
+    let blame = history.snapshot.as_ref().unwrap().as_ref().unwrap().blame.as_ref().unwrap();
+    let first_color = blame[0].color_index;
+    assert_ne!(blame[1].color_index, first_color);
+    assert_eq!(blame[2].color_index, first_color);
+    click(&mut rt, &format!("fhist-{first}"));
+    let old = DiffTarget::CommitFile { sha: first, path: "before.txt".into() };
+    let snapshot = git::repo::load_blamed_file(repo.path(), &old).unwrap();
+    rt.update(|s, _| s.on_file_history_loaded(s.load_gen, old.clone(), None, Ok(snapshot)));
+    rt.frame(FRAME);
+    let history = rt.state.file_history.as_ref().unwrap();
+    assert_eq!(history.selected, old);
+    let blame = history.snapshot.as_ref().unwrap().as_ref().unwrap().blame.as_ref().unwrap();
+    assert_eq!(blame[0].color_index, first_color);
+    assert!(rt.find("blame-line-1").is_some());
+    assert!(rt.find("blame-line-4").is_none());
+    rt.key(KeyEvent { key: Key::Command(','), mods: rune::Mods { cmd: true, ..Default::default() } });
+    rt.frame(FRAME);
+    assert_eq!(rt.state.modal, Some(ModalState::Settings));
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.modal.is_none());
+    assert!(rt.state.file_history.is_some());
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.file_history.is_none());
+    assert!(matches!(&rt.state.tab.center_view, CenterView::Diff(d) if d.target == target));
+}
+
+#[test]
+fn diff_code_selection_copies_across_virtualized_rows() {
+    let mut state = AppState::default();
+    scene_diff(&mut state);
+    state.config.settings.word_wrap_diff = true;
+    let clipboard = rune::clipboard::memory();
+    let mut rt = runtime(state);
+    rt.on_key = Some(on_key);
+    rt.use_clipboard(&clipboard);
+    rt.frame(0.0);
+
+    let command = |rt: &mut Runtime<AppState>, ch| {
+        rt.key(KeyEvent { key: Key::Command(ch), mods: rune::Mods { cmd: true, ..Default::default() } });
+        rt.frame(FRAME);
+    };
+    let body = code_key(&rt, "drow-1");
+    click(&mut rt, &body);
+    command(&mut rt, 'a');
+    command(&mut rt, 'c');
+    let copied = clipboard.text().unwrap();
+    assert!(copied.starts_with("    let body = fs::read_to_string(path)?;\n"));
+    assert!(copied.contains("\n    }\n    Ok(Note::from_markdown(&body))\n    let note"));
+
+    let source = "\tαbc\n\n\n".to_owned() + &"  wrapped text".repeat(160) + "\n"
+        + &"middle\n".repeat(100) + "last line";
+    rt.update(|s, _| {
+        s.switch_diff_panel_mode(state::DiffPanelMode::File);
+        let CenterView::Diff(d) = &s.tab.center_view else { unreachable!() };
+        s.on_file_view_loaded(s.load_gen, d.target.path().to_owned(), Ok(source.clone()));
+    });
+    rt.frame(FRAME);
+    assert!(rt.selected_text().is_none());
+    let first = rt.presented(&code_key(&rt, "fln-0")).unwrap().0;
+    let last = rt.presented(&code_key(&rt, "fln-3")).unwrap().0;
+    let start = (first[0] + 1.0, first[1] + first[3] * 0.5);
+    let whitespace = (first[0] + first[2] * 0.8, start.1);
+    rt.pointer_move(whitespace.0, whitespace.1);
+    rt.pointer_down(whitespace.0, whitespace.1);
+    rt.pointer_move(start.0, start.1);
+    rt.pointer_up(start.0, start.1);
+    rt.frame(FRAME);
+    command(&mut rt, 'c');
+    assert_eq!(clipboard.text().unwrap().as_str(), "\tαbc");
+
+    let end = (last[0] + 38.0, last[1] + 8.0);
+    rt.pointer_move(start.0, start.1);
+    rt.pointer_down(start.0, start.1);
+    rt.pointer_move(end.0, end.1);
+    rt.pointer_up(end.0, end.1);
+    rt.frame(FRAME);
+    command(&mut rt, 'c');
+    let copied = clipboard.text().unwrap();
+    assert!(copied.starts_with("\tαbc\n\n\n  ") && copied.len() < 30, "{copied:?}");
+
+    assert!(rt.find("fln-104").is_none());
+    rt.pointer_move(start.0, start.1);
+    rt.pointer_down(start.0, start.1);
+    let [_, y, _, h] = rt.presented("file-scroll").unwrap().0;
+    for _ in 0..8 {
+        rt.wheel(start.0, y + h * 0.6, -440.0);
+        rt.pointer_move(start.0, y + h * 0.8);
+        rt.frame(FRAME);
+    }
+    assert!(rt.presented("fln-0").is_none_or(|(rect, _)| rect[1] + rect[3] < y));
+    let [x, y, w, h] = rt.presented(&code_key(&rt, "fln-104")).unwrap().0;
+    let end = (x + w - 1.0, y + h * 0.5);
+    rt.pointer_move(end.0, end.1);
+    rt.pointer_up(end.0, end.1);
+    rt.frame(FRAME);
+    command(&mut rt, 'c');
+    assert_eq!(clipboard.text().unwrap().as_str(), source);
+
+    rt.update(|s, _| {
+        let CenterView::Diff(d) = &s.tab.center_view else { unreachable!() };
+        s.on_file_view_loaded(s.load_gen, d.target.path().to_owned(), Ok(source.replace("middle", "updated")));
+    });
+    rt.frame(FRAME);
+    assert!(rt.selected_text().is_none());
+}
+
+#[test]
+fn destructive_ref_actions_wait_for_confirmation() {
+    let (worker, jobs) = std::sync::mpsc::channel();
+    let mut state = fixture_state(false, true);
+    state.config.sidebar_sections.tags = true;
+    state.worker = Some(worker);
+    let mut rt = runtime(state);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+
+    fn choose_delete(rt: &mut Runtime<AppState>, item: &str, action: &str) {
+        let (x, y) = rt.find(item).unwrap();
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        rt.frame(FRAME);
+        click(rt, action);
+        assert!(matches!(rt.state.modal, Some(ModalState::ConfirmGitAction(_))));
+    }
+
+    choose_delete(&mut rt, "tag-v1.4.0", "tag-delete");
+    click(&mut rt, "dlg-cancel");
+    choose_delete(&mut rt, "br-local-refs/heads/master", "branch-delete");
+    press(&mut rt, Key::Escape);
+    choose_delete(&mut rt, "stash-row-0", "stash-drop");
+    assert!(jobs.try_recv().is_err());
+    click(&mut rt, "dlg-confirm");
+    assert!(matches!(
+        jobs.try_recv().unwrap(),
+        git::GitJob::RunOp { op: git::GitOpRequest::StashDrop { selector, sha }, .. }
+            if selector == "stash@{0}" && sha == "deadbeef01"
+    ));
+}
+
+#[test]
+fn profile_signing_picker_enables_save_and_configures_assigned_repositories() {
+    let first = git::test_repo::TestRepo::new();
+    let second = git::test_repo::TestRepo::new();
+    let fingerprint = "0123456789ABCDEF0123456789ABCDEF01234567";
+    let mut state = fixture_state(false, true);
+    state.config.repo_profiles = [first.path(), second.path()].into_iter()
+        .map(|path| (path.to_owned(), "work".into())).collect();
+    state.config_path = Some(std::path::Path::new(first.path()).join("profiles.json"));
+    state.signing_keys = Some(Ok(vec![git::signing::SigningKey {
+        fingerprint: fingerprint.into(), label: "Work signing key".into(),
+    }]));
+    state.open_settings(SettingsTab::Profiles);
+    let mut rt = runtime(state);
+    rt.frame(0.0);
+    click(&mut rt, "set-save-prof");
+    assert!(!rt.state.config_path.as_ref().unwrap().exists());
+
+    click(&mut rt, "set-prof-sign-on");
+    click(&mut rt, "set-save-prof");
+    assert!(!rt.state.config_path.as_ref().unwrap().exists());
+    click(&mut rt, "profile-signing-key-trigger");
+    rt.frame(FRAME);
+    click(&mut rt, "option0");
+    assert_eq!(rt.state.prof_signing_key.as_deref(), Some(fingerprint));
+    click(&mut rt, "set-save-prof");
+    let config_path = rt.state.config_path.as_ref().unwrap();
+    let saved = AppConfig::load_or_init_at(config_path, None);
+    assert_eq!(saved.profile_by_id("work").unwrap().signing_key.as_deref(), Some(fingerprint));
+    for repo in [&first, &second] {
+        assert_eq!(repo.git(&["config", "--get", "commit.gpgsign"]), "true");
+        assert_eq!(repo.git(&["config", "--get", "user.signingkey"]), fingerprint);
+    }
+    click(&mut rt, "set-prof-sign-off");
+    click(&mut rt, "set-save-prof");
+    for repo in [&first, &second] {
+        assert_eq!(repo.git(&["config", "--get", "commit.gpgsign"]), "false");
+    }
+}

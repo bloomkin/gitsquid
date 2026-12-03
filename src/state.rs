@@ -79,7 +79,6 @@ impl FileViewContent {
 #[derive(Clone, Debug)]
 pub struct DiffPanelState {
     pub target: DiffTarget,
-    pub path: String,
     pub commit_sha: Option<String>,
     pub mode: DiffPanelMode,
     pub diff: Option<Rc<DiffPresentation>>,
@@ -411,9 +410,9 @@ fn snapshot_bytes(repo: &RepoData) -> usize {
         + allocation(&repo.remotes)
         + repo.remotes.iter().map(|r| strings([&r.name, &r.url])).sum::<usize>()
         + allocation(&repo.worktrees)
-        + repo.worktrees.iter().map(|w| strings([&w.path, &w.head_sha]) + optional(&w.branch)).sum::<usize>()
+        + repo.worktrees.iter().map(|w| w.path.capacity() + optional(&w.branch)).sum::<usize>()
         + allocation(&repo.submodules)
-        + repo.submodules.iter().map(|s| strings([&s.name, &s.path, &s.url, &s.head_sha])).sum::<usize>()
+        + repo.submodules.iter().map(|s| strings([&s.name, &s.path])).sum::<usize>()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -873,14 +872,6 @@ impl AppState {
         if pick_profile && self.modal.is_none() {
             self.open_profile_picker_for_repo(repo);
         }
-    }
-
-    #[cfg(test)]
-    pub fn resolve_profile_for_test(&mut self) {
-        let repo = self.active_repo_path().unwrap().to_string();
-        let check = self.profile_check();
-        let result = check.resolve(&repo);
-        self.on_identity_resolved(repo, self.load_gen, check.revision, result);
     }
 
     fn invalidate_profile_checks(&self) {
@@ -1573,16 +1564,15 @@ impl AppState {
         });
     }
 
-    pub fn open_diff(&mut self, target: DiffTarget, path: String, commit_sha: Option<String>) {
+    pub fn open_diff(&mut self, target: DiffTarget, commit_sha: Option<String>) {
         self.close_file_history();
         self.graph_ref_hover = None;
-        self.tab.selected_file_path = Some(path.clone());
+        self.tab.selected_file_path = Some(target.path().to_owned());
         self.reset_diff_scroll_metrics();
         let ignore_ws = self.config.settings.ignore_whitespace;
         let diff_mode = self.config.settings.diff_mode;
         self.tab.center_view = CenterView::Diff(DiffPanelState {
             target,
-            path,
             commit_sha,
             mode: DiffPanelMode::Diff,
             diff: None,
@@ -1609,7 +1599,7 @@ impl AppState {
                 RepoRead::Diff { target: d.target.clone(), ignore_ws: self.config.settings.ignore_whitespace, mode }
             }
             DiffPanelMode::File => RepoRead::File {
-                path: d.path.clone(), sha: d.commit_sha.clone(),
+                path: d.target.path().to_owned(), sha: d.commit_sha.clone(),
             },
         };
         if let (Some(repo), Some(worker)) = (self.active_repo_path(), &self.worker) {
@@ -1787,7 +1777,7 @@ impl AppState {
                 match &self.tab.center_view {
                     CenterView::Diff(d) if matches!(d.target, DiffTarget::WipUnstaged(_)) => (
                         "Discard hunk?",
-                        format!("This will discard the selected changes in {}.", d.path),
+                        format!("This will discard the selected changes in {}.", d.target.path()),
                         "Discard hunk",
                     ),
                     _ => (
@@ -2054,7 +2044,7 @@ impl AppState {
             return;
         }
         if let CenterView::Diff(ref mut d) = self.tab.center_view
-            && d.path == path
+            && d.target.path() == path
         {
             d.loading = false;
             match content {
