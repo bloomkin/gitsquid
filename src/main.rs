@@ -1680,6 +1680,10 @@ mod tests {
         assert!(!rt.state.config_path.as_ref().unwrap().exists());
         click(&mut rt, "profile-signing-key-trigger");
         rt.frame(FRAME);
+        let [field_x, _, field_width, _] = rt.presented("profile-signing-key-trigger").unwrap().0;
+        let [menu_x, _, menu_width, _] = rt.presented("profile-signing-key-content").unwrap().0;
+        assert!((field_width - menu_width).abs() < 1.0);
+        assert!((field_x - menu_x).abs() < 1.0);
         click(&mut rt, "option0");
         assert_eq!(rt.state.prof_signing_key.as_deref(), Some(fingerprint));
         click(&mut rt, "set-save-prof");

@@ -1,7 +1,7 @@
 mod integrations;
 
-use rune::{Color, El, FileDialogOptions, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::{ControlSize, ScrollBar, Select, SelectAppearance, Switch, TextInput};
+use rune::{Color, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
+use rune_kit::{ControlSize, Placement, ScrollBar, Select, SelectAppearance, Switch, TextInput};
 use rune_kit::syntax::Syntax;
 
 #[cfg(target_os = "macos")]
@@ -1409,12 +1409,15 @@ fn signing_key_select(s: &AppState) -> Select {
         })
 }
 
-pub(super) fn build_signing_key_dropdown(s: &AppState, theme: &Theme, layer: &mut Vec<El>) {
+pub(super) fn build_signing_key_dropdown(
+    s: &AppState, theme: &Theme, cx: &mut Cx<AppState>, layer: &mut Vec<El>,
+) {
     if s.prof_sign_commits && s.prof_signing_key_open
         && (matches!(s.modal, Some(crate::state::ModalState::Settings)) && s.settings_tab == SettingsTab::Profiles
             || matches!(s.modal, Some(crate::state::ModalState::SelectRepoProfile { creating_new: true, .. })))
+        && let Some([width, _]) = cx.layout_size("profile-signing-key-trigger")
     {
-        signing_key_select(s).build(&theme.kit, layer);
+        signing_key_select(s).menu_width(width).placement(Placement::BottomStart).build(&theme.kit, layer);
     }
 }
 

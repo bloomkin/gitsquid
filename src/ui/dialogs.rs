@@ -30,7 +30,7 @@ pub fn build_overlays(s: &AppState, theme: &'static Theme, cx: &mut Cx<AppState>
     build_popover(s, theme, &mut layer);
     build_context_menu(s, theme, &mut layer);
     build_modal(s, theme, &mut layer);
-    super::settings::build_signing_key_dropdown(s, theme, &mut layer);
+    super::settings::build_signing_key_dropdown(s, theme, cx, &mut layer);
     build_toast(theme, s, &mut layer);
     layer
 }
