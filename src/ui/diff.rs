@@ -13,8 +13,8 @@ use crate::config::DiffViewMode;
 use crate::git::diff::{
     DiffFile, DiffLine, DiffLineKind, SplitRow, build_hunk_patch, for_each_split_row,
 };
-use crate::git::{BlameLine, DiffTarget, FileStatus, GitOpRequest};
-use crate::state::{AppState, BusyOp, DiffPanelMode, DiffPanelState, FileViewContent};
+use crate::git::{DiffTarget, FileStatus, GitOpRequest};
+use crate::state::{AppState, BusyOp, DiffPanelMode, DiffPanelState, FileBlameLine, FileViewContent};
 
 use super::inspector::status_glyph;
 use super::theme::{
@@ -1003,7 +1003,7 @@ pub(super) fn build_file_content(
     s: &AppState,
     path: &str,
     content: Rc<FileViewContent>,
-    blame: Option<Rc<[BlameLine]>>,
+    blame: Option<Rc<[FileBlameLine]>>,
     theme: &'static Theme,
 ) -> El {
     let count = content.len();

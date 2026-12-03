@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
-use rune::{Align, El, ScrollSpec, col, el, icon, row, text};
+use rune::{Align, El, ScrollSpec, col, el, icon, oklch, row, text};
 use rune_kit::ScrollBar;
 
 use crate::config::initials_of;
-use crate::git::{BlameLine, DiffTarget};
-use crate::state::{AppState, FileHistoryState};
+use crate::git::DiffTarget;
+use crate::state::{AppState, FileBlameLine, FileHistoryState};
 
 use super::diff::build_file_content;
 use super::inspector::format_timestamp;
@@ -123,12 +123,19 @@ fn snapshot_view(s: &AppState, history: &FileHistoryState, theme: &'static Theme
     }
 }
 
-pub(super) fn blame_gutter(s: &AppState, blame: &[BlameLine], index: usize, theme: &Theme) -> El {
-    let line = blame.get(index).filter(|line| line.line_no == index + 1);
+pub(super) fn blame_gutter(s: &AppState, blame: &[FileBlameLine], index: usize, theme: &Theme) -> El {
+    let attribution = blame.get(index).filter(|entry| entry.line.line_no == index + 1);
+    let line = attribution.map(|entry| &entry.line);
     let starts_group = line.filter(|line| {
-        index.checked_sub(1).and_then(|i| blame.get(i)).is_none_or(|previous| previous.sha != line.sha)
+        index.checked_sub(1).and_then(|i| blame.get(i))
+            .is_none_or(|previous| previous.line.sha != line.sha)
     });
-    let edge = line.map_or(theme.border, |line| theme.author_tint(&line.email));
+    let edge = attribution.map_or(theme.border, |entry| {
+        // Golden-angle spacing spreads successive commits across the hue range.
+        let hue = (245.0 + 137.508 * entry.color_index as f32) % 360.0;
+        let lightness = if theme.is_dark() { 0.76 } else { 0.55 };
+        oklch(lightness, 0.16, hue)
+    });
     let mut gutter = row().w(310.0).self_stretch().sticky_left(0.0).px(7.0).gap(8.0)
         .fill(theme.inset).border_sides([0.0, 2.0, 0.0, 0.0], edge)
         .child(text((index + 1).to_string()).w(38.0).py(2.0).align(Align::End)

@@ -868,26 +868,32 @@ mod tests {
     fn file_history_switches_blamed_revisions_without_leaving_the_original_diff() {
         let repo = git::test_repo::TestRepo::with_author();
         let root = std::path::Path::new(repo.path());
-        std::fs::write(root.join("before.txt"), "first line\nsecond line\n").unwrap();
+        std::fs::write(root.join("before.txt"), "first line\nsecond line\nthird line\n").unwrap();
         repo.git(&["add", "before.txt"]);
         repo.git(&["commit", "-m", "Original file"]);
         let first = repo.oid("HEAD");
         repo.git(&["mv", "before.txt", "after.txt"]);
         repo.git(&["commit", "-m", "Rename file"]);
 
-        let staged = format!("first line\nsecond line\nstaged line {}\n", "long ".repeat(120));
+        let content = "first line\nchanged line\nthird line\n";
+        std::fs::write(root.join("after.txt"), content).unwrap();
+        repo.git(&["commit", "-am", "Edit the middle line"]);
+
+        let staged = format!("{content}staged line {}\n", "long ".repeat(120));
         std::fs::write(root.join("after.txt"), &staged).unwrap();
         repo.git(&["add", "after.txt"]);
-        std::fs::write(root.join("after.txt"), "first line\nsecond line\nworking line\n").unwrap();
+        std::fs::write(root.join("after.txt"), format!("{content}working line\n")).unwrap();
         let target = DiffTarget::WipStaged("after.txt".into());
         let revisions = git::repo::load_file_history(repo.path(), &target, 200).unwrap();
-        assert_eq!(revisions[1].path, "before.txt");
+        assert_eq!(revisions.last().unwrap().path, "before.txt");
         let snapshot = git::repo::load_blamed_file(repo.path(), &target).unwrap();
         assert_eq!(snapshot.content, staged);
         let blame = snapshot.blame.as_ref().unwrap();
         assert_eq!(blame[0].subject, "Original file");
-        assert_eq!(blame[1].sha, first);
-        assert_eq!(blame[2].line_no, 3);
+        assert_ne!(blame[1].sha, blame[0].sha);
+        assert_eq!(blame[1].email, blame[0].email);
+        assert_eq!(blame[2].sha, first);
+        assert_eq!(blame[3].line_no, 4);
 
         let mut state = AppState::default();
         scene_diff(&mut state);
@@ -903,12 +909,17 @@ mod tests {
         });
         rt.frame(FRAME);
         assert!(rt.find("file-history-dialog").is_some());
+        let Some(ModalState::FileHistory(history)) = &rt.state.modal else { unreachable!() };
+        let blame = history.snapshot.as_ref().unwrap().as_ref().unwrap().blame.as_ref().unwrap();
+        let first_color = blame[0].color_index;
+        assert_ne!(blame[1].color_index, first_color);
+        assert_eq!(blame[2].color_index, first_color);
         let revision = rt.presented(&format!("fhist-{first}")).unwrap().0;
         let gutter = rt.presented("blame-line-1").unwrap().0;
         let code = rt.presented(&code_key(&rt, "fln-0")).unwrap().0;
         assert!(revision[0] + revision[2] <= gutter[0]);
         assert!(gutter[0] + gutter[2] <= code[0]);
-        assert!(rt.find("blame-line-3").is_some());
+        assert!(rt.find("blame-line-4").is_some());
         rt.update(|_, tx| tx.scroll_to_x("history-file-scroll", 200.0));
         rt.frame(FRAME);
         assert_eq!(rt.presented("blame-line-1").unwrap().0[0], gutter[0]);
@@ -919,9 +930,12 @@ mod tests {
         let snapshot = git::repo::load_blamed_file(repo.path(), &old).unwrap();
         rt.update(|s, _| s.on_file_history_loaded(s.load_gen, old.clone(), None, Ok(snapshot)));
         rt.frame(FRAME);
-        assert!(matches!(&rt.state.modal, Some(ModalState::FileHistory(history)) if history.selected == old));
+        let Some(ModalState::FileHistory(history)) = &rt.state.modal else { unreachable!() };
+        assert_eq!(history.selected, old);
+        let blame = history.snapshot.as_ref().unwrap().as_ref().unwrap().blame.as_ref().unwrap();
+        assert_eq!(blame[0].color_index, first_color);
         assert!(rt.find("blame-line-1").is_some());
-        assert!(rt.find("blame-line-3").is_none());
+        assert!(rt.find("blame-line-4").is_none());
         press(&mut rt, Key::Escape);
         assert!(rt.state.modal.is_none());
         assert!(matches!(&rt.state.tab.center_view, CenterView::Diff(d) if d.target == target));

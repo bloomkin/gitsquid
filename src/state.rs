@@ -94,12 +94,19 @@ pub struct FileHistoryState {
     pub selected: DiffTarget,
     pub revisions: Option<Result<Vec<FileRevision>, String>>,
     pub snapshot: Option<Result<FileHistorySnapshot, String>>,
+    blame_colors: HashMap<String, usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileHistorySnapshot {
     pub content: Rc<FileViewContent>,
-    pub blame: Result<Rc<[BlameLine]>, String>,
+    pub blame: Result<Rc<[FileBlameLine]>, String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileBlameLine {
+    pub line: BlameLine,
+    pub color_index: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1557,6 +1564,7 @@ impl AppState {
             selected: source,
             revisions: None,
             snapshot: None,
+            blame_colors: HashMap::new(),
         })));
         self.request_file_history();
     }
@@ -1975,7 +1983,16 @@ impl AppState {
             }
             history.snapshot = Some(snapshot.map(|file| FileHistorySnapshot {
                 content: Rc::new(FileViewContent::new(file.content)),
-                blame: file.blame.map(Rc::from),
+                blame: file.blame.map(|lines| {
+                    lines.into_iter().map(|line| {
+                        let color_index = history.blame_colors.get(&line.sha).copied().unwrap_or_else(|| {
+                            let next = history.blame_colors.len();
+                            history.blame_colors.insert(line.sha.clone(), next);
+                            next
+                        });
+                        FileBlameLine { line, color_index }
+                    }).collect()
+                }),
             }));
         }
     }
