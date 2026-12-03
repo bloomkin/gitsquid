@@ -182,7 +182,6 @@ pub struct GraphBranchDrag {
     pub size: [f32; 2],
     pub position: Live<[f32; 2]>,
     pub started: bool,
-    pub can_drop: bool,
     pub pointer_target: Option<GraphDropTarget>,
     pub target: Option<GraphDropTarget>,
 }
@@ -1687,10 +1686,6 @@ impl AppState {
         }
         let Some(repo) = &self.repo else { return };
         let relation = repo.branch_drop_relation(&drop.source.target_sha, &drop.target_sha);
-        if dragged_tag && relation == BranchDropRelation::Ancestor {
-            self.graph_ref_hover = None;
-            return;
-        }
         self.context_menu = Some(ContextMenuState {
             point, target: ContextTarget::BranchDrop { drop: Box::new(drop), relation, dragged_tag },
         });
@@ -1776,9 +1771,23 @@ impl AppState {
                 "Rebase",
             ),
             GitOpRequest::BranchDrop { drop, action: BranchDropAction::Rebase } => (
-                "Rebase current branch?",
-                format!("Rebasing {} onto {} can rewrite its commits.", drop.source.name, drop.target_label()),
+                if drop.source.is_head { "Rebase current branch?" } else { "Check out and rebase branch?" },
+                if drop.source.is_head {
+                    format!("Rebasing {} onto {} can rewrite its commits.", drop.source.name, drop.target_label())
+                } else {
+                    format!("GitSquid will check out {} and rebase it onto {}. This can rewrite its commits.", drop.source.name, drop.target_label())
+                },
                 "Rebase",
+            ),
+            GitOpRequest::BranchDrop { drop, action: BranchDropAction::FastForward } if !drop.source.is_head => (
+                "Check out and fast-forward branch?",
+                format!("GitSquid will check out {} and fast-forward it to {}.", drop.source.name, drop.target_label()),
+                "Fast-forward",
+            ),
+            GitOpRequest::BranchDrop { drop, action: BranchDropAction::Merge } if !drop.source.is_head => (
+                "Check out and merge?",
+                format!("GitSquid will check out {} and merge {} into it.", drop.source.name, drop.target_label()),
+                "Merge",
             ),
             GitOpRequest::PullBranch { name, mode: PullMode::Rebase } => (
                 "Pull with rebase?",

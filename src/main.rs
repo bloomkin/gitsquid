@@ -1382,14 +1382,16 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_move(a, b);
         rt.frame(FRAME);
-        assert!(rt.presented("graph-drop-commit-highlight").is_none());
+        assert!(rt.presented("graph-drop-commit-highlight").is_some());
         rt.pointer_up(a, b);
         rt.frame(FRAME);
-        assert!(rt.state.context_menu.is_none());
+        assert!(rt.find("branch-drop-merge").is_some());
+        assert!(rt.find("branch-drop-fast-forward").is_none());
+        assert!(rt.find("branch-drop-reset").is_none());
     }
 
     #[test]
-    fn dragging_other_graph_refs_onto_the_checked_out_branch() {
+    fn graph_drops_choose_the_branch_to_update() {
         let mut state = fixture_state(false, true);
         let repo = state.repo.as_mut().unwrap();
         let tag = repo.refs.iter_mut().find(|r| r.kind == RefKind::Tag).unwrap();
@@ -1399,13 +1401,14 @@ mod tests {
         rt.on_key = Some(on_key);
         rt.frame(FRAME);
 
-        for (key, name) in [
-            ("branch-ref-refs/heads/master", "master"),
-            ("branch-ref-refs/remotes/origin/staging", "origin/staging"),
-            ("branch-ref-refs/tags/v1.4.0", "v1.4.0"),
+        for (source, destination, branch, revision) in [
+            ("refs/heads/master", "refs/heads/staging", "master", "staging"),
+            ("refs/remotes/origin/staging", "refs/heads/staging", "staging", "origin/staging"),
+            ("refs/tags/v1.4.0", "refs/heads/staging", "staging", "v1.4.0"),
+            ("refs/tags/v1.4.0", "refs/heads/master", "master", "v1.4.0"),
         ] {
-            let (x, y) = rt.find(key).unwrap();
-            let (a, b) = rt.find("branch-ref-refs/heads/staging").unwrap();
+            let (x, y) = rt.find(&format!("branch-ref-{source}")).unwrap();
+            let (a, b) = rt.find(&format!("branch-ref-{destination}")).unwrap();
             rt.pointer_move(x, y);
             rt.pointer_down(x, y);
             rt.pointer_move(a, b);
@@ -1417,14 +1420,12 @@ mod tests {
             assert!(matches!(
                 rt.state.context_menu.as_ref().map(|menu| &menu.target),
                 Some(ContextTarget::BranchDrop { drop, .. })
-                    if drop.source.name == "staging" && drop.target_label() == name
+                    if drop.source.name == branch && drop.target_label() == revision
             ));
-            if name == "v1.4.0" {
-                assert!(rt.find("branch-drop-fast-forward").is_some());
-                assert!(rt.find("branch-drop-merge").is_some());
-                assert!(rt.find("branch-drop-rebase").is_none());
-                assert!(rt.find("branch-drop-reset").is_none());
-            }
+            assert!(rt.find("branch-drop-fast-forward").is_some());
+            assert!(rt.find("branch-drop-merge").is_some());
+            assert_eq!(rt.find("branch-drop-rebase").is_some(), !source.starts_with("refs/tags/"));
+            assert!(rt.find("branch-drop-reset").is_none());
             press(&mut rt, Key::Escape);
         }
     }

@@ -9,7 +9,7 @@ use rune::{
 use rune_kit::{Placement, ScrollBar, TextInput, popover};
 
 use crate::git::graph::{GraphNodeKind, GraphRow};
-use crate::git::{BranchDrop, BranchDropRelation, Commit, FileStatus, GitOpRequest, RefInfo, RefKind, ResetMode};
+use crate::git::{BranchDrop, Commit, FileStatus, GitOpRequest, RefInfo, RefKind, ResetMode};
 use crate::state::{
     AppState, CenterView, ContextMenuState, ContextTarget, GraphBranchDrag, GraphDropTarget, ModalState,
 };
@@ -86,26 +86,35 @@ fn ref_label_text(reference: &RefInfo, color: Color) -> El {
         .min_w(0.0)
 }
 
+fn ref_name_from_label(key: &str) -> Option<&str> {
+    ["branch-ref-", "graph-listed-", "graph-folded-"].into_iter()
+        .find_map(|prefix| key.strip_prefix(prefix))
+}
+
 fn observe_branch_drop_target(el: El, sha: &str, label_key: Option<&str>) -> El {
     let target = GraphDropTarget {
         sha: sha.to_owned(),
         label_key: label_key.map(str::to_owned),
     };
     el.on_pointer_move_local(move |s: &mut AppState, _, tx| {
-        if let Some(drag) = &mut s.graph_branch_drag
-            && drag.can_drop
-            && drag.source.target_sha != target.sha
-            && (drag.source.is_head || s.repo.as_ref()
-                .is_some_and(|repo| repo.head_sha.as_deref() == Some(target.sha.as_str())
-                    && repo.head_branch.is_some()))
-            && drag.pointer_target.as_ref().is_none_or(|previous| {
+        tx.live_only();
+        let Some(drag) = &mut s.graph_branch_drag else { return };
+        let compatible = if drag.source.kind == RefKind::LocalBranch {
+            drag.source.target_sha != target.sha
+        } else if let Some(key) = &target.label_key {
+            ref_name_from_label(key).is_some_and(|name| name.starts_with("refs/heads/"))
+        } else {
+            s.repo.as_ref().is_some_and(|repo| {
+                repo.head_sha.as_deref() == Some(target.sha.as_str()) && repo.head_branch.is_some()
+            })
+        };
+        if compatible && drag.pointer_target.as_ref().is_none_or(|previous| {
                 previous.label_key.is_none()
                     || target.label_key.as_deref().is_some_and(|key| key.starts_with("graph-folded-"))
             })
         {
             drag.pointer_target = Some(target.clone());
         }
-        tx.live_only();
     })
 }
 
@@ -120,11 +129,6 @@ fn with_branch_drag(pill: El, reference: &RefInfo) -> El {
                     size: [drag.w, drag.h],
                     position: Live::new([x - drag.start_x, y - drag.start_y]),
                     started: false,
-                    can_drop: source.kind != RefKind::Tag || s.repo.as_ref().is_some_and(|repo| {
-                        repo.head_sha.as_deref().is_some_and(|head| {
-                            repo.branch_drop_relation(head, &source.target_sha) != BranchDropRelation::Ancestor
-                        })
-                    }),
                     pointer_target: None,
                     target: None,
                 });
@@ -164,21 +168,21 @@ fn with_branch_drag(pill: El, reference: &RefInfo) -> El {
                     && let Some(commit) = repo.commit_by_sha(&target.sha)
                     && !commit.is_wip && commit.stash_index.is_none()
                 {
-                    let drop = if preview.source.is_head {
-                        let target_ref = target.label_key.as_deref().and_then(|key| {
-                            let name = ["branch-ref-", "graph-listed-", "graph-folded-"].into_iter()
-                                .find_map(|prefix| key.strip_prefix(prefix))?;
-                            repo.refs.iter().find(|reference| reference.full_name == name).cloned()
-                        });
+                    let target_ref = target.label_key.as_deref().and_then(ref_name_from_label)
+                        .and_then(|name| repo.refs.iter().find(|reference| reference.full_name == name));
+                    let drop = if preview.source.kind == RefKind::LocalBranch {
                         Some(BranchDrop {
                             repo: repo.path.clone(), source: preview.source,
-                            target_sha: target.sha, target_ref,
+                            target_sha: target.sha, target_ref: target_ref.cloned(),
                         })
                     } else {
-                        repo.refs.iter().find(|reference| {
-                            reference.is_head && reference.target_sha == target.sha
-                        }).map(|head| BranchDrop {
-                            repo: repo.path.clone(), source: head.clone(),
+                        let branch = if target.label_key.is_some() {
+                            target_ref.filter(|reference| reference.kind == RefKind::LocalBranch)
+                        } else {
+                            repo.refs.iter().find(|reference| reference.is_head && reference.target_sha == target.sha)
+                        };
+                        branch.map(|branch| BranchDrop {
+                            repo: repo.path.clone(), source: branch.clone(),
                             target_sha: preview.source.target_sha.clone(), target_ref: Some(preview.source),
                         })
                     };

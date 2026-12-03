@@ -224,7 +224,7 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
             let item = |label, detail, action| git_item(label, GitOpRequest::BranchDrop {
                 drop: drop.clone(), action,
             }).description(detail);
-            if *relation == BranchDropRelation::Ancestor {
+            if *relation == BranchDropRelation::Ancestor && !dragged_tag {
                 let drop = drop.clone();
                 menu = menu.item(MenuItem::new("Reset…")
                     .description(format!("{source} to {target}"))
@@ -239,7 +239,7 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                         });
                     }));
             } else {
-                if *relation == BranchDropRelation::Descendant {
+                if *relation == BranchDropRelation::Descendant && drop.source.target_sha != drop.target_sha {
                     menu = menu.item(item("Fast-forward", format!("{source} to {target}"), BranchDropAction::FastForward)
                         .key("branch-drop-fast-forward"));
                 }
@@ -1023,6 +1023,11 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
         ModalState::ResetConfirm { sha, short, branch_drop } => {
             let s1 = sha.clone();
             let branch = branch_drop.as_ref().map_or("HEAD", |drop| drop.source.name.as_str());
+            let description = if branch_drop.as_ref().is_some_and(|drop| !drop.source.is_head) {
+                format!("GitSquid will check out {branch} before resetting it.")
+            } else {
+                "Choose how working tree and index changes are handled.".into()
+            };
             let branch_drop = branch_drop.clone();
             let mode = s.dialog_reset_mode;
             let hard = mode == ResetMode::Hard;
@@ -1064,7 +1069,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             ModalShell::new("dlg-reset", format!("Reset {branch} to {short}"))
                 .width(450.0)
                 .lead_icon(&ICON_UNDO, if hard { theme.red } else { theme.amber })
-                .description(theme, "Choose how working tree and index changes are handled.")
+                .description(theme, &description)
                 .child(
                     segmented_bar(
                         theme,

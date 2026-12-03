@@ -57,15 +57,17 @@ fn current_head_sha(repo: &str) -> String {
 }
 
 fn validate_branch_drop(repo: &str, drop: &BranchDrop) -> Result<(), String> {
-    let matches_target = |reference: &super::RefInfo| {
+    let matches_ref = |reference: &super::RefInfo, sha: &str| {
         git_read(repo, &["rev-parse", "--verify", "--end-of-options", &format!("{}^{{commit}}", reference.full_name)])
-            .is_ok_and(|out| out.stdout.trim() == drop.target_sha)
+            .is_ok_and(|out| out.stdout.trim() == sha)
     };
+    let checked_out = git_read(repo, &["symbolic-ref", "-q", "HEAD"])
+        .is_ok_and(|out| out.stdout.trim() == drop.source.full_name);
     if repo != drop.repo
-        || !git_read(repo, &["symbolic-ref", "-q", "HEAD"])
-            .is_ok_and(|out| out.stdout.trim() == drop.source.full_name)
-        || current_head_sha(repo) != drop.source.target_sha
-        || !drop.target_ref.as_ref().is_none_or(matches_target)
+        || drop.source.kind != super::RefKind::LocalBranch
+        || checked_out != drop.source.is_head
+        || !matches_ref(&drop.source, &drop.source.target_sha)
+        || !drop.target_ref.as_ref().is_none_or(|reference| matches_ref(reference, &drop.target_sha))
     {
         return Err("The branch or target changed. Drag the branch again.".into());
     }
@@ -260,8 +262,20 @@ pub fn execute_op(
                 }
             })))
         }
-        GitOpRequest::BranchDrop { drop, action } => {
+        GitOpRequest::BranchDrop { mut drop, action } => {
             validate_branch_drop(repo, &drop)?;
+            if !drop.source.is_head {
+                if action == BranchDropAction::FastForward {
+                    git_read(repo, &["merge-base", "--is-ancestor", &drop.source.target_sha, &drop.target_sha])
+                        .map_err(|_| "The branch can no longer be fast-forwarded.".to_string())?;
+                }
+                if !git_read(repo, &["status", "--porcelain", "--untracked-files=normal"])?.stdout.is_empty() {
+                    return Err("Commit or stash your changes before switching branches.".into());
+                }
+                git_write(repo, &["switch", "--no-guess", "--", &drop.source.name])?;
+                drop.source.is_head = true;
+                validate_branch_drop(repo, &drop)?;
+            }
             match action {
                 BranchDropAction::FastForward => {
                     git_write(repo, &["merge", "--ff-only", &drop.target_sha])?;
@@ -658,6 +672,36 @@ mod tests {
             drop: Box::new(drop), action: BranchDropAction::FastForward,
         }).is_err());
         assert_eq!(repo.oid("HEAD"), diverged);
+    }
+
+    #[test]
+    fn branch_drop_fast_forwards_an_inactive_branch_after_a_clean_checkout() {
+        let repo = TestRepo::with_author();
+        repo.git(&["commit", "--allow-empty", "-m", "root"]);
+        let root = repo.oid("HEAD");
+        repo.git(&["branch", "topic"]);
+        repo.git(&["commit", "--allow-empty", "-m", "next"]);
+        let next = repo.oid("HEAD");
+        let graph = load_repo(repo.path(), 50).unwrap();
+        let op = GitOpRequest::BranchDrop {
+            drop: Box::new(BranchDrop {
+                repo: repo.path().into(),
+                source: graph.refs.iter().find(|reference| reference.name == "topic").unwrap().clone(),
+                target_ref: graph.refs.iter().find(|reference| reference.is_head).cloned(),
+                target_sha: next.clone(),
+            }),
+            action: BranchDropAction::FastForward,
+        };
+        let file = std::path::Path::new(repo.path()).join("scratch");
+        std::fs::write(&file, "untracked changes").unwrap();
+        assert!(execute_op(repo.path(), op.clone()).unwrap_err().contains("stash"));
+        assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+        assert_eq!(repo.oid("topic"), root);
+        std::fs::remove_file(file).unwrap();
+        repo.run(op);
+        assert_eq!(repo.git(&["branch", "--show-current"]), "topic");
+        assert_eq!(repo.oid("HEAD"), next);
+        assert_eq!(repo.oid("main"), next);
     }
 
     #[test]
