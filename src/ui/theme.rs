@@ -174,18 +174,14 @@ impl Theme {
         let remote_border = rgb(spec.refs.remote_border);
         let tag_bg = rgb(spec.refs.tag_bg);
 
-        let stage = PatchColors {
-            bg: rgb(spec.stage.bg),
-            border: rgb(spec.stage.border),
-            hover: rgb(spec.stage.hover),
-            spinner: rgb(spec.stage.spinner),
+        let patch = |spec: palettes::PatchSpec| PatchColors {
+            bg: rgb(spec.bg),
+            border: rgb(spec.border),
+            hover: rgb(spec.hover),
+            spinner: rgb(spec.spinner),
         };
-        let unstage = PatchColors {
-            bg: rgb(spec.unstage.bg),
-            border: rgb(spec.unstage.border),
-            hover: rgb(spec.unstage.hover),
-            spinner: rgb(spec.unstage.spinner),
-        };
+        let stage = patch(spec.stage);
+        let unstage = patch(spec.unstage);
 
         let mut kit = Kit::from_palette(PaletteSeed {
             bg: rgb(spec.surfaces.kit_seed_bg),
@@ -222,30 +218,11 @@ impl Theme {
         } else {
             Color::BLACK.alpha(0.10)
         };
-        kit.c.success = StateColors {
-            fg: green,
-            bg: branch_active_bg,
-            border: stage.border,
-            icon: green,
-        };
-        kit.c.warning = StateColors {
-            fg: amber,
-            bg: tag_bg,
-            border: amber,
-            icon: amber,
-        };
-        kit.c.danger = StateColors {
-            fg: red,
-            bg: unstage.bg,
-            border: unstage.border,
-            icon: red,
-        };
-        kit.c.info = StateColors {
-            fg: blue,
-            bg: remote_bg,
-            border: remote_border,
-            icon: blue,
-        };
+        let state = |fg, bg, border| StateColors { fg, bg, border, icon: fg };
+        kit.c.success = state(green, branch_active_bg, stage.border);
+        kit.c.warning = state(amber, tag_bg, amber);
+        kit.c.danger = state(red, unstage.bg, unstage.border);
+        kit.c.info = state(blue, remote_bg, remote_border);
         kit.c.submit_fg = on_fill(accent);
         kit.c.submit_icon = kit.c.submit_fg;
         kit.c.bg_accent = ui_accent;
@@ -567,256 +544,136 @@ pub fn mono_font(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight).mono()
 }
 
-// --- Crisp 16x16 inline SVG Icons ---
+// Inline 16 × 16 SVG icons share the same view box.
+macro_rules! svg_icon {
+    ($id:ident, $name:literal, $body:literal) => {
+        pub static $id: Icon = Icon { name: $name, view: 16.0, body: $body };
+    };
+}
 
-pub static ICON_BRANCH: Icon = Icon {
-    name: "gs-branch",
-    view: 16.0,
-    body: r#"<path d="M5 3v10M5 3a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm0 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm6-8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm0 3c0 3-6 2-6 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
-};
-
-pub static ICON_REMOTE: Icon = Icon {
-    name: "gs-remote",
-    view: 16.0,
-    body: r#"<path d="M4.5 12h7.2a2.6 2.6 0 0 0 .3-5.18A3.8 3.8 0 0 0 4.6 5.8 2.8 2.8 0 0 0 4.5 12Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_LAPTOP: Icon = Icon {
-    name: "gs-laptop",
-    view: 16.0,
-    body: r#"<rect x="3" y="3.5" width="10" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M1.5 12.5h13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
-};
-
-pub static ICON_TAG: Icon = Icon {
-    name: "gs-tag",
-    view: 16.0,
-    body: r#"<path d="M2.5 8.5V3.5a1 1 0 0 1 1-1h5l5 5-5 5-6-4Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="5.5" cy="5.5" r="1" fill="currentColor"/>"#,
-};
-
-pub static ICON_STASH: Icon = Icon {
-    name: "gs-stash",
-    view: 16.0,
-    body: r#"<path d="M1.5 8 4 3.5h8L14.5 8v4a.5.5 0 0 1-.5.5H2a.5.5 0 0 1-.5-.5V8Zm0 0h4l1 1.5h3l1-1.5h4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/>"#,
-};
-
-pub static ICON_WORKTREE: Icon = Icon {
-    name: "gs-worktree",
-    view: 16.0,
-    body: r#"<path d="M8 2.5v11M8 5.5L4.5 8M8 7.5l3.5 2.5M4.5 3.5h7" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
-};
-
-pub static ICON_SUBMODULE: Icon = Icon {
-    name: "gs-submodule",
-    view: 16.0,
-    body: r#"<rect x="2.5" y="2.5" width="11" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="5.5" y="5.5" width="5" height="5" rx="0.5" fill="currentColor"/>"#,
-};
-
-pub static ICON_UNDO: Icon = Icon {
-    name: "gs-undo",
-    view: 16.0,
-    body: r#"<path d="M6 4.5 2.5 8 6 11.5M3 8h6.5a4 4 0 1 1 0 8H7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_REDO: Icon = Icon {
-    name: "gs-redo",
-    view: 16.0,
-    body: r#"<path d="M10 4.5 13.5 8 10 11.5M13 8H6.5a4 4 0 1 0 0 8H9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_FETCH: Icon = Icon {
-    name: "gs-fetch",
-    view: 16.0,
-    body: r#"<path d="M8 2.5v8M5 8l3 3 3-3M2.5 13h11" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_PUSH: Icon = Icon {
-    name: "gs-push",
-    view: 16.0,
-    body: r#"<path d="M8 10.5v-8M5 5.5 8 2.5l3 3M2.5 13h11" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_POP: Icon = Icon {
-    name: "gs-pop",
-    view: 16.0,
-    body: r#"<path d="M3 10v2.5h10V10M8 2.5v6.5M5.5 5 8 2.5 10.5 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_SEARCH: Icon = Icon {
-    name: "gs-search",
-    view: 16.0,
-    body: r#"<circle cx="7" cy="7" r="4.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10.3 10.3 3.2 3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
-};
-
-pub static ICON_CLOSE: Icon = Icon {
-    name: "gs-close",
-    view: 16.0,
-    body: r#"<path d="m4.2 4.2 7.6 7.6m0-7.6-7.6 7.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
-};
-
-pub static ICON_PLUS: Icon = Icon {
-    name: "gs-plus",
-    view: 16.0,
-    body: r#"<path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#,
-};
-
-pub static ICON_SETTINGS: Icon = Icon {
-    name: "gs-settings",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="2.3" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
-};
-
-pub static ICON_CHEVRON_DOWN: Icon = Icon {
-    name: "gs-chev-down",
-    view: 16.0,
-    body: r#"<path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_CHEVRON_RIGHT: Icon = Icon {
-    name: "gs-chev-right",
-    view: 16.0,
-    body: r#"<path d="m6 4 4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_CHECK: Icon = Icon {
-    name: "gs-check",
-    view: 16.0,
-    body: r#"<path d="m3.5 8.5 3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_COPY: Icon = Icon {
-    name: "gs-copy",
-    view: 16.0,
-    body: r#"<rect x="5.5" y="5.5" width="7.5" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2" fill="none" stroke="currentColor" stroke-width="1.3"/>"#,
-};
-
-pub static ICON_FOLDER: Icon = Icon {
-    name: "gs-folder",
-    view: 16.0,
-    body: r#"<path d="M2 4.5a1 1 0 0 1 1-1h3.5l1.5 1.5H13a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-8Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_SIGNATURE: Icon = Icon {
-    name: "gs-signature",
-    view: 16.0,
-    body: r#"<path d="M8.5 14h-5V2h6l3 3v2M9.5 2v3h3M5.5 11h2m1 1 1.8 1.8 3.7-4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_PENCIL: Icon = Icon {
-    name: "gs-pencil",
-    view: 16.0,
-    body: r#"<path d="m10.8 2.8 2.4 2.4-7.2 7.2-3 .6.6-3 7.2-7.2Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_TREE: Icon = Icon {
-    name: "gs-tree",
-    view: 16.0,
-    body: r#"<path d="M3.5 3v10M3.5 6H9M3.5 11H9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><rect x="9.5" y="4.5" width="4" height="3" rx="0.5" fill="currentColor"/><rect x="9.5" y="9.5" width="4" height="3" rx="0.5" fill="currentColor"/>"#,
-};
-
-pub static ICON_LIST: Icon = Icon {
-    name: "gs-list",
-    view: 16.0,
-    body: r#"<path d="M3 4.5h10M3 8h10M3 11.5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
-};
-
-pub static ICON_SIDEBAR: Icon = Icon {
-    name: "gs-sidebar",
-    view: 16.0,
-    body: r#"<rect x="2" y="3" width="12" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 3v10" stroke="currentColor" stroke-width="1.3"/>"#,
-};
-
-pub static ICON_SPLIT: Icon = Icon {
-    name: "gs-split",
-    view: 16.0,
-    body: r#"<rect x="2" y="3" width="12" height="10" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 3v10" stroke="currentColor" stroke-width="1.3"/>"#,
-};
-
-pub static ICON_HUNK: Icon = Icon {
-    name: "gs-hunk",
-    view: 16.0,
-    body: r#"<rect x="2.5" y="2.5" width="11" height="4.2" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.25"/><rect x="2.5" y="9.3" width="11" height="4.2" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.25"/>"#,
-};
-
-pub static ICON_TRASH: Icon = Icon {
-    name: "gs-trash",
-    view: 16.0,
-    body: r#"<path d="M3 4.5h10M6 4.5V3a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 .5.5v1.5M4.5 4.5l.6 8.5a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.5M6.8 7v4.2M9.2 7v4.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_MINUS: Icon = Icon {
-    name: "gs-minus",
-    view: 16.0,
-    body: r#"<path d="M3.2 8h9.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#,
-};
-
-pub static ICON_COMMIT: Icon = Icon {
-    name: "gs-commit",
-    view: 16.0,
-    body: r#"<path d="M2 8h3.7M10.3 8H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="8" r="2.3" fill="none" stroke="currentColor" stroke-width="1.4"/>"#,
-};
-
-pub static ICON_ARROW_UP: Icon = Icon {
-    name: "gs-arrow-up",
-    view: 16.0,
-    body: r#"<path d="M8 12.5V3.5M4.5 7 8 3.5 11.5 7" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_ARROW_DOWN: Icon = Icon {
-    name: "gs-arrow-down",
-    view: 16.0,
-    body: r#"<path d="M8 3.5v9M4.5 9 8 12.5 11.5 9" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_PILCROW: Icon = Icon {
-    name: "gs-pilcrow",
-    view: 16.0,
-    body: r#"<path d="M10.5 3v10M8 3v10M10.5 3H6.8a2.6 2.6 0 0 0 0 5.2H8" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_WRAP: Icon = Icon {
-    name: "gs-wrap",
-    view: 16.0,
-    body: r#"<path d="M2.5 4.2h11M2.5 8h8.2a2 2 0 1 1 0 4H8.2m1.8-1.8L8.2 12l1.8 1.8M2.5 11.8h3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_SLIDERS: Icon = Icon {
-    name: "gs-sliders",
-    view: 16.0,
-    body: r#"<path d="M2.5 4.2h4.2M9.8 4.2h3.7M2.5 8h1.7M7.3 8h6.2M2.5 11.8h6.2M11.8 11.8h1.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/><circle cx="8.2" cy="4.2" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="5.7" cy="8" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="10.2" cy="11.8" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/>"#,
-};
-
-pub static ICON_USER: Icon = Icon {
-    name: "gs-user",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="5.3" r="2.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M3.2 13.2a4.8 4.8 0 0 1 9.6 0" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#,
-};
-
-pub static ICON_LAYERS: Icon = Icon {
-    name: "gs-layers",
-    view: 16.0,
-    body: r#"<path d="M8 2.4 2.5 5.3 8 8.2l5.5-2.9L8 2.4ZM2.5 8.1 8 11l5.5-2.9M2.5 10.9 8 13.8l5.5-2.9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_ALERT: Icon = Icon {
-    name: "gs-alert",
-    view: 16.0,
-    body: r#"<path d="M8 2.6 1.8 13.2h12.4L8 2.6ZM8 6.4v3.4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="11.6" r="0.7" fill="currentColor"/>"#,
-};
-
-pub static ICON_GITHUB: Icon = Icon {
-    name: "gs-github",
-    view: 16.0,
-    body: r#"<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" fill="currentColor"/>"#,
-};
-
-pub static ICON_GITLAB: Icon = Icon {
-    name: "gs-gitlab",
-    view: 16.0,
-    body: r#"<path d="M14.6 8.8 13.7 6l-1.3-3.9a.35.35 0 0 0-.66 0L10.4 6H5.6L4.26 2.1a.35.35 0 0 0-.66 0L2.3 6 1.4 8.8a.7.7 0 0 0 .25.78L8 14.2l6.35-4.62a.7.7 0 0 0 .25-.78Z" fill="currentColor"/>"#,
-};
-
-pub static ICON_EXTERNAL_LINK: Icon = Icon {
-    name: "gs-external-link",
-    view: 16.0,
-    body: r#"<path d="M9.5 3h3.5v3.5M13 3 7.5 8.5M11.5 9v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1h3" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
+svg_icon!(ICON_BRANCH, "gs-branch",
+    r#"<path d="M5 3v10M5 3a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm0 10a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm6-8a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3Zm0 3c0 3-6 2-6 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#
+);
+svg_icon!(ICON_REMOTE, "gs-remote",
+    r#"<path d="M4.5 12h7.2a2.6 2.6 0 0 0 .3-5.18A3.8 3.8 0 0 0 4.6 5.8 2.8 2.8 0 0 0 4.5 12Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_LAPTOP, "gs-laptop",
+    r#"<rect x="3" y="3.5" width="10" height="7" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M1.5 12.5h13" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#
+);
+svg_icon!(ICON_TAG, "gs-tag",
+    r#"<path d="M2.5 8.5V3.5a1 1 0 0 1 1-1h5l5 5-5 5-6-4Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="5.5" cy="5.5" r="1" fill="currentColor"/>"#
+);
+svg_icon!(ICON_STASH, "gs-stash",
+    r#"<path d="M1.5 8 4 3.5h8L14.5 8v4a.5.5 0 0 1-.5.5H2a.5.5 0 0 1-.5-.5V8Zm0 0h4l1 1.5h3l1-1.5h4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/>"#
+);
+svg_icon!(ICON_WORKTREE, "gs-worktree",
+    r#"<path d="M8 2.5v11M8 5.5L4.5 8M8 7.5l3.5 2.5M4.5 3.5h7" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#
+);
+svg_icon!(ICON_SUBMODULE, "gs-submodule",
+    r#"<rect x="2.5" y="2.5" width="11" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><rect x="5.5" y="5.5" width="5" height="5" rx="0.5" fill="currentColor"/>"#
+);
+svg_icon!(ICON_UNDO, "gs-undo",
+    r#"<path d="M6 4.5 2.5 8 6 11.5M3 8h6.5a4 4 0 1 1 0 8H7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_REDO, "gs-redo",
+    r#"<path d="M10 4.5 13.5 8 10 11.5M13 8H6.5a4 4 0 1 0 0 8H9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_FETCH, "gs-fetch",
+    r#"<path d="M8 2.5v8M5 8l3 3 3-3M2.5 13h11" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_PUSH, "gs-push",
+    r#"<path d="M8 10.5v-8M5 5.5 8 2.5l3 3M2.5 13h11" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_POP, "gs-pop",
+    r#"<path d="M3 10v2.5h10V10M8 2.5v6.5M5.5 5 8 2.5 10.5 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_SEARCH, "gs-search",
+    r#"<circle cx="7" cy="7" r="4.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10.3 10.3 3.2 3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#
+);
+svg_icon!(ICON_CLOSE, "gs-close",
+    r#"<path d="m4.2 4.2 7.6 7.6m0-7.6-7.6 7.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#
+);
+svg_icon!(ICON_PLUS, "gs-plus",
+    r#"<path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#
+);
+svg_icon!(ICON_SETTINGS, "gs-settings",
+    r#"<circle cx="8" cy="8" r="2.3" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#
+);
+svg_icon!(ICON_CHEVRON_DOWN, "gs-chev-down",
+    r#"<path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_CHEVRON_RIGHT, "gs-chev-right",
+    r#"<path d="m6 4 4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_CHECK, "gs-check",
+    r#"<path d="m3.5 8.5 3 3 6-6.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_COPY, "gs-copy",
+    r#"<rect x="5.5" y="5.5" width="7.5" height="8" rx="1" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10.5 5.5V3.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v7a1 1 0 0 0 1 1h2" fill="none" stroke="currentColor" stroke-width="1.3"/>"#
+);
+svg_icon!(ICON_FOLDER, "gs-folder",
+    r#"<path d="M2 4.5a1 1 0 0 1 1-1h3.5l1.5 1.5H13a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1v-8Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_SIGNATURE, "gs-signature",
+    r#"<path d="M8.5 14h-5V2h6l3 3v2M9.5 2v3h3M5.5 11h2m1 1 1.8 1.8 3.7-4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_PENCIL, "gs-pencil",
+    r#"<path d="m10.8 2.8 2.4 2.4-7.2 7.2-3 .6.6-3 7.2-7.2Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_TREE, "gs-tree",
+    r#"<path d="M3.5 3v10M3.5 6H9M3.5 11H9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><rect x="9.5" y="4.5" width="4" height="3" rx="0.5" fill="currentColor"/><rect x="9.5" y="9.5" width="4" height="3" rx="0.5" fill="currentColor"/>"#
+);
+svg_icon!(ICON_LIST, "gs-list",
+    r#"<path d="M3 4.5h10M3 8h10M3 11.5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#
+);
+svg_icon!(ICON_SIDEBAR, "gs-sidebar",
+    r#"<rect x="2" y="3" width="12" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M6 3v10" stroke="currentColor" stroke-width="1.3"/>"#
+);
+svg_icon!(ICON_SPLIT, "gs-split",
+    r#"<rect x="2" y="3" width="12" height="10" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 3v10" stroke="currentColor" stroke-width="1.3"/>"#
+);
+svg_icon!(ICON_HUNK, "gs-hunk",
+    r#"<rect x="2.5" y="2.5" width="11" height="4.2" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.25"/><rect x="2.5" y="9.3" width="11" height="4.2" rx="0.8" fill="none" stroke="currentColor" stroke-width="1.25"/>"#
+);
+svg_icon!(ICON_TRASH, "gs-trash",
+    r#"<path d="M3 4.5h10M6 4.5V3a.5.5 0 0 1 .5-.5h3a.5.5 0 0 1 .5.5v1.5M4.5 4.5l.6 8.5a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.5M6.8 7v4.2M9.2 7v4.2" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_MINUS, "gs-minus",
+    r#"<path d="M3.2 8h9.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#
+);
+svg_icon!(ICON_COMMIT, "gs-commit",
+    r#"<path d="M2 8h3.7M10.3 8H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="8" r="2.3" fill="none" stroke="currentColor" stroke-width="1.4"/>"#
+);
+svg_icon!(ICON_ARROW_UP, "gs-arrow-up",
+    r#"<path d="M8 12.5V3.5M4.5 7 8 3.5 11.5 7" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_ARROW_DOWN, "gs-arrow-down",
+    r#"<path d="M8 3.5v9M4.5 9 8 12.5 11.5 9" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_PILCROW, "gs-pilcrow",
+    r#"<path d="M10.5 3v10M8 3v10M10.5 3H6.8a2.6 2.6 0 0 0 0 5.2H8" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_WRAP, "gs-wrap",
+    r#"<path d="M2.5 4.2h11M2.5 8h8.2a2 2 0 1 1 0 4H8.2m1.8-1.8L8.2 12l1.8 1.8M2.5 11.8h3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_SLIDERS, "gs-sliders",
+    r#"<path d="M2.5 4.2h4.2M9.8 4.2h3.7M2.5 8h1.7M7.3 8h6.2M2.5 11.8h6.2M11.8 11.8h1.7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/><circle cx="8.2" cy="4.2" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="5.7" cy="8" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/><circle cx="10.2" cy="11.8" r="1.5" fill="none" stroke="currentColor" stroke-width="1.35"/>"#
+);
+svg_icon!(ICON_USER, "gs-user",
+    r#"<circle cx="8" cy="5.3" r="2.6" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M3.2 13.2a4.8 4.8 0 0 1 9.6 0" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#
+);
+svg_icon!(ICON_LAYERS, "gs-layers",
+    r#"<path d="M8 2.4 2.5 5.3 8 8.2l5.5-2.9L8 2.4ZM2.5 8.1 8 11l5.5-2.9M2.5 10.9 8 13.8l5.5-2.9" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
+svg_icon!(ICON_ALERT, "gs-alert",
+    r#"<path d="M8 2.6 1.8 13.2h12.4L8 2.6ZM8 6.4v3.4" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/><circle cx="8" cy="11.6" r="0.7" fill="currentColor"/>"#
+);
+svg_icon!(ICON_GITHUB, "gs-github",
+    r#"<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" fill="currentColor"/>"#
+);
+svg_icon!(ICON_GITLAB, "gs-gitlab",
+    r#"<path d="M14.6 8.8 13.7 6l-1.3-3.9a.35.35 0 0 0-.66 0L10.4 6H5.6L4.26 2.1a.35.35 0 0 0-.66 0L2.3 6 1.4 8.8a.7.7 0 0 0 .25.78L8 14.2l6.35-4.62a.7.7 0 0 0 .25-.78Z" fill="currentColor"/>"#
+);
+svg_icon!(ICON_EXTERNAL_LINK, "gs-external-link",
+    r#"<path d="M9.5 3h3.5v3.5M13 3 7.5 8.5M11.5 9v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5.5a1 1 0 0 1 1-1h3" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>"#
+);
