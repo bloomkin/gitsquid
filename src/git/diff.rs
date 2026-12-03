@@ -2,7 +2,7 @@ use std::{io::Read, path::Path};
 
 use crate::config::DiffViewMode;
 
-use super::{DiffTarget, git_read_prefix};
+use super::{DiffTarget, git_read, git_read_prefix};
 
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 
@@ -150,10 +150,14 @@ fn load_diff_with_context(
 
     let bytes = git_read_prefix(repo, &args, MAX_DIFF_BYTES + 4)?;
     let stdout = String::from_utf8_lossy(&bytes);
-    if stdout.trim().is_empty() && matches!(target, DiffTarget::WipUnstaged(_)) {
-        // Untracked file or empty diff: check if untracked file exists on disk.
+    if stdout.is_empty() && matches!(target, DiffTarget::WipUnstaged(_)) {
         let abs = Path::new(repo).join(&file_path);
-        if abs.is_file() {
+        // A tracked file can also produce an empty patch, especially with -w.
+        if abs.is_file()
+            && git_read(repo, &["--literal-pathspecs", "ls-files", "--cached", "--", &file_path])?
+                .stdout
+                .is_empty()
+        {
             return Ok(synthetic_untracked_diff(&abs, &file_path));
         }
     }
@@ -395,6 +399,11 @@ fn word_diff_ranges(a: &str, b: &str) -> (Option<(usize, usize)>, Option<(usize,
 
     let a_end = a.len().saturating_sub(suffix);
     let b_end = b.len().saturating_sub(suffix);
+    // Replacement rows are paired by position. Shared indentation or punctuation
+    // alone does not establish that the lines represent an edit to the same text.
+    if !a[..prefix].chars().chain(a[a_end..].chars()).any(char::is_alphanumeric) {
+        return (None, None);
+    }
     let ra = if prefix < a_end {
         Some((prefix, a_end))
     } else {
@@ -523,6 +532,35 @@ index 1111111..2222222 100644
 
         let patch = build_hunk_patch(&parsed, 0).unwrap();
         assert_eq!(patch, format!("{SAMPLE_DIFF}\n"));
+    }
+
+    #[test]
+    fn unrelated_replacement_lines_have_no_word_highlights() {
+        let diff = parse_unified_diff(
+            "@@ -1 +1 @@\n-    let mut ready = Vec::new();\n+    std::fs::create_dir_all(path)?;\n",
+            "avatars.rs",
+        );
+        assert_eq!((diff.deletions, diff.additions), (1, 1));
+        assert!(diff.hunks[0].lines.iter().all(|line| line.word_ranges.is_empty()));
+    }
+
+    #[test]
+    fn ignored_whitespace_does_not_turn_tracked_files_into_additions() {
+        let repo = TestRepo::new();
+        let root = Path::new(repo.path());
+        std::fs::write(root.join("tracked.txt"), "  old\n").unwrap();
+        repo.git(&["add", "tracked.txt"]);
+        std::fs::write(root.join("tracked.txt"), "    old\n").unwrap();
+        std::fs::write(root.join("untracked.txt"), "    new\n").unwrap();
+
+        let tracked = DiffTarget::WipUnstaged("tracked.txt".into());
+        let untracked = DiffTarget::WipUnstaged("untracked.txt".into());
+        let load = |target, ignore_ws| {
+            load_diff(repo.path(), target, ignore_ws, DiffViewMode::Unified).unwrap()
+        };
+        assert_eq!(load(&tracked, false).deletions, 1);
+        assert!(load(&tracked, true).hunks.is_empty());
+        assert_eq!(load(&untracked, true).additions, 1);
     }
 
     #[test]

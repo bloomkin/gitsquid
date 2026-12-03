@@ -556,8 +556,13 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
         );
     }
     if presentation.file.hunks.is_empty() {
+        let message = if d.loaded_ignore_ws {
+            "No changes with whitespace ignored."
+        } else {
+            "File contents are unchanged."
+        };
         return col().grow(1.0).w_full().padding(14.0).child(
-            text("File contents are unchanged.")
+            text(message)
                 .font(ui_font(14.0, 400.0))
                 .color(theme.text_dim),
         );
