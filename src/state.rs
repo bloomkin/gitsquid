@@ -56,23 +56,26 @@ pub enum DiffPanelMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileViewContent {
     text: String,
-    lines: Box<[std::ops::Range<usize>]>,
+    line_starts: Box<[usize]>,
 }
 
 impl FileViewContent {
     fn new(text: String) -> Self {
         let base = text.as_ptr() as usize;
-        let lines = text.lines().map(|line| {
-            let start = line.as_ptr() as usize - base;
-            start..start + line.len()
-        }).collect();
-        Self { text, lines }
+        let line_starts = text.lines().map(|line| line.as_ptr() as usize - base).collect();
+        Self { text, line_starts }
     }
 
-    pub fn len(&self) -> usize { self.lines.len() }
+    pub fn len(&self) -> usize { self.line_starts.len() }
 
     pub fn line(&self, index: usize) -> Option<&str> {
-        self.lines.get(index).map(|range| &self.text[range.clone()])
+        let start = *self.line_starts.get(index)?;
+        let end = self.line_starts.get(index + 1).copied().unwrap_or(self.text.len());
+        let line = &self.text[start..end];
+        Some(match line.strip_suffix('\n') {
+            Some(body) => body.strip_suffix('\r').unwrap_or(body),
+            None => line,
+        })
     }
 }
 
@@ -2340,6 +2343,18 @@ pub fn op_requires_profile(op: &GitOpRequest) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_view_index_matches_rust_lines() {
+        for text in ["", "\n\r\n", "é\r\n\n雪\rinner\nlast\r", "text\n"] {
+            let content = FileViewContent::new(text.into());
+            assert_eq!(content.len(), text.lines().count());
+            for (index, line) in text.lines().enumerate() {
+                assert_eq!(content.line(index), Some(line));
+            }
+            assert_eq!(content.line(content.len()), None);
+        }
+    }
 
     #[test]
     fn tab_snapshot_budget_preserves_evicted_view_and_inactive_operation() {
