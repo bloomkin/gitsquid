@@ -562,7 +562,11 @@ pub struct AppState {
     pub prof_git_name: TextEdit,
     pub prof_git_email: TextEdit,
     pub prof_ssh_key: TextEdit,
-    pub prof_sign_commits: Option<bool>,
+    pub prof_sign_commits: bool,
+    pub prof_signing_key: Option<String>,
+    pub prof_signing_key_open: bool,
+    pub signing_keys: Option<Result<Vec<crate::git::signing::SigningKey>, String>>,
+    pub signing_keys_loading: bool,
     pub prof_color_idx: usize,
     pub settings_new_group: TextEdit,
     pub settings_renaming_group: Option<usize>,
@@ -661,7 +665,11 @@ impl AppState {
             prof_git_name: TextEdit::default(),
             prof_git_email: TextEdit::default(),
             prof_ssh_key: TextEdit::default(),
-            prof_sign_commits: None,
+            prof_sign_commits: false,
+            prof_signing_key: None,
+            prof_signing_key_open: false,
+            signing_keys: None,
+            signing_keys_loading: false,
             prof_color_idx: 0,
             settings_new_group: TextEdit::default(),
             settings_renaming_group: None,
@@ -1099,6 +1107,7 @@ impl AppState {
     }
 
     pub fn reset_profile_editor(&mut self, existing: Option<&Profile>) {
+        self.prof_signing_key_open = false;
         if let Some(p) = existing {
             self.editing_profile_id = Some(p.id.clone());
             self.prof_name = TextEdit::new(&p.name);
@@ -1106,6 +1115,10 @@ impl AppState {
             self.prof_git_email = TextEdit::new(&p.git_email);
             self.prof_ssh_key = TextEdit::new(&p.ssh_key);
             self.prof_sign_commits = p.sign_commits;
+            self.prof_signing_key = p.signing_key.clone();
+            if self.prof_sign_commits && self.signing_keys.is_none() {
+                self.load_signing_keys();
+            }
             self.prof_color_idx = PROFILE_COLORS
                 .iter()
                 .position(|&c| c == p.color)
@@ -1116,12 +1129,29 @@ impl AppState {
             self.prof_git_name = TextEdit::default();
             self.prof_git_email = TextEdit::default();
             self.prof_ssh_key = TextEdit::default();
-            self.prof_sign_commits = None;
+            self.prof_sign_commits = false;
+            self.prof_signing_key = None;
             self.prof_color_idx = self.config.profiles.len() % PROFILE_COLORS.len();
         }
     }
 
+    pub fn load_signing_keys(&mut self) {
+        let Some(handle) = self.avatar_handle.clone() else { return };
+        if self.signing_keys_loading {
+            return;
+        }
+        self.signing_keys_loading = true;
+        std::thread::spawn(move || {
+            let result = crate::git::signing::list_keys();
+            handle.update(move |s, _| {
+                s.signing_keys = Some(result);
+                s.signing_keys_loading = false;
+            });
+        });
+    }
+
     pub fn clear_settings_transient(&mut self) {
+        self.prof_signing_key_open = false;
         self.integration_editor.clear();
         self.settings_new_group = TextEdit::default();
         self.settings_renaming_group = None;
@@ -1140,7 +1170,7 @@ impl AppState {
             && self.prof_git_name.text.is_empty()
             && self.prof_git_email.text.is_empty()
             && self.prof_ssh_key.text.is_empty()
-            && self.prof_sign_commits.is_none();
+            && !self.prof_sign_commits;
         if missing || blank {
             let target = self
                 .active_profile()

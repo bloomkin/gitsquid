@@ -4,6 +4,7 @@ pub mod identity;
 pub mod ops;
 pub mod repo;
 mod rewrite;
+pub mod signing;
 #[cfg(test)]
 pub mod test_repo;
 

@@ -30,6 +30,7 @@ pub fn build_overlays(s: &AppState, theme: &'static Theme, cx: &mut Cx<AppState>
     build_popover(s, theme, &mut layer);
     build_context_menu(s, theme, &mut layer);
     build_modal(s, theme, &mut layer);
+    super::settings::build_signing_key_dropdown(s, theme, &mut layer);
     build_toast(theme, s, &mut layer);
     layer
 }
@@ -243,13 +244,16 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                     menu = menu.item(item("Fast-forward", format!("{source} to {target}"), BranchDropAction::FastForward)
                         .key("branch-drop-fast-forward"));
                 } else if *dragged_tag {
-                    let reason = if *relation == BranchDropRelation::Diverged {
-                        "The branch and tag have diverged"
+                    let fast_forward = MenuItem::new("Fast-forward").key("branch-drop-fast-forward");
+                    menu = menu.item(if *relation == BranchDropRelation::Diverged {
+                        fast_forward.description("The branch and tag have diverged").disabled(true)
                     } else {
-                        "The branch already contains this tag"
-                    };
-                    menu = menu.item(MenuItem::new("Fast-forward").description(reason)
-                        .key("branch-drop-fast-forward").disabled(true));
+                        fast_forward.description("The branch already contains this tag")
+                            .on_select(|s: &mut AppState| {
+                                s.close_context_menu();
+                                s.notify("Already up to date", false);
+                            })
+                    });
                 }
                 menu = menu.item(item("Merge", format!("{target} into {source}"), BranchDropAction::Merge)
                     .key("branch-drop-merge"));
@@ -1796,7 +1800,7 @@ fn build_select_profile_modal(
                 } else {
                     "Create and assign"
                 },
-                true,
+                super::settings::profile_editor_valid(s),
                 move |s| {
                     if let Some(pid) = super::settings::save_profile_from_editor(s) {
                         s.editing_profile_id = Some(pid.clone());

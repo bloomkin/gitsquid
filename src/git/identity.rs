@@ -125,8 +125,11 @@ fn settings(profile: &Profile) -> Vec<(&'static str, String)> {
     if let Some(command) = ssh_command(profile) {
         values.push(("core.sshcommand", command));
     }
-    if let Some(sign) = profile.sign_commits {
-        values.push(("commit.gpgsign", sign.to_string()));
+    let signing_key = profile.signing_key.as_deref().filter(|_| profile.sign_commits);
+    values.push(("commit.gpgsign", signing_key.is_some().to_string()));
+    if let Some(key) = signing_key {
+        values.push(("gpg.format", "openpgp".into()));
+        values.push(("user.signingkey", key.into()));
     }
     values
 }
@@ -366,7 +369,8 @@ mod tests {
             git_name: "Work \"User\" Jr".into(),
             git_email: "work@example.invalid".into(),
             ssh_key: "/keys/It's a key".into(),
-            sign_commits: None,
+            sign_commits: false,
+            signing_key: None,
             color: String::new(),
         };
         assert_eq!(conflicts(first.path(), &profile).unwrap().len(), 2);
@@ -407,23 +411,24 @@ mod tests {
             "personal@example.invalid"
         );
 
-        profile.sign_commits = Some(false);
+        profile.sign_commits = true;
+        profile.signing_key = Some("0123456789ABCDEF0123456789ABCDEF01234567".into());
         for repo in [&first, &second] {
-            repo.git(&["config", "--local", "commit.gpgsign", "true"]);
             sync(repo.path(), &profile).unwrap();
-            assert_eq!(repo.git(&["config", "--type=bool", "--get", "commit.gpgsign"]), "false");
+            assert_eq!(repo.git(&["config", "--type=bool", "--get", "commit.gpgsign"]), "true");
+            assert_eq!(repo.git(&["config", "--get", "user.signingkey"]), profile.signing_key.as_deref().unwrap());
         }
-        assert_eq!(git_at(&linked, &["config", "--type=bool", "--get", "commit.gpgsign"]), "false");
-        profile.sign_commits = None;
+        assert_eq!(git_at(&linked, &["config", "--type=bool", "--get", "commit.gpgsign"]), "true");
+        profile.sign_commits = false;
         sync(second.path(), &profile).unwrap();
-        assert_eq!(second.git(&["config", "--type=bool", "--get", "commit.gpgsign"]), "true");
+        assert_eq!(second.git(&["config", "--type=bool", "--get", "commit.gpgsign"]), "false");
 
         remove(linked.to_str().unwrap()).unwrap();
         assert_eq!(
             first.git(&["config", "--get", "user.email"]),
             "prior@example.invalid"
         );
-        assert_eq!(first.git(&["config", "--type=bool", "--get", "commit.gpgsign"]), "true");
+        assert_eq!(first.git(&["config", "--type=bool", "--get", "commit.gpgsign"]), "false");
         assert_eq!(
             first.git(&["config", "--local", "--get-all", "include.path"]),
             "other"

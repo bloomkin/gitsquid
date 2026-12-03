@@ -138,6 +138,9 @@ fn setup_waker(s: &mut AppState, waker: Waker) {
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape {
+        if std::mem::take(&mut s.prof_signing_key_open) {
+            return true;
+        }
         if s.context_menu.is_some() {
             s.close_context_menu();
             return true;
@@ -284,7 +287,8 @@ fn fixture_state(with_wip: bool, bind_profile: bool) -> AppState {
             git_name: "Mira Vale".into(),
             git_email: "mira@papertrail.example".into(),
             ssh_key: "~/.ssh/id_work".into(),
-            sign_commits: None,
+            sign_commits: false,
+            signing_key: None,
             color: PROFILE_COLORS[0].into(),
         },
         Profile {
@@ -293,7 +297,8 @@ fn fixture_state(with_wip: bool, bind_profile: bool) -> AppState {
             git_name: "Mira Vale".into(),
             git_email: "mira@oss.example".into(),
             ssh_key: "~/.ssh/id_oss".into(),
-            sign_commits: None,
+            sign_commits: false,
+            signing_key: None,
             color: PROFILE_COLORS[1].into(),
         },
     ];
@@ -1391,6 +1396,7 @@ mod tests {
         click_at(&mut rt, x + w / 2.0, y + h / 2.0);
         rt.frame(FRAME);
         assert!(requests.try_recv().is_err());
+        assert!(rt.state.context_menu.is_none());
         assert!(rt.find("branch-drop-reset").is_none());
     }
 
@@ -1644,6 +1650,46 @@ mod tests {
             git::GitJob::RunOp { op: git::GitOpRequest::StashDrop { selector, sha }, .. }
                 if selector == "stash@{0}" && sha == "deadbeef01"
         ));
+    }
+
+    #[test]
+    fn profile_signing_picker_enables_save_and_configures_assigned_repositories() {
+        let first = git::test_repo::TestRepo::new();
+        let second = git::test_repo::TestRepo::new();
+        let fingerprint = "0123456789ABCDEF0123456789ABCDEF01234567";
+        let mut state = fixture_state(false, true);
+        state.config.repo_profiles = [first.path(), second.path()].into_iter()
+            .map(|path| (path.to_owned(), "work".into())).collect();
+        state.config_path = Some(std::path::Path::new(first.path()).join("profiles.json"));
+        state.signing_keys = Some(Ok(vec![git::signing::SigningKey {
+            fingerprint: fingerprint.into(), label: "Work signing key".into(),
+        }]));
+        state.open_settings(SettingsTab::Profiles);
+        let mut rt = runtime(state);
+        rt.frame(0.0);
+        click(&mut rt, "set-save-prof");
+        assert!(!rt.state.config_path.as_ref().unwrap().exists());
+
+        click(&mut rt, "set-prof-sign-on");
+        click(&mut rt, "set-save-prof");
+        assert!(!rt.state.config_path.as_ref().unwrap().exists());
+        click(&mut rt, "profile-signing-key-trigger");
+        rt.frame(FRAME);
+        click(&mut rt, "option0");
+        assert_eq!(rt.state.prof_signing_key.as_deref(), Some(fingerprint));
+        click(&mut rt, "set-save-prof");
+        let config_path = rt.state.config_path.as_ref().unwrap();
+        let saved = AppConfig::load_or_init_at(config_path, None);
+        assert_eq!(saved.profile_by_id("work").unwrap().signing_key.as_deref(), Some(fingerprint));
+        for repo in [&first, &second] {
+            assert_eq!(repo.git(&["config", "--get", "commit.gpgsign"]), "true");
+            assert_eq!(repo.git(&["config", "--get", "user.signingkey"]), fingerprint);
+        }
+        click(&mut rt, "set-prof-sign-off");
+        click(&mut rt, "set-save-prof");
+        for repo in [&first, &second] {
+            assert_eq!(repo.git(&["config", "--get", "commit.gpgsign"]), "false");
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 mod integrations;
 
 use rune::{Color, El, FileDialogOptions, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::{ControlSize, ScrollBar, Switch, TextInput};
+use rune_kit::{ControlSize, ScrollBar, Select, SelectAppearance, Switch, TextInput};
 use rune_kit::syntax::Syntax;
 
 #[cfg(target_os = "macos")]
@@ -46,6 +46,9 @@ pub fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
 }
 
 pub(crate) fn handle_settings_escape(s: &mut AppState, tx: &mut Tx) {
+    if std::mem::take(&mut s.prof_signing_key_open) {
+        return;
+    }
     if s.settings_renaming_group.is_some() {
         stop_group_rename(s, tx);
     } else if s.settings_tab == SettingsTab::Integrations
@@ -1237,17 +1240,26 @@ fn build_profile_footer(s: &AppState, theme: &'static Theme) -> El {
         "Create profile"
     };
 
-    footer.child(
-        action_btn(theme, "set-save-prof", save_label, true, 12.5)
-            .h(30.0).px(14.0)
-            .on_press(|s: &mut AppState| {
+    let enabled = profile_editor_valid(s) && s.editing_profile_id.as_deref()
+        .and_then(|id| s.config.profile_by_id(id)).is_none_or(|saved| profile_editor_dirty(s, saved));
+    let mut button = primary_btn(theme, "set-save-prof", save_label, enabled).h(30.0);
+    if enabled {
+        button = button.on_press(|s: &mut AppState| {
                 if let Some(pid) = save_profile_from_editor(s) {
                     s.sync_edited_profile(&pid);
                     s.editing_profile_id = Some(pid);
                     s.settings_confirm_delete_profile = None;
                 }
-            }),
-    )
+        });
+    }
+    footer.child(button.disabled(!enabled))
+}
+
+pub(super) fn profile_editor_valid(s: &AppState) -> bool {
+    !s.prof_name.text.trim().is_empty()
+        && !s.prof_git_name.text.trim().is_empty()
+        && !s.prof_git_email.text.trim().is_empty()
+        && (!s.prof_sign_commits || s.prof_signing_key.is_some())
 }
 
 fn profile_editor_dirty(s: &AppState, saved: &Profile) -> bool {
@@ -1257,6 +1269,7 @@ fn profile_editor_dirty(s: &AppState, saved: &Profile) -> bool {
         || s.prof_git_email.text.trim() != saved.git_email
         || s.prof_ssh_key.text.trim() != saved.ssh_key
         || s.prof_sign_commits != saved.sign_commits
+        || s.prof_signing_key != saved.signing_key
         || color != saved.color
 }
 
@@ -1319,14 +1332,19 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
         ("Git email", "dev@company.com", &s.prof_git_email, true, |s| &mut s.prof_git_email),
     ];
     let signing = segmented_bar(theme, [
-        ("set-prof-sign-inherit", "Use Git config", None),
-        ("set-prof-sign-on", "On", Some(true)),
-        ("set-prof-sign-off", "Off", Some(false)),
+        ("set-prof-sign-on", "On", true),
+        ("set-prof-sign-off", "Off", false),
     ].into_iter().map(|(key, label, value)| {
         let active = s.prof_sign_commits == value;
         settings_segment(theme, key, active)
             .role("radio").label(label).checked(active).focusable(true).px(12.0)
-            .on_press(move |s: &mut AppState| s.prof_sign_commits = value)
+            .on_press(move |s: &mut AppState| {
+                s.prof_sign_commits = value;
+                s.prof_signing_key_open = false;
+                if value {
+                    s.load_signing_keys();
+                }
+            })
             .child(segment_label(theme, label, active, false))
     }).collect()).role("radiogroup").label("Commit signing");
     col()
@@ -1351,6 +1369,53 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
         )
         .child(labeled_field(theme, "SSH key path", Some("Optional"), ssh_row))
         .child(labeled_field(theme, "Commit signing", None, signing))
+        .children(s.prof_sign_commits.then(|| {
+            labeled_field(theme, "GPG signing key", None, signing_key_select(s).trigger(&theme.kit))
+        }))
+}
+
+fn signing_key_select(s: &AppState) -> Select {
+    let keys = s.signing_keys.as_ref().and_then(|result| result.as_ref().ok())
+        .map_or(&[][..], Vec::as_slice);
+    let labels: Vec<_> = keys.iter().map(|key| key.label.as_str()).collect();
+    let current = keys.iter().find(|key| Some(&key.fingerprint) == s.prof_signing_key.as_ref())
+        .map(|key| key.label.as_str());
+    let placeholder = match (&s.signing_keys, s.signing_keys_loading) {
+        (_, true) => "Loading GPG keys…",
+        (Some(Err(error)), _) => error,
+        (Some(Ok(_)), _) if keys.is_empty() => "No signing keys found",
+        _ => s.prof_signing_key.as_deref().unwrap_or("Choose a signing key"),
+    };
+    Select::new("profile-signing-key", &labels)
+        .appearance(SelectAppearance::Field).fill()
+        .label("GPG signing key").placeholder(placeholder).current(current)
+        .open(s.prof_signing_key_open && !keys.is_empty())
+        .on_toggle(|s: &mut AppState| {
+            let has_keys = s.signing_keys.as_ref().and_then(|result| result.as_ref().ok())
+                .is_some_and(|keys| !keys.is_empty());
+            s.prof_signing_key_open = !s.prof_signing_key_open || !has_keys;
+            if s.prof_signing_key_open {
+                s.load_signing_keys();
+            }
+        })
+        .on_close(|s: &mut AppState| s.prof_signing_key_open = false)
+        .on_choose(|s: &mut AppState, label, _| {
+            if let Some(key) = s.signing_keys.as_ref().and_then(|result| result.as_ref().ok())
+                .and_then(|keys| keys.iter().find(|key| key.label == label))
+            {
+                s.prof_signing_key = Some(key.fingerprint.clone());
+            }
+            s.prof_signing_key_open = false;
+        })
+}
+
+pub(super) fn build_signing_key_dropdown(s: &AppState, theme: &Theme, layer: &mut Vec<El>) {
+    if s.prof_sign_commits && s.prof_signing_key_open
+        && (matches!(s.modal, Some(crate::state::ModalState::Settings)) && s.settings_tab == SettingsTab::Profiles
+            || matches!(s.modal, Some(crate::state::ModalState::SelectRepoProfile { creating_new: true, .. })))
+    {
+        signing_key_select(s).build(&theme.kit, layer);
+    }
 }
 
 pub(super) fn labeled_field(
@@ -1451,6 +1516,10 @@ pub(super) fn save_profile_from_editor(s: &mut AppState) -> Option<String> {
         s.notify("Profile name, Git name, and Git email are required", true);
         return None;
     }
+    if s.prof_sign_commits && s.prof_signing_key.is_none() {
+        s.notify("Choose a GPG signing key to enable commit signing", true);
+        return None;
+    }
     let id = s
         .editing_profile_id
         .clone()
@@ -1462,6 +1531,7 @@ pub(super) fn save_profile_from_editor(s: &mut AppState) -> Option<String> {
         git_email,
         ssh_key: s.prof_ssh_key.text.trim().to_string(),
         sign_commits: s.prof_sign_commits,
+        signing_key: s.prof_signing_key.clone(),
         color: PROFILE_COLORS[s.prof_color_idx % PROFILE_COLORS.len()].to_string(),
     };
     s.config.add_or_update_profile(prof);
