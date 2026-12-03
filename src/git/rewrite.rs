@@ -85,8 +85,8 @@ pub fn message(
                 "--",
             ],
         )?;
-        let fields: Vec<_> = commit.stdout.splitn(6, '\0').collect();
-        let [tree, parents, author, email, date, old_message] = fields.as_slice() else {
+        let Some([tree, parents, author, email, date, old_message]) =
+            super::take_fields(&mut commit.stdout.splitn(6, '\0')) else {
             return Err(format!("Could not read commit {oid}."));
         };
         let mut args = vec!["-c", "i18n.commitEncoding=UTF-8", "commit-tree", tree];

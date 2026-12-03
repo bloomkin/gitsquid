@@ -34,32 +34,24 @@ fn parse_keys(output: &str) -> Vec<SigningKey> {
     keys.split("\nsec:")
         .filter_map(|block| {
             let mut lines = block.lines();
-            let fields = lines.next()?.split(':').collect::<Vec<_>>();
-            if !valid(fields.get(0)?, fields.get(10)?) {
-                return None;
-            }
-            let fingerprint = lines.clone()
-                .find(|line| line.starts_with("fpr:"))?
-                .split(':').nth(9)?;
+            let primary_can_sign = signing_record(lines.next()?)?;
+            let fingerprint = lines.clone().find_map(|line| line.strip_prefix("fpr:"))?
+                .split(':').nth(8)?;
             if !matches!(fingerprint.len(), 40 | 64) || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
                 return None;
             }
-            let primary_can_sign = fields[10].contains('s') && fields.get(13) != Some(&"#");
-            let subkey_can_sign = lines.clone().any(|line| {
-                let fields = line.split(':').collect::<Vec<_>>();
-                matches!(fields.as_slice(), ["ssb", validity, _, _, _, _, _, _, _, _, _, caps, ..]
-                    if valid(validity, caps) && caps.contains('s') && fields.get(14) != Some(&"#"))
+            let subkey_can_sign = !primary_can_sign && lines.clone().any(|line| {
+                line.strip_prefix("ssb:").and_then(signing_record) == Some(true)
             });
             if !primary_can_sign && !subkey_can_sign {
                 return None;
             }
             let suffix = &fingerprint[fingerprint.len() - 16..];
             let uid = lines.find_map(|line| {
-                let fields = line.split(':').collect::<Vec<_>>();
-                match fields.as_slice() {
-                    ["uid", validity, _, _, _, _, _, _, _, uid, ..] if valid(validity, "") => Some(unescape_uid(uid)),
-                    _ => None,
-                }
+                let mut fields = line.strip_prefix("uid:")?.split(':');
+                let trust = fields.next()?;
+                let uid = fields.nth(7)?;
+                valid(trust, "").then(|| unescape_uid(uid))
             });
             Some(SigningKey {
                 fingerprint: fingerprint.to_owned(),
@@ -67,6 +59,13 @@ fn parse_keys(output: &str) -> Vec<SigningKey> {
             })
         })
         .collect()
+}
+
+fn signing_record(record: &str) -> Option<bool> {
+    let mut fields = record.split(':');
+    let trust = fields.next()?;
+    let capabilities = fields.nth(9)?;
+    valid(trust, capabilities).then(|| capabilities.contains('s') && fields.nth(2) != Some("#"))
 }
 
 fn valid(trust: &str, capabilities: &str) -> bool {

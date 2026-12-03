@@ -84,8 +84,6 @@ pub struct FileChange {
     pub path: String,
     pub old_path: Option<String>,
     pub status: FileStatus,
-    pub additions: usize,
-    pub deletions: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,10 +134,8 @@ impl StashEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorktreeEntry {
     pub path: String,
-    pub head_sha: String,
     pub branch: Option<String>,
     pub is_main: bool,
-    pub is_bare: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,8 +150,6 @@ pub enum SubmoduleState {
 pub struct SubmoduleEntry {
     pub name: String,
     pub path: String,
-    pub url: String,
-    pub head_sha: String,
     pub state: SubmoduleState,
 }
 
@@ -265,10 +259,6 @@ impl RepoData {
         } else {
             BranchDropRelation::Diverged
         }
-    }
-
-    pub fn refs_for_sha(&self, sha: &str) -> Vec<&RefInfo> {
-        self.graph.ref_indices(sha).iter().map(|&index| &self.refs[index]).collect()
     }
 }
 
@@ -400,10 +390,8 @@ fn git_write_stdin_env(
     Ok(output)
 }
 
-fn run_cmd(mut cmd: Command) -> Result<GitOutput, String> {
-    cmd.output()
-        .map_err(|e| format!("failed to run git: {e}"))
-        .and_then(git_result)
+fn run_cmd(mut command: Command) -> Result<GitOutput, String> {
+    command.output().map_err(|e| format!("failed to run git: {e}")).and_then(git_result)
 }
 
 fn git_result(out: std::process::Output) -> Result<GitOutput, String> {
@@ -416,6 +404,14 @@ fn git_result(out: std::process::Output) -> Result<GitOutput, String> {
 fn decode_output(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+}
+
+fn take_fields<'a, const N: usize>(fields: &mut impl Iterator<Item = &'a str>) -> Option<[&'a str; N]> {
+    let mut values = [""; N];
+    for value in &mut values {
+        *value = fields.next()?;
+    }
+    Some(values)
 }
 
 fn git_error(stdout: &[u8], stderr: &[u8]) -> String {
@@ -699,13 +695,25 @@ struct WatchedRepo {
     last_fetch: std::time::Instant,
 }
 
+impl WatchedRepo {
+    fn new(repo: String, max_commits: usize, epoch: u64, fingerprint: u64, has_remotes: bool) -> Self {
+        Self {
+            repo, max_commits, epoch, fingerprint, has_remotes,
+            profile: None, worktrees: Vec::new(), last_fetch: std::time::Instant::now(),
+        }
+    }
+
+    fn observe(&mut self, data: &RepoData) {
+        self.fingerprint = data.change_fingerprint;
+        self.has_remotes = !data.remotes.is_empty();
+    }
+}
+
 fn git_auto_fetch(repo: &str, visible: &AtomicBool) {
     if !visible.load(Ordering::Acquire) {
         return;
     }
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo);
-    sanitize_git_env(&mut cmd);
+    let mut cmd = git_command(repo);
     cmd.env("SSH_ASKPASS_REQUIRE", "never");
     if std::env::var_os("GIT_SSH_COMMAND").is_none()
         && std::env::var_os("GIT_SSH").is_none()
@@ -788,10 +796,10 @@ fn refresh_watch(handle: &AppHandle<AppState>, watch: &mut WatchedRepo, visible:
     };
     if fp != watch.fingerprint && visible.load(Ordering::Acquire) {
         let res = repo::load_repo(&watch.repo, watch.max_commits);
-        if let Ok(ref data) = res {
-            watch.has_remotes = !data.remotes.is_empty();
+        watch.fingerprint = fp;
+        if let Ok(data) = &res {
+            watch.observe(data);
         }
-        watch.fingerprint = res.as_ref().map(|d| d.change_fingerprint).unwrap_or(fp);
         let epoch = watch.epoch;
         handle.update(move |s, _| s.on_repo_loaded(epoch, res));
     }
@@ -843,17 +851,7 @@ fn publish_repo(
             s.request_repo_details(epoch);
         }
     });
-    let fingerprint = fingerprint?;
-    Some(WatchedRepo {
-        repo: repo.into(),
-        profile: None,
-        max_commits,
-        epoch,
-        fingerprint,
-        has_remotes,
-        worktrees: Vec::new(),
-        last_fetch: std::time::Instant::now(),
-    })
+    Some(WatchedRepo::new(repo.into(), max_commits, epoch, fingerprint?, has_remotes))
 }
 
 fn publish_sidebar(handle: &AppHandle<AppState>, watch: &mut WatchedRepo) {
@@ -874,8 +872,7 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
                 && watch.repo == repo && watch.epoch == epoch
             {
                 watch.max_commits = max_commits;
-                watch.fingerprint = data.change_fingerprint;
-                watch.has_remotes = !data.remotes.is_empty();
+                watch.observe(data);
                 watch.worktrees = data.worktrees.iter()
                     .map(|w| crate::config::canonical_repo_path(&w.path)).collect();
             }
@@ -887,10 +884,7 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
             if repo::compute_change_fingerprint(&repo) != fingerprint {
                 *watched = publish_repo(handle, &repo, max_commits, epoch);
             } else {
-                let mut watch = WatchedRepo {
-                    repo, profile: None, max_commits, epoch, fingerprint, has_remotes,
-                    worktrees: Vec::new(), last_fetch: std::time::Instant::now(),
-                };
+                let mut watch = WatchedRepo::new(repo, max_commits, epoch, fingerprint, has_remotes);
                 if !sidebar_loaded {
                     publish_sidebar(handle, &mut watch);
                 }
@@ -964,8 +958,7 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
             if let (Ok(data), Some(watch)) = (&reloaded, watched.as_mut())
                 && watch.repo == repo
             {
-                watch.fingerprint = data.change_fingerprint;
-                watch.has_remotes = !data.remotes.is_empty();
+                watch.observe(data);
                 if was_fetch {
                     watch.last_fetch = std::time::Instant::now();
                 }

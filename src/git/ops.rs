@@ -256,6 +256,7 @@ fn push_tag(repo: &str, name: &str, remote: &str) -> Result<OpOutcome, String> {
 
 pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
     let run = |args: &[&str]| git_write(repo, args).map(|_| OpOutcome::default());
+    let has_head = || git_read(repo, &["rev-parse", "--verify", "HEAD"]).is_ok();
     let move_head = |args: &[&str], label: String, undoable: bool| {
         let prev_sha = current_head_sha(repo);
         git_write(repo, args)?;
@@ -369,25 +370,11 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         }
         GitOpRequest::SetUpstream { name, upstream } => run(&["branch", "--set-upstream-to", &upstream, "--", &name]),
         GitOpRequest::StageFile(path) => run(&["add", "-A", "--", &path]),
-        GitOpRequest::UnstageFile(path) => {
-            let has_head = git_read(repo, &["rev-parse", "--verify", "HEAD"]).is_ok();
-            if has_head {
-                git_write(repo, &["reset", "HEAD", "--", &path])?;
-            } else {
-                git_write(repo, &["rm", "--cached", "--", &path])?;
-            }
-            Ok(OpOutcome::ok(None))
-        }
+        GitOpRequest::UnstageFile(path) if has_head() => run(&["reset", "HEAD", "--", &path]),
+        GitOpRequest::UnstageFile(path) => run(&["rm", "--cached", "--", &path]),
         GitOpRequest::StageAll => run(&["add", "-A"]),
-        GitOpRequest::UnstageAll => {
-            let has_head = git_read(repo, &["rev-parse", "--verify", "HEAD"]).is_ok();
-            if has_head {
-                git_write(repo, &["reset", "HEAD"])?;
-            } else {
-                git_write(repo, &["rm", "-r", "--cached", "."])?;
-            }
-            Ok(OpOutcome::ok(None))
-        }
+        GitOpRequest::UnstageAll if has_head() => run(&["reset", "HEAD"]),
+        GitOpRequest::UnstageAll => run(&["rm", "-r", "--cached", "."]),
         GitOpRequest::DiscardFile { path, untracked } => {
             if untracked {
                 let abs = Path::new(repo).join(&path);
@@ -404,14 +391,12 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             Ok(OpOutcome::ok(None))
         }
         GitOpRequest::DiscardAll => {
-            if git_read(repo, &["rev-parse", "--verify", "HEAD"]).is_ok() {
+            if has_head() {
                 git_write(repo, &["reset", "--hard", "HEAD"])?;
-                git_write(repo, &["clean", "-fd"])?;
             } else {
                 let _ = git_write(repo, &["rm", "-rf", "--cached", "."]);
-                git_write(repo, &["clean", "-fd"])?;
             }
-            Ok(OpOutcome::ok(None))
+            run(&["clean", "-fd"])
         }
         GitOpRequest::ApplyPatch {
             patch,
@@ -425,8 +410,7 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             if reverse {
                 args.push("--reverse");
             }
-            git_write_stdin(repo, &args, patch.as_bytes())?;
-            Ok(OpOutcome::ok(None))
+            git_write_stdin(repo, &args, patch.as_bytes()).map(|_| OpOutcome::default())
         }
         GitOpRequest::Commit { message, amend } => {
             let prev = current_head_sha(repo);
@@ -466,13 +450,11 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             run(&args)
         }
         GitOpRequest::StashPop { selector, sha } => {
-            stash_change(repo, "pop", &selector, &sha)?;
-            Ok(OpOutcome::ok(None))
+            stash_change(repo, "pop", &selector, &sha)
         }
         GitOpRequest::StashApply(sel) => run(&["stash", "apply", &sel]),
         GitOpRequest::StashDrop { selector, sha } => {
-            stash_change(repo, "drop", &selector, &sha)?;
-            Ok(OpOutcome::ok(None))
+            stash_change(repo, "drop", &selector, &sha)
         }
         GitOpRequest::CreateTag {
             name,
@@ -480,11 +462,10 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             message,
         } => {
             if message.trim().is_empty() {
-                git_write(repo, &["tag", &name, &target])?;
+                run(&["tag", &name, &target])
             } else {
-                git_write(repo, &["tag", "-a", &name, &target, "-m", &message])?;
+                run(&["tag", "-a", &name, &target, "-m", &message])
             }
-            Ok(OpOutcome::ok(None))
         }
         GitOpRequest::DeleteTag(name) => run(&["tag", "--delete", "--", &name]),
         GitOpRequest::PushTag { name, remote } => push_tag(repo, &name, &remote),
@@ -495,26 +476,14 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         }
         GitOpRequest::AddRemote { name, url } => run(&["remote", "add", &name, &url]),
         GitOpRequest::RemoveRemote(name) => run(&["remote", "remove", &name]),
-        GitOpRequest::AddWorktree {
-            path,
-            branch,
-            create_branch,
-        } => {
-            if create_branch {
-                git_write(repo, &["worktree", "add", "-b", &branch, &path])?;
-            } else {
-                git_write(repo, &["worktree", "add", &path, &branch])?;
-            }
-            Ok(OpOutcome::ok(None))
+        GitOpRequest::AddWorktree { path, branch, create_branch: true } => {
+            run(&["worktree", "add", "-b", &branch, &path])
         }
-        GitOpRequest::RemoveWorktree { path, force } => {
-            let args = if force {
-                vec!["worktree", "remove", "--force", &path]
-            } else {
-                vec!["worktree", "remove", &path]
-            };
-            run(&args)
+        GitOpRequest::AddWorktree { path, branch, create_branch: false } => {
+            run(&["worktree", "add", &path, &branch])
         }
+        GitOpRequest::RemoveWorktree { path, force: true } => run(&["worktree", "remove", "--force", &path]),
+        GitOpRequest::RemoveWorktree { path, force: false } => run(&["worktree", "remove", &path]),
         GitOpRequest::SubmoduleUpdate { path, init } => {
             let mut args = vec!["submodule", "update"];
             if init {
@@ -541,14 +510,13 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
     }
 }
 
-fn stash_change(repo: &str, action: &str, selector: &str, sha: &str) -> Result<(), String> {
+fn stash_change(repo: &str, action: &str, selector: &str, sha: &str) -> Result<OpOutcome, String> {
     let unchanged = git_read(repo, &["rev-parse", "--verify", "--end-of-options", selector])
         .is_ok_and(|out| out.stdout.trim() == sha);
     if !unchanged {
         return Err("The stash list changed. Select the stash again.".into());
     }
-    git_write(repo, &["stash", action, selector])?;
-    Ok(())
+    git_write(repo, &["stash", action, selector]).map(|_| OpOutcome::default())
 }
 
 fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, String> {
@@ -684,6 +652,8 @@ mod tests {
         local.git(&["commit", "--allow-empty", "-m", "root"]);
         local.git(&["tag", "light"]);
         local.git(&["tag", "-a", "release", "-m", "release annotation"]);
+        local.git(&["tag", "-a", "unselected", "-m", "unselected annotation"]);
+        local.git(&["config", "push.followTags", "true"]);
         let initial_commit = local.oid("HEAD");
         local.git(&["commit", "--allow-empty", "-m", "next"]);
         let next = local.oid("HEAD");
@@ -716,26 +686,7 @@ mod tests {
             local.run(update);
             assert_eq!(remote.oid(&reference), local.oid(&reference));
         }
-    }
-
-    #[test]
-    fn push_tag_sends_only_the_selected_tag_to_the_selected_remote() {
-        let local = TestRepo::with_author();
-        let origin = TestRepo::new();
-        let release = TestRepo::new();
-        local.git(&["commit", "--allow-empty", "-m", "root"]);
-        local.git(&["branch", "v1"]);
-        local.git(&["tag", "-a", "v1", "-m", "release"]);
-        local.git(&["tag", "-a", "v2", "-m", "unreleased"]);
-        local.git(&["config", "push.followTags", "true"]);
-        local.git(&["remote", "add", "origin", origin.path()]);
-        local.git(&["remote", "add", "release", release.path()]);
-
-        local.run(GitOpRequest::PushTag { name: "v1".into(), remote: "release".into() });
-
-        assert_eq!(release.oid("refs/tags/v1"), local.oid("refs/tags/v1"));
-        assert_eq!(release.git(&["for-each-ref", "--format=%(refname)"]), "refs/tags/v1");
-        assert!(origin.git(&["for-each-ref"]).is_empty());
+        assert_eq!(remote.git(&["for-each-ref", "--format=%(refname)"]), "refs/tags/light\nrefs/tags/release");
     }
 
     #[test]

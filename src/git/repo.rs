@@ -6,7 +6,7 @@ use super::graph::compute_graph;
 use super::{
     BlameLine, BlamedFile, Commit, DiffTarget, FileChange, FileRevision, FileStatus, RefInfo, RefKind,
     RemoteEntry, RepoData, StashEntry,
-    SubmoduleEntry, SubmoduleState, WorktreeEntry, git_read,
+    SubmoduleEntry, SubmoduleState, WorktreeEntry, git_read, take_fields,
 };
 
 const MAX_FILE_VIEW_BYTES: usize = 2 * 1024 * 1024;
@@ -146,7 +146,7 @@ fn change_fingerprint(repo: &str, status: Option<&str>, refs: &str) -> u64 {
         status.hash(&mut h);
         for entry in status_entries(status) {
             let path = match entry {
-                StatusEntry::Change { path, .. } | StatusEntry::Unmerged(path) | StatusEntry::Untracked(path) => path,
+                StatusEntry::Change { path, .. } | StatusEntry::Unstaged(path, _) => path,
                 StatusEntry::Header(_) => continue,
             };
             if !path.is_empty() {
@@ -181,8 +181,7 @@ fn mtime_nanos(path: &Path) -> u64 {
 enum StatusEntry<'a> {
     Header(&'a str),
     Change { xy: &'a str, path: &'a str, old_path: Option<&'a str> },
-    Unmerged(&'a str),
-    Untracked(&'a str),
+    Unstaged(&'a str, FileStatus),
 }
 
 fn status_entries(status: &str) -> impl Iterator<Item = StatusEntry<'_>> {
@@ -201,8 +200,8 @@ fn status_entries(status: &str) -> impl Iterator<Item = StatusEntry<'_>> {
                     let old_path = if rename { records.next() } else { None };
                     StatusEntry::Change { xy, path, old_path }
                 }
-                "u" => StatusEntry::Unmerged(rest.splitn(10, ' ').nth(9).unwrap_or("")),
-                "?" => StatusEntry::Untracked(rest),
+                "u" => StatusEntry::Unstaged(rest.splitn(10, ' ').nth(9).unwrap_or(""), FileStatus::Conflicted),
+                "?" => StatusEntry::Unstaged(rest, FileStatus::Untracked),
                 _ => continue,
             };
             return Some(entry);
@@ -225,12 +224,7 @@ fn load_status_into(status: &str, data: &mut RepoData) {
                 }
             }
             StatusEntry::Change { xy, path, old_path } => push_xy_status(xy, path, old_path, data),
-            StatusEntry::Unmerged(path) | StatusEntry::Untracked(path) if !path.is_empty() => {
-                let status = if matches!(entry, StatusEntry::Unmerged(_)) {
-                    FileStatus::Conflicted
-                } else {
-                    FileStatus::Untracked
-                };
+            StatusEntry::Unstaged(path, status) if !path.is_empty() => {
                 data.unstaged.push(file_change(path, None, status));
             }
             _ => {}
@@ -277,7 +271,6 @@ fn push_xy_status(xy: &str, path: &str, old_path: Option<&str>, data: &mut RepoD
 fn file_change(path: &str, old_path: Option<&str>, status: FileStatus) -> FileChange {
     FileChange {
         path: path.into(), old_path: old_path.map(str::to_owned), status,
-        additions: 0, deletions: 0,
     }
 }
 
@@ -302,7 +295,7 @@ fn load_remotes(repo: &str) -> Vec<RemoteEntry> {
         let mut parts = line.split_whitespace();
         let Some(name) = parts.next() else { continue };
         let Some(url) = parts.next() else { continue };
-        if seen.insert(name.to_string()) {
+        if seen.insert(name) {
             list.push(RemoteEntry {
                 name: name.to_string(),
                 url: url.to_string(),
@@ -444,14 +437,6 @@ fn parse_commit(record: &str) -> Option<Commit> {
     })
 }
 
-fn take_fields<'a, const N: usize>(fields: &mut impl Iterator<Item = &'a str>) -> Option<[&'a str; N]> {
-    let mut values = [""; N];
-    for value in &mut values {
-        *value = fields.next()?;
-    }
-    Some(values)
-}
-
 fn load_stashes(repo: &str) -> Vec<StashEntry> {
     let Ok(out) = git_read(
         repo,
@@ -472,111 +457,63 @@ fn load_stashes(repo: &str) -> Vec<StashEntry> {
     }).collect()
 }
 
+pub(super) fn worktree_list(repo: &str) -> Result<String, String> {
+    git_read(repo, &["worktree", "list", "--porcelain", "-z"]).map(|out| out.stdout)
+}
+
+pub(super) fn worktree_records(output: &str) -> impl Iterator<Item = (&str, impl Iterator<Item = &str>)> {
+    output.split("\0\0").filter_map(|record| {
+        let mut fields = record.split('\0');
+        let path = fields.next()?.strip_prefix("worktree ")?;
+        Some((path, fields))
+    })
+}
+
 fn load_worktrees(repo: &str) -> Vec<WorktreeEntry> {
-    let Ok(out) = git_read(repo, &["worktree", "list", "--porcelain", "-z"]) else {
-        return Vec::new();
-    };
-    let mut list = Vec::new();
-    let mut cur: Option<WorktreeEntry> = None;
-    for line in out.stdout.split('\0') {
-        if line.is_empty() {
-            if let Some(w) = cur.take() {
-                list.push(w);
-            }
-            continue;
-        }
-        if let Some(path) = line.strip_prefix("worktree ") {
-            if let Some(w) = cur.take() {
-                list.push(w);
-            }
-            cur = Some(WorktreeEntry {
-                path: path.to_string(),
-                head_sha: String::new(),
-                branch: None,
-                is_main: list.is_empty(),
-                is_bare: false,
-            });
-        } else if let Some(w) = cur.as_mut() {
-            if let Some(sha) = line.strip_prefix("HEAD ") {
-                w.head_sha = sha.to_string();
-            } else if let Some(branch) = line.strip_prefix("branch ") {
-                w.branch = Some(
-                    branch
-                        .strip_prefix("refs/heads/")
-                        .unwrap_or(branch)
-                        .to_string(),
-                );
-            } else if line == "bare" {
-                w.is_bare = true;
-            }
-        }
-    }
-    if let Some(w) = cur.take() {
-        list.push(w);
-    }
-    list
+    let output = worktree_list(repo).unwrap_or_default();
+    worktree_records(&output).enumerate().map(|(index, (path, mut fields))| {
+        let branch = fields.find_map(|field| field.strip_prefix("branch "))
+            .map(|branch| branch.strip_prefix("refs/heads/").unwrap_or(branch).into());
+        WorktreeEntry { path: path.into(), branch, is_main: index == 0 }
+    }).collect()
 }
 
 fn load_submodules(repo: &str) -> Vec<SubmoduleEntry> {
-    let mut urls: HashMap<String, String> = HashMap::new();
-    let mut path_to_name: HashMap<String, String> = HashMap::new();
     let gitmodules = Path::new(repo).join(".gitmodules");
     if !gitmodules.is_file()
         && git_read(repo, &["ls-files", "--error-unmatch", "--", ".gitmodules"]).is_err()
     {
         return Vec::new();
     }
+    let mut config = String::new();
     if gitmodules.exists()
-        && let Ok(cfg) = git_read(repo, &["config", "--file", ".gitmodules", "--list"])
+        && let Ok(out) = git_read(repo, &["config", "--file", ".gitmodules", "--list"])
     {
-        for line in cfg.stdout.lines() {
-            if let Some((k, v)) = line.split_once('=')
-                && let Some(rest) = k.strip_prefix("submodule.")
-            {
-                if let Some(name) = rest.strip_suffix(".url") {
-                    urls.insert(name.to_string(), v.to_string());
-                } else if let Some(name) = rest.strip_suffix(".path") {
-                    path_to_name.insert(v.to_string(), name.to_string());
-                }
-            }
-        }
+        config = out.stdout;
     }
+    let names: HashMap<_, _> = config.lines().filter_map(|line| {
+        let (key, path) = line.split_once('=')?;
+        let name = key.strip_prefix("submodule.")?.strip_suffix(".path")?;
+        Some((path, name))
+    }).collect();
 
     let Ok(out) = git_read(repo, &["submodule", "status"]) else {
         return Vec::new();
     };
-    let mut list = Vec::new();
-    for line in out.stdout.lines() {
-        if line.len() < 2 {
-            continue;
-        }
-        let state = match line.chars().next() {
-            Some('-') => SubmoduleState::Uninitialized,
-            Some('+') => SubmoduleState::Modified,
-            Some('U') => SubmoduleState::MergeConflict,
+    out.stdout.lines().filter_map(|line| {
+        let state = match line.as_bytes().first()? {
+            b'-' => SubmoduleState::Uninitialized,
+            b'+' => SubmoduleState::Modified,
+            b'U' => SubmoduleState::MergeConflict,
             _ => SubmoduleState::Clean,
         };
-        let rest = line[1..].trim();
-        let mut parts = rest.split_whitespace();
-        let head_sha = parts.next().unwrap_or("").to_string();
-        let path = parts.next().unwrap_or("").to_string();
-        if path.is_empty() {
-            continue;
-        }
-        let name = path_to_name
-            .get(&path)
-            .cloned()
-            .unwrap_or_else(|| path.clone());
-        let url = urls.get(&name).cloned().unwrap_or_default();
-        list.push(SubmoduleEntry {
-            name,
-            path,
-            url,
-            head_sha,
+        let path = line.get(1..)?.split_whitespace().nth(1)?;
+        Some(SubmoduleEntry {
+            name: names.get(path).copied().unwrap_or(path).into(),
+            path: path.into(),
             state,
-        });
-    }
-    list
+        })
+    }).collect()
 }
 
 pub fn load_commit_metadata(repo: &str, sha: &str) -> Result<super::CommitMetadata, String> {
@@ -585,15 +522,15 @@ pub fn load_commit_metadata(repo: &str, sha: &str) -> Result<super::CommitMetada
         "--format=format:%at%x00%G?%x00%GS%x00%GF%x00%GK%x00%GT%x00%B",
         sha, "--",
     ])?;
-    let fields: Vec<_> = out.stdout.splitn(7, '\0').collect();
-    let [date, status, signer, fingerprint, key, trust, message] = fields.as_slice() else {
+    let Some([date, status, signer, fingerprint, key, trust, message]) =
+        take_fields(&mut out.stdout.splitn(7, '\0')) else {
         return Err("Could not read commit metadata.".into());
     };
-    let signature = (*status != "N").then(|| super::CommitSignature {
-        status: (*status).to_owned(),
-        signer: (*signer).to_owned(),
-        key: if fingerprint.is_empty() { *key } else { *fingerprint }.to_owned(),
-        trust: (*trust).to_owned(),
+    let signature = (status != "N").then(|| super::CommitSignature {
+        status: status.into(),
+        signer: signer.into(),
+        key: if fingerprint.is_empty() { key } else { fingerprint }.into(),
+        trust: trust.into(),
     });
     Ok(super::CommitMetadata {
         message: message.trim_end_matches('\n').to_owned(),
@@ -775,23 +712,6 @@ mod tests {
     use crate::git::test_repo::TestRepo;
 
     #[test]
-    fn lists_untracked_files_inside_new_directories() {
-        let fixture = TestRepo::new();
-        fixture.git(&["config", "status.showUntrackedFiles", "normal"]);
-        let root = Path::new(fixture.path());
-        let path = "gpio/docs/en_user_manual_ups-gen2-configuration-software.pdf";
-        std::fs::create_dir_all(root.join("gpio/docs")).unwrap();
-        std::fs::write(root.join(path), b"%PDF-1.7\n\0").unwrap();
-
-        let repo = load_repo_graph(fixture.path(), 50).unwrap();
-        let [file] = repo.unstaged.as_slice() else {
-            panic!("expected one untracked file");
-        };
-        assert_eq!(file.path, path);
-        assert_eq!(file.status, FileStatus::Untracked);
-    }
-
-    #[test]
     fn keeps_stashes_and_their_bases_after_branch_history_is_rewritten() {
         let fixture = TestRepo::with_author();
         let run = |args: &[&str]| fixture.git(args);
@@ -851,13 +771,13 @@ mod tests {
     }
 
     #[test]
-    fn excludes_internal_checkpoint_refs_from_commit_log() {
+    fn graph_and_watch_agree_on_visible_refs_and_dirty_files() {
         let fixture = TestRepo::with_author();
         let dir = Path::new(fixture.path());
         let run = |args: &[&str]| fixture.git(args);
         std::fs::write(dir.join("a.txt"), "hello\n").unwrap();
         run(&["add", "a.txt"]);
-        run(&["-c", "commit.gpgsign=false", "commit", "-m", "real commit"]);
+        run(&["commit", "-m", "real commit"]);
 
         // Create an orphan commit under refs/t3/orchestration-v2/checkpoints/...
         let tree = run(&["rev-parse", "HEAD^{tree}"]);
@@ -874,7 +794,12 @@ mod tests {
 
         let fp0 = compute_change_fingerprint(fixture.path());
         assert_eq!(repo.change_fingerprint, fp0);
-        std::fs::write(dir.join("b.txt"), "untracked\n").unwrap();
+        run(&["config", "status.showUntrackedFiles", "normal"]);
+        std::fs::create_dir(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("docs/manual.pdf"), b"%PDF-1.7\n\0").unwrap();
+        let data = load_repo_graph(fixture.path(), 50).unwrap();
+        let [file] = data.unstaged.as_slice() else { panic!("expected one untracked file") };
+        assert_eq!((&*file.path, file.status), ("docs/manual.pdf", FileStatus::Untracked));
         let fp1 = compute_change_fingerprint(fixture.path());
         assert_ne!(fp1, fp0, "untracked file should change fingerprint");
 
@@ -899,42 +824,5 @@ mod tests {
             compute_change_fingerprint(fixture.path())
         );
 
-        // A full-file view still stages individual hunks.
-        let initial_lines: String = (1..=30).map(|i| format!("line {i}\n")).collect();
-        std::fs::write(dir.join("multi.txt"), &initial_lines).unwrap();
-        run(&["add", "multi.txt"]);
-        run(&["-c", "commit.gpgsign=false", "commit", "-m", "add multi"]);
-        let edited_lines = initial_lines
-            .replace("line 7\n", "first edit\n")
-            .replace("line 22\n", "second edit\n");
-        std::fs::write(dir.join("multi.txt"), edited_lines).unwrap();
-        let target = crate::git::DiffTarget::WipUnstaged("multi.txt".into());
-        let load = |mode| crate::git::diff::load_diff(fixture.path(), &target, false, mode).unwrap();
-        let unified = load(crate::config::DiffViewMode::Unified);
-        let inline = load(crate::config::DiffViewMode::Inline);
-        let split = load(crate::config::DiffViewMode::Split);
-        assert_eq!(unified.hunks.len(), 2);
-        assert_eq!(inline.hunks.len(), 1);
-        assert_eq!(split.hunks, inline.hunks);
-        let hunk = &split.hunks[0];
-        let mut rows = Vec::new();
-        crate::git::diff::for_each_split_row(hunk, |row| rows.push(row));
-        for (row, number) in [(rows.first().unwrap(), 1), (rows.last().unwrap(), 30)] {
-            let (left, right) = row.lines(hunk);
-            assert_eq!(left.and_then(|line| line.old_line), Some(number));
-            assert_eq!(right.and_then(|line| line.new_line), Some(number));
-        }
-
-        let first = crate::git::diff::build_hunk_patch(&split, 0).unwrap();
-        let second = crate::git::diff::build_hunk_patch(&split, 1).unwrap();
-        assert_eq!(crate::git::diff::build_hunk_patch(&unified, 1).unwrap(), second);
-        crate::git::git_write_stdin(
-            fixture.path(),
-            &["apply", "--cached"],
-            first.as_bytes(),
-        ).unwrap();
-        let staged = run(&["show", ":multi.txt"]);
-        assert!(staged.contains("first edit"));
-        assert!(staged.contains("line 22"));
     }
 }

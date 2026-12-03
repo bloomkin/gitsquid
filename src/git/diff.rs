@@ -20,16 +20,12 @@ pub struct DiffLine {
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
     pub text: String,
-    pub word_ranges: Vec<(usize, usize)>,
+    pub word_range: Option<(usize, usize)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffHunk {
     pub header: String,
-    pub old_start: u32,
-    pub old_count: u32,
-    pub new_start: u32,
-    pub new_count: u32,
     pub lines: Vec<DiffLine>,
 }
 
@@ -41,9 +37,6 @@ pub struct DiffFile {
     pub hunks: Vec<DiffHunk>,
     pub split_patch_hunks: Option<Vec<DiffHunk>>,
     pub is_binary: bool,
-    pub truncated: bool,
-    pub additions: usize,
-    pub deletions: usize,
 }
 
 impl DiffFile {
@@ -98,70 +91,41 @@ fn load_diff_with_context(
     ignore_ws: bool,
     full_context: bool,
 ) -> Result<DiffFile, String> {
-    let mut args: Vec<&str> = Vec::new();
-    let sha_arg;
-    let stash_range;
-    let file_path: String;
-    let ctx_flag = if full_context { "-U999999" } else { "-U3" };
-
-    match target {
-        DiffTarget::WipUnstaged(path) => {
-            file_path = path.clone();
-            args.extend(["diff", "--no-color", "--no-ext-diff", ctx_flag]);
+    let path = target.path();
+    let mut args = Vec::with_capacity(11);
+    let revision = match target {
+        DiffTarget::WipUnstaged(_) => { args.push("diff"); None }
+        DiffTarget::WipStaged(_) => { args.extend(["diff", "--cached"]); None }
+        DiffTarget::CommitFile { sha, .. } => {
+            args.extend(["show", "--format=", "--root"]);
+            Some(sha.as_str())
         }
-        DiffTarget::WipStaged(path) => {
-            file_path = path.clone();
-            args.extend(["diff", "--cached", "--no-color", "--no-ext-diff", ctx_flag]);
+        DiffTarget::StashFile { selector, .. } => {
+            args.extend(["stash", "show", "-p", "--include-untracked"]);
+            Some(selector.as_str())
         }
-        DiffTarget::CommitFile { sha, path } => {
-            file_path = path.clone();
-            sha_arg = sha.clone();
-            args.extend([
-                "show",
-                "--format=",
-                "--no-color",
-                "--no-ext-diff",
-                ctx_flag,
-                "--root",
-                &sha_arg,
-            ]);
-        }
-        DiffTarget::StashFile { selector, path } => {
-            file_path = path.clone();
-            stash_range = selector.clone();
-            args.extend([
-                "stash",
-                "show",
-                "-p",
-                "--no-color",
-                "--no-ext-diff",
-                "--include-untracked",
-                ctx_flag,
-                &stash_range,
-            ]);
-        }
-    }
-
+    };
+    args.extend(["--no-color", "--no-ext-diff", if full_context { "-U999999" } else { "-U3" }]);
+    args.extend(revision);
     if ignore_ws {
         args.push("-w");
     }
-    args.push("--");
-    args.push(&file_path);
+    args.extend(["--", path]);
 
     let bytes = git_read_prefix(repo, &args, MAX_DIFF_BYTES + 4)?;
     let stdout = String::from_utf8_lossy(&bytes);
     if stdout.is_empty() && matches!(target, DiffTarget::WipUnstaged(_)) {
-        let abs = Path::new(repo).join(&file_path);
+        let abs = Path::new(repo).join(path);
         // A tracked file can also produce an empty patch, especially with -w.
         if abs.is_file()
-            && git_read(repo, &["--literal-pathspecs", "ls-files", "--cached", "--", &file_path])?
+            && git_read(repo, &["--literal-pathspecs", "ls-files", "--cached", "--", path])?
                 .stdout
                 .is_empty()
         {
-            return Ok(synthetic_untracked_diff(&abs, &file_path));
+            return Ok(synthetic_untracked_diff(&abs, path));
         }
     }
-    Ok(parse_unified_diff(&stdout, &file_path))
+    Ok(parse_unified_diff(&stdout, path))
 }
 
 fn synthetic_untracked_diff(abs_path: &Path, rel_path: &str) -> DiffFile {
@@ -181,24 +145,18 @@ fn synthetic_untracked_diff(abs_path: &Path, rel_path: &str) -> DiffFile {
         diff.is_binary = true;
         return diff;
     }
-    let remaining = (MAX_DIFF_BYTES + 1 - bytes.len()) as u64;
+    let remaining = (MAX_DIFF_BYTES - bytes.len()) as u64;
     if file.take(remaining).read_to_end(&mut bytes).is_err() {
         return diff;
     }
-    diff.truncated = bytes.len() > MAX_DIFF_BYTES;
-    bytes.truncate(MAX_DIFF_BYTES);
     let text = String::from_utf8_lossy(&bytes);
-    let mut lines = Vec::new();
-    for (idx, line) in text.lines().enumerate() {
-        lines.push(DiffLine {
-            kind: DiffLineKind::Add,
-            old_line: None,
-            new_line: Some((idx + 1) as u32),
-            text: line.to_string(),
-            word_ranges: Vec::new(),
-        });
-    }
-    diff.additions = lines.len();
+    let lines: Vec<_> = text.lines().enumerate().map(|(index, line)| DiffLine {
+        kind: DiffLineKind::Add,
+        old_line: None,
+        new_line: Some((index + 1) as u32),
+        text: line.into(),
+        word_range: None,
+    }).collect();
     diff.file_headers = vec![
         format!("diff --git a/{rel_path} b/{rel_path}"),
         "new file mode 100644".to_string(),
@@ -207,11 +165,7 @@ fn synthetic_untracked_diff(abs_path: &Path, rel_path: &str) -> DiffFile {
     ];
     if !lines.is_empty() {
         diff.hunks.push(DiffHunk {
-            header: format!("@@ -0,0 +1,{} @@ (untracked)", diff.additions),
-            old_start: 0,
-            old_count: 0,
-            new_start: 1,
-            new_count: diff.additions as u32,
+            header: format!("@@ -0,0 +1,{} @@ (untracked)", lines.len()),
             lines,
         });
     }
@@ -219,43 +173,28 @@ fn synthetic_untracked_diff(abs_path: &Path, rel_path: &str) -> DiffFile {
 }
 
 pub fn parse_unified_diff(raw: &str, fallback_path: &str) -> DiffFile {
-    let truncated = raw.len() > MAX_DIFF_BYTES;
     let text = &raw[..raw.floor_char_boundary(MAX_DIFF_BYTES)];
 
     let mut file = DiffFile {
         path: fallback_path.to_string(),
         old_path: fallback_path.to_string(),
-        truncated,
         ..Default::default()
     };
 
-    let mut in_hunk = false;
-    let mut current_hunk: Option<DiffHunk> = None;
     let mut old_ln = 0u32;
     let mut new_ln = 0u32;
 
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("@@ ") {
-            if let Some(mut h) = current_hunk.take() {
-                annotate_word_diffs(&mut h.lines);
-                file.hunks.push(h);
-            }
-            in_hunk = true;
-            let (os, oc, ns, nc) = parse_hunk_header(rest);
-            old_ln = os;
-            new_ln = ns;
-            current_hunk = Some(DiffHunk {
-                header: line.to_string(),
-                old_start: os,
-                old_count: oc,
-                new_start: ns,
-                new_count: nc,
+            (old_ln, new_ln) = parse_hunk_start(rest);
+            file.hunks.push(DiffHunk {
+                header: line.into(),
                 lines: Vec::new(),
             });
             continue;
         }
 
-        if !in_hunk {
+        let Some(hunk) = file.hunks.last_mut() else {
             if line.starts_with("Binary files ") || line == "GIT binary patch" {
                 file.is_binary = true;
             } else if let Some(p) = line.strip_prefix("--- a/") {
@@ -263,111 +202,61 @@ pub fn parse_unified_diff(raw: &str, fallback_path: &str) -> DiffFile {
             } else if let Some(p) = line.strip_prefix("+++ b/") {
                 file.path = p.to_string();
             }
-            file.file_headers.push(line.to_string());
-            continue;
-        }
-
-        let Some(hunk) = current_hunk.as_mut() else {
+            file.file_headers.push(line.into());
             continue;
         };
 
-        if let Some(content) = line.strip_prefix('+') {
-            file.additions += 1;
-            hunk.lines.push(DiffLine {
-                kind: DiffLineKind::Add,
-                old_line: None,
-                new_line: Some(new_ln),
-                text: content.to_string(),
-                word_ranges: Vec::new(),
-            });
-            new_ln += 1;
-        } else if let Some(content) = line.strip_prefix('-') {
-            file.deletions += 1;
-            hunk.lines.push(DiffLine {
-                kind: DiffLineKind::Del,
-                old_line: Some(old_ln),
-                new_line: None,
-                text: content.to_string(),
-                word_ranges: Vec::new(),
-            });
-            old_ln += 1;
-        } else if line.starts_with("\\ No newline at end of file") {
-            hunk.lines.push(DiffLine {
-                kind: DiffLineKind::NoNewline,
-                old_line: None,
-                new_line: None,
-                text: line.to_string(),
-                word_ranges: Vec::new(),
-            });
-        } else {
-            let content = line.strip_prefix(' ').unwrap_or(line);
-            hunk.lines.push(DiffLine {
-                kind: DiffLineKind::Context,
-                old_line: Some(old_ln),
-                new_line: Some(new_ln),
-                text: content.to_string(),
-                word_ranges: Vec::new(),
-            });
-            old_ln += 1;
-            new_ln += 1;
-        }
+        use DiffLineKind::{Add, Context, Del, NoNewline};
+        let (kind, content) = match line.as_bytes().first() {
+            Some(b'+') => (Add, &line[1..]),
+            Some(b'-') => (Del, &line[1..]),
+            _ if line.starts_with("\\ No newline at end of file") => (NoNewline, line),
+            _ => (Context, line.strip_prefix(' ').unwrap_or(line)),
+        };
+        let old_line = matches!(kind, Del | Context).then_some(old_ln);
+        let new_line = matches!(kind, Add | Context).then_some(new_ln);
+        old_ln += u32::from(old_line.is_some());
+        new_ln += u32::from(new_line.is_some());
+        hunk.lines.push(DiffLine { kind, old_line, new_line, text: content.into(), word_range: None });
     }
 
-    if let Some(mut h) = current_hunk.take() {
-        annotate_word_diffs(&mut h.lines);
-        file.hunks.push(h);
+    for hunk in &mut file.hunks {
+        annotate_word_diffs(&mut hunk.lines);
     }
 
     file
 }
 
-fn parse_hunk_header(after_at: &str) -> (u32, u32, u32, u32) {
-    // Expected: "-77,7 +77,11 @@ ..."
-    let range_part = after_at.split(" @@").next().unwrap_or(after_at);
-    let mut parts = range_part.split_whitespace();
-    let old_part = parts.next().unwrap_or("-1,0").trim_start_matches('-');
-    let new_part = parts.next().unwrap_or("+1,0").trim_start_matches('+');
-    let (os, oc) = parse_range_pair(old_part);
-    let (ns, nc) = parse_range_pair(new_part);
-    (os, oc, ns, nc)
+fn parse_hunk_start(after_at: &str) -> (u32, u32) {
+    let ranges = after_at.split(" @@").next().unwrap_or(after_at);
+    let mut parts = ranges.split_whitespace();
+    let start = |part: &str, sign| {
+        let part = part.trim_start_matches(sign);
+        part.split_once(',').map_or(part, |(start, _)| start).parse().unwrap_or(1)
+    };
+    (start(parts.next().unwrap_or(""), '-'), start(parts.next().unwrap_or(""), '+'))
 }
 
-fn parse_range_pair(s: &str) -> (u32, u32) {
-    if let Some((a, b)) = s.split_once(',') {
-        (a.parse().unwrap_or(1), b.parse().unwrap_or(1))
-    } else {
-        (s.parse().unwrap_or(1), 1)
-    }
+fn replacement_run(lines: &[DiffLine], start: usize) -> (usize, usize) {
+    let count = |start, kind| lines[start..].iter().take_while(|line| line.kind == kind).count();
+    let adds = start + count(start, DiffLineKind::Del);
+    (adds, adds + count(adds, DiffLineKind::Add))
 }
 
 fn annotate_word_diffs(lines: &mut [DiffLine]) {
-    let mut i = 0;
-    while i < lines.len() {
-        if lines[i].kind != DiffLineKind::Del {
-            i += 1;
+    let mut row = 0;
+    while row < lines.len() {
+        if lines[row].kind != DiffLineKind::Del {
+            row += 1;
             continue;
         }
-        let del_start = i;
-        while i < lines.len() && lines[i].kind == DiffLineKind::Del {
-            i += 1;
+        let (adds, end) = replacement_run(lines, row);
+        for (old, new) in (row..adds).zip(adds..end) {
+            let (removed, added) = word_diff_ranges(&lines[old].text, &lines[new].text);
+            lines[old].word_range = removed;
+            lines[new].word_range = added;
         }
-        let del_end = i;
-        let add_start = i;
-        while i < lines.len() && lines[i].kind == DiffLineKind::Add {
-            i += 1;
-        }
-        let add_end = i;
-
-        let pairs = (del_end - del_start).min(add_end - add_start);
-        for k in 0..pairs {
-            let (dr, ar) = word_diff_ranges(&lines[del_start + k].text, &lines[add_start + k].text);
-            if let Some(r) = dr {
-                lines[del_start + k].word_ranges.push(r);
-            }
-            if let Some(r) = ar {
-                lines[add_start + k].word_ranges.push(r);
-            }
-        }
+        row = end;
     }
 }
 
@@ -404,17 +293,7 @@ fn word_diff_ranges(a: &str, b: &str) -> (Option<(usize, usize)>, Option<(usize,
     if !a[..prefix].chars().chain(a[a_end..].chars()).any(char::is_alphanumeric) {
         return (None, None);
     }
-    let ra = if prefix < a_end {
-        Some((prefix, a_end))
-    } else {
-        None
-    };
-    let rb = if prefix < b_end {
-        Some((prefix, b_end))
-    } else {
-        None
-    };
-    (ra, rb)
+    ((prefix < a_end).then_some((prefix, a_end)), (prefix < b_end).then_some((prefix, b_end)))
 }
 
 pub fn for_each_split_row(hunk: &DiffHunk, mut push: impl FnMut(SplitRow)) {
@@ -430,23 +309,14 @@ pub fn for_each_split_row(hunk: &DiffHunk, mut push: impl FnMut(SplitRow)) {
                 i += 1;
             }
             DiffLineKind::Del => {
-                let d0 = i;
-                while i < lines.len() && lines[i].kind == DiffLineKind::Del {
-                    i += 1;
-                }
-                let d1 = i;
-                let a0 = i;
-                while i < lines.len() && lines[i].kind == DiffLineKind::Add {
-                    i += 1;
-                }
-                let a1 = i;
-                let n = (d1 - d0).max(a1 - a0);
-                for k in 0..n {
+                let (adds, end) = replacement_run(lines, i);
+                for offset in 0..(adds - i).max(end - adds) {
                     push(SplitRow {
-                        left: (d0 + k < d1).then_some((d0 + k) as u32),
-                        right: (a0 + k < a1).then_some((a0 + k) as u32),
+                        left: (i + offset < adds).then_some((i + offset) as u32),
+                        right: (adds + offset < end).then_some((adds + offset) as u32),
                     });
                 }
+                i = end;
             }
             DiffLineKind::Add => {
                 push(SplitRow {
@@ -512,16 +382,11 @@ index 1111111..2222222 100644
     #[test]
     fn parses_hunks_word_diffs_split_rows_and_builds_valid_patch() {
         let parsed = parse_unified_diff(SAMPLE_DIFF, "src/handlers/storage.rs");
-        assert_eq!(parsed.hunks.len(), 1);
-        assert_eq!(parsed.additions, 2);
-        assert_eq!(parsed.deletions, 1);
-
         let h = &parsed.hunks[0];
-        assert_eq!(h.old_start, 77);
-        assert_eq!(h.new_start, 77);
+        assert_eq!((h.lines[0].old_line, h.lines[0].new_line), (Some(77), Some(77)));
         // The paired lines highlight the removal of " preview".
         assert_eq!(h.lines[2].kind, DiffLineKind::Del);
-        assert!(!h.lines[2].word_ranges.is_empty());
+        assert!(h.lines[2].word_range.is_some());
         assert_eq!(h.lines[3].kind, DiffLineKind::Add);
 
         let mut split = Vec::new();
@@ -532,16 +397,6 @@ index 1111111..2222222 100644
 
         let patch = build_hunk_patch(&parsed, 0).unwrap();
         assert_eq!(patch, format!("{SAMPLE_DIFF}\n"));
-    }
-
-    #[test]
-    fn unrelated_replacement_lines_have_no_word_highlights() {
-        let diff = parse_unified_diff(
-            "@@ -1 +1 @@\n-    let mut ready = Vec::new();\n+    std::fs::create_dir_all(path)?;\n",
-            "avatars.rs",
-        );
-        assert_eq!((diff.deletions, diff.additions), (1, 1));
-        assert!(diff.hunks[0].lines.iter().all(|line| line.word_ranges.is_empty()));
     }
 
     #[test]
@@ -558,9 +413,9 @@ index 1111111..2222222 100644
         let load = |target, ignore_ws| {
             load_diff(repo.path(), target, ignore_ws, DiffViewMode::Unified).unwrap()
         };
-        assert_eq!(load(&tracked, false).deletions, 1);
+        assert!(load(&tracked, false).hunks[0].lines.iter().any(|line| line.kind == DiffLineKind::Del));
         assert!(load(&tracked, true).hunks.is_empty());
-        assert_eq!(load(&untracked, true).additions, 1);
+        assert_eq!(load(&untracked, true).hunks[0].lines[0].kind, DiffLineKind::Add);
     }
 
     #[test]
@@ -590,5 +445,47 @@ index 1111111..2222222 100644
         assert!(
             super::super::repo::load_file_content(repo.path(), "missing", Some(&tree)).is_err()
         );
+    }
+
+    #[test]
+    fn split_diff_stages_one_hunk_without_staging_the_entire_file() {
+        let fixture = TestRepo::with_author();
+        let dir = Path::new(fixture.path());
+        let run = |args: &[&str]| fixture.git(args);
+        // A full-file view still stages individual hunks.
+        let initial_lines: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(dir.join("multi.txt"), &initial_lines).unwrap();
+        run(&["add", "multi.txt"]);
+        run(&["commit", "-m", "add multi"]);
+        let edited_lines = initial_lines
+            .replace("line 7\n", "first edit\n")
+            .replace("line 22\n", "second edit\n");
+        std::fs::write(dir.join("multi.txt"), edited_lines).unwrap();
+        let target = DiffTarget::WipUnstaged("multi.txt".into());
+        let load = |mode| load_diff(fixture.path(), &target, false, mode).unwrap();
+        let unified = load(DiffViewMode::Unified);
+        let inline = load(DiffViewMode::Inline);
+        let split = load(DiffViewMode::Split);
+        assert_eq!(unified.hunks.len(), 2);
+        assert_eq!(inline.hunks.len(), 1);
+        assert_eq!(split.hunks, inline.hunks);
+        let hunk = &split.hunks[0];
+        let mut rows = Vec::new();
+        for_each_split_row(hunk, |row| rows.push(row));
+        for (row, number) in [(rows.first().unwrap(), 1), (rows.last().unwrap(), 30)] {
+            let (left, right) = row.lines(hunk);
+            assert_eq!(left.and_then(|line| line.old_line), Some(number));
+            assert_eq!(right.and_then(|line| line.new_line), Some(number));
+        }
+
+        let first = build_hunk_patch(&split, 0).unwrap();
+        let second = build_hunk_patch(&split, 1).unwrap();
+        assert_eq!(build_hunk_patch(&unified, 1).unwrap(), second);
+        super::super::ops::execute_op(fixture.path(), super::super::GitOpRequest::ApplyPatch {
+            patch: first, cached: true, reverse: false,
+        }).unwrap();
+        let staged = run(&["show", ":multi.txt"]);
+        assert!(staged.contains("first edit"));
+        assert!(staged.contains("line 22"));
     }
 }

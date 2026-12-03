@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use super::{Commit, RefInfo, RefKind};
 
@@ -85,7 +85,7 @@ pub fn relative_time_bucket(ts: i64, now_secs: i64) -> String {
 }
 
 pub fn author_initials(name: &str) -> String {
-    let mut parts = name.split_whitespace().filter(|p| !p.is_empty());
+    let mut parts = name.split_whitespace();
     let a = parts.next().and_then(|p| p.chars().next());
     let b = parts.next().and_then(|p| p.chars().next());
     match (a, b) {
@@ -96,14 +96,14 @@ pub fn author_initials(name: &str) -> String {
 }
 
 #[derive(Clone, Debug)]
-struct ActiveLane {
-    sha: String,
+struct ActiveLane<'a> {
+    sha: &'a str,
     color: usize,
     since_row: usize,
     dashed: bool,
 }
 
-fn find_active_lane(active: &[Option<ActiveLane>], sha: &str) -> Option<(usize, usize)> {
+fn find_active_lane(active: &[Option<ActiveLane<'_>>], sha: &str) -> Option<(usize, usize)> {
     active
         .iter()
         .enumerate()
@@ -116,7 +116,7 @@ fn find_active_lane(active: &[Option<ActiveLane>], sha: &str) -> Option<(usize, 
         .map(|(_, l, col)| (l, col))
 }
 
-fn alloc_free_lane(active: &mut Vec<Option<ActiveLane>>) -> usize {
+fn alloc_free_lane(active: &mut Vec<Option<ActiveLane<'_>>>) -> usize {
     if let Some(pos) = active.iter().position(|s| s.is_none()) {
         pos
     } else {
@@ -146,6 +146,7 @@ fn compute_containing_refs(commits: &[Commit], refs: &[RefInfo]) -> Vec<Option<u
         _ => 3,
     });
 
+    let mut stack = Vec::new();
     for (ref_idx, r) in branch_refs {
         let Some(&start_idx) = sha_to_idx.get(r.target_sha.as_str()) else {
             continue;
@@ -154,15 +155,14 @@ fn compute_containing_refs(commits: &[Commit], refs: &[RefInfo]) -> Vec<Option<u
             continue;
         }
         out[start_idx] = Some(ref_idx);
-        let mut queue = VecDeque::new();
-        queue.push_back(start_idx);
-        while let Some(idx) = queue.pop_front() {
+        stack.push(start_idx);
+        while let Some(idx) = stack.pop() {
             for p in &commits[idx].parents {
                 if let Some(&p_idx) = sha_to_idx.get(p.as_str())
                     && out[p_idx].is_none()
                 {
                     out[p_idx] = Some(ref_idx);
-                    queue.push_back(p_idx);
+                    stack.push(p_idx);
                 }
             }
         }
@@ -172,7 +172,7 @@ fn compute_containing_refs(commits: &[Commit], refs: &[RefInfo]) -> Vec<Option<u
 
 pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> GraphLayout {
     let containing = compute_containing_refs(commits, refs);
-    let mut active: Vec<Option<ActiveLane>> = Vec::new();
+    let mut active: Vec<Option<ActiveLane<'_>>> = Vec::new();
     let mut rows = Vec::with_capacity(commits.len());
     let mut max_lanes = 1usize;
     let mut next_color = 1usize;
@@ -183,30 +183,15 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
         .enumerate()
         .filter(|(_, c)| c.stash_index.is_none())
     {
-        let matching: Vec<(usize, usize, usize)> = active
-            .iter()
-            .enumerate()
-            .filter_map(|(l, slot)| {
-                slot.as_ref()
-                    .filter(|s| s.sha == c.sha)
-                    .map(|s| (l, s.color, s.since_row))
-            })
-            .collect();
-
-        let (node_lane, node_color) =
-            if let Some(&(l, col, _)) = matching.iter().min_by_key(|&&(l, _, since)| (since, l)) {
-                (l, col)
-            } else {
-                let l = alloc_free_lane(&mut active);
-                let col = if l == 0 && rows.is_empty() {
-                    0 // cyan for primary top lane
-                } else {
-                    let c_idx = next_color;
-                    next_color = (next_color % 7) + 1;
-                    if l == 0 { 0 } else { c_idx }
-                };
-                (l, col)
-            };
+        let matching = find_active_lane(&active, &c.sha);
+        let (node_lane, node_color) = matching.unwrap_or_else(|| {
+            let lane = alloc_free_lane(&mut active);
+            let color = next_color;
+            if lane != 0 || !rows.is_empty() {
+                next_color = color % 7 + 1;
+            }
+            (lane, if lane == 0 { 0 } else { color })
+        });
 
         let mut pass_through = Vec::new();
         let mut top_links = Vec::new();
@@ -235,7 +220,7 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
                     .iter()
                     .map(|seg| (seg.from_lane, seg.color, seg.dashed)),
             );
-            let (stash_lane, stash_color) = if matching.is_empty() {
+            let (stash_lane, stash_color) = if matching.is_none() {
                 (node_lane, node_color)
             } else {
                 let lane = (node_lane + 1..active.len())
@@ -285,52 +270,24 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
 
         let mut bottom_links = Vec::new();
         let mut seen_parents = HashSet::new();
-        for (p_idx, parent_sha) in c.parents.iter().enumerate() {
-            if !seen_parents.insert(parent_sha.as_str()) {
+        for (index, parent) in c.parents.iter().enumerate() {
+            if c.parents.len() > 1 && !seen_parents.insert(parent.as_str()) {
                 continue;
             }
-            if p_idx == 0 {
-                if node_lane >= active.len() {
-                    active.resize(node_lane + 1, None);
-                }
-                active[node_lane] = Some(ActiveLane {
-                    sha: parent_sha.clone(),
-                    color: node_color,
-                    since_row: commit_idx,
-                    dashed: c.is_wip,
-                });
-                bottom_links.push(LaneSegment {
-                    from_lane: node_lane,
-                    to_lane: node_lane,
-                    color: node_color,
-                    dashed: c.is_wip,
-                });
-            } else if let Some((existing_lane, existing_col)) =
-                find_active_lane(&active, parent_sha)
-            {
-                bottom_links.push(LaneSegment {
-                    from_lane: node_lane,
-                    to_lane: existing_lane,
-                    color: existing_col,
-                    dashed: false,
-                });
+            let dashed = index == 0 && c.is_wip;
+            let (lane, color) = if index == 0 {
+                active[node_lane] = Some(ActiveLane { sha: parent, color: node_color, since_row: commit_idx, dashed });
+                (node_lane, node_color)
+            } else if let Some(existing) = find_active_lane(&active, parent) {
+                existing
             } else {
-                let branch_lane = alloc_free_lane(&mut active);
-                let branch_col = next_color;
-                next_color = (next_color % 7) + 1;
-                active[branch_lane] = Some(ActiveLane {
-                    sha: parent_sha.clone(),
-                    color: branch_col,
-                    since_row: commit_idx,
-                    dashed: false,
-                });
-                bottom_links.push(LaneSegment {
-                    from_lane: node_lane,
-                    to_lane: branch_lane,
-                    color: branch_col,
-                    dashed: false,
-                });
-            }
+                let lane = alloc_free_lane(&mut active);
+                let color = next_color;
+                next_color = color % 7 + 1;
+                active[lane] = Some(ActiveLane { sha: parent, color, since_row: commit_idx, dashed });
+                (lane, color)
+            };
+            bottom_links.push(LaneSegment { from_lane: node_lane, to_lane: lane, color, dashed });
         }
 
         while active.last().is_some_and(|s| s.is_none()) {
@@ -379,7 +336,11 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
 
     let mut refs_by_sha: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, reference) in refs.iter().enumerate() {
-        refs_by_sha.entry(reference.target_sha.clone()).or_default().push(index);
+        if let Some(indices) = refs_by_sha.get_mut(reference.target_sha.as_str()) {
+            indices.push(index);
+        } else {
+            refs_by_sha.insert(reference.target_sha.clone(), vec![index]);
+        }
     }
     GraphLayout { rows, max_lanes, refs_by_sha }
 }
@@ -490,26 +451,16 @@ mod tests {
         assert_eq!(layout.rows.len(), 5);
         assert!(layout.max_lanes >= 2);
         // Seam invariant: every bottom port out of row i equals top ports entering row i+1
-        for i in 0..layout.rows.len() - 1 {
-            let mut out_lanes: Vec<usize> = layout.rows[i]
-                .pass_through
-                .iter()
-                .map(|(l, _, _)| *l)
-                .chain(layout.rows[i].bottom_links.iter().map(|s| s.to_lane))
-                .collect();
-            out_lanes.sort_unstable();
-            out_lanes.dedup();
-
-            let mut in_lanes: Vec<usize> = layout.rows[i + 1]
-                .pass_through
-                .iter()
-                .map(|(l, _, _)| *l)
-                .chain(layout.rows[i + 1].top_links.iter().map(|s| s.from_lane))
-                .collect();
-            in_lanes.sort_unstable();
-            in_lanes.dedup();
-
-            assert_eq!(out_lanes, in_lanes, "seam mismatch between row {i} and {}", i + 1);
+        for (i, seam) in layout.rows.windows(2).enumerate() {
+            let lanes = |row: &GraphRow, lane: fn(&LaneSegment) -> usize, links: &[LaneSegment]| {
+                row.pass_through.iter().map(|(lane, _, _)| *lane)
+                    .chain(links.iter().map(lane)).collect::<HashSet<_>>()
+            };
+            assert_eq!(
+                lanes(&seam[0], |link| link.to_lane, &seam[0].bottom_links),
+                lanes(&seam[1], |link| link.from_lane, &seam[1].top_links),
+                "seam after row {i}"
+            );
         }
         // Converging branch keeps straight vertical bottom_link and bends in parent's top_links
         assert!(

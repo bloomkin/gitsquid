@@ -20,13 +20,9 @@ pub fn common_dir(repo: &str) -> Result<PathBuf, String> {
 }
 
 pub fn worktrees(repo: &str) -> Result<Vec<String>, String> {
-    let list = git_read(repo, &["worktree", "list", "--porcelain", "-z"])?;
-    Ok(list
-        .stdout
-        .split('\0')
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .map(crate::config::canonical_repo_path)
-        .collect())
+    let list = super::repo::worktree_list(repo)?;
+    Ok(super::repo::worktree_records(&list)
+        .map(|(path, _)| crate::config::canonical_repo_path(path)).collect())
 }
 
 #[derive(Default)]
@@ -153,19 +149,12 @@ struct Setting<'a> {
 }
 
 fn config_entries(output: &str) -> Vec<Setting<'_>> {
-    let entries: Vec<_> = output.split_terminator('\0').collect();
-    entries
-        .chunks_exact(3)
-        .map(|entry| {
-            let (key, value) = entry[2].split_once('\n').unwrap_or((entry[2], "true"));
-            Setting {
-                scope: entry[0],
-                origin: entry[1],
-                key,
-                value,
-            }
-        })
-        .collect()
+    let mut fields = output.split_terminator('\0');
+    std::iter::from_fn(|| {
+        let [scope, origin, entry] = super::take_fields(&mut fields)?;
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+        Some(Setting { scope, origin, key, value })
+    }).collect()
 }
 
 fn config(repo: &str) -> Result<String, String> {
@@ -324,7 +313,11 @@ pub fn remove(repo: &str) -> Result<(), String> {
     }
 }
 
-pub fn clone_repo(url: &str, destination: &str, profile: &Profile) -> Result<(), String> {
+pub fn clone_with_identity(
+    url: &str,
+    destination: &str,
+    profile: &Profile,
+) -> Result<(String, Result<(), String>), String> {
     let mut cmd = std::process::Command::new("git");
     sanitize_git_env(&mut cmd);
     if let Some(command) = ssh_command(profile) {
@@ -332,15 +325,6 @@ pub fn clone_repo(url: &str, destination: &str, profile: &Profile) -> Result<(),
     }
     cmd.args(["clone", "--", url, destination]);
     run_cmd(cmd)?;
-    Ok(())
-}
-
-pub fn clone_with_identity(
-    url: &str,
-    destination: &str,
-    profile: &Profile,
-) -> Result<(String, Result<(), String>), String> {
-    clone_repo(url, destination, profile)?;
     let repo = crate::config::canonical_repo_path(destination);
     let identity = apply(&repo, profile).and_then(|()| verify(&repo, profile));
     Ok((repo, identity))
