@@ -6,6 +6,7 @@ use crate::state::{
     ActivePopover, AppState, ContextMenuState, ContextTarget, ModalState, TabDragState,
 };
 
+use super::controls::neutral_control;
 use super::theme::{ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_PLUS, Theme, ui_text};
 
 pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
@@ -172,13 +173,8 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
         });
 
     // Add repo tab '+' button (click opens folder picker; secondary press opens Clone modal).
-    let add_btn = row()
-        .key("add-repo-tab")
+    let add_btn = neutral_control(theme, "add-repo-tab")
         .size(30.0, 30.0)
-        .radius(4.0)
-        .hover(theme.text_emphasis.alpha(0.08))
-        .press(theme.text_emphasis.alpha(0.14))
-        .center()
         .no_window_drag()
         .label("Open repository")
         .on_press_tx(|_: &mut AppState, tx| {

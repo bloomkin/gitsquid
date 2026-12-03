@@ -4,12 +4,11 @@ use rune_kit::Spinner;
 use crate::avatars::providers::{GITHUB, GITLAB, custom_host, is_builtin};
 use crate::state::{AppState, IntegrationRemoval};
 
-use super::super::theme::{mono_text, ui_text};
-use super::{
-    ICON_CHECK, ICON_EXTERNAL_LINK, ICON_GITHUB, ICON_GITLAB, ICON_PLUS, ICON_TRASH, Theme,
-    action_btn, ghost_btn, labeled_field, plain_input, primary_btn, raised_btn, settings_scroll,
-    wrap_input_box,
+use super::super::controls::{action_btn, ghost_btn, primary_btn, raised_btn};
+use super::super::theme::{
+    ICON_CHECK, ICON_EXTERNAL_LINK, ICON_GITHUB, ICON_GITLAB, ICON_PLUS, ICON_TRASH, Theme, mono_text, ui_text,
 };
+use super::{labeled_field, plain_input, settings_scroll, wrap_input_box};
 
 const GITHUB_TOKEN_URL: &str =
     "https://github.com/settings/personal-access-tokens/new?name=GitSquid&contents=read";

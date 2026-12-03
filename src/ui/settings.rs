@@ -9,11 +9,14 @@ use crate::config::DockIcon;
 use crate::config::{PROFILE_COLORS, Profile, ThemeId, initials_of, repo_display_name};
 use crate::state::{AppState, SettingsTab};
 
+use super::controls::{
+    action_btn, close_button, ghost_btn, neutral_control, primary_btn, raised_btn, raised_control,
+};
 #[cfg(not(target_os = "macos"))]
 use super::theme::ICON_BRANCH;
 use super::theme::{
-    ICON_CHECK, ICON_CLOSE, ICON_EXTERNAL_LINK, ICON_GITHUB, ICON_GITLAB, ICON_LAYERS, ICON_PENCIL,
-    ICON_PLUS, ICON_REMOTE, ICON_SETTINGS, ICON_SLIDERS, ICON_TRASH, ICON_USER, Theme, mono_font, mono_text,
+    ICON_CHECK, ICON_LAYERS, ICON_PENCIL, ICON_PLUS, ICON_REMOTE, ICON_SETTINGS, ICON_SLIDERS,
+    ICON_TRASH, ICON_USER, Theme, mono_font, mono_text,
     parse_hex, ui_font, ui_text,
 };
 
@@ -32,17 +35,12 @@ pub fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
         .fill(theme.canvas)
         .border(1.0, theme.border_strong)
         .child(build_nav_rail(s, theme))
-        .child(build_content_pane(s, theme));
+        .child(build_content_pane(s, theme))
+        .on_escape(handle_settings_escape);
 
-    let sheet = theme
-        .kit
-        .elevate(sheet, &theme.kit.elevation.overlay)
-        .token_motion(theme.kit.motion.overlay)
-        .on_escape(handle_settings_escape)
-        .modal(true, |s: &mut AppState| s.close_settings())
-        .modal_click_outside(true);
-
-    super::dialogs::push_modal_layers(layer, theme, "settings-scrim", "dlg-settings-layer", sheet);
+    super::dialogs::push_modal(
+        layer, theme, "settings-scrim", "dlg-settings-layer", sheet, AppState::close_settings,
+    );
 }
 
 pub(crate) fn handle_settings_escape(s: &mut AppState, tx: &mut Tx) {
@@ -780,20 +778,13 @@ fn numeric_segment(
 }
 
 fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
-    let new_btn = row()
-        .key("set-new-prof")
+    let new_btn = raised_control(theme, "set-new-prof")
         .role("button")
         .label("New profile")
         .w_full()
         .h(30.0)
         .px(10.0)
         .gap(6.0)
-        .radius(4.0)
-        .fill(theme.elevated)
-        .border(1.0, theme.control_border)
-        .hover(theme.text_emphasis.alpha(0.08))
-        .press(theme.text_emphasis.alpha(0.14))
-        .center()
         .on_press(|s: &mut AppState| {
             s.settings_edits.confirm_delete_profile = None;
             s.reset_profile_editor(None);
@@ -1309,26 +1300,6 @@ fn settings_scroll(theme: &Theme, key: &'static str, content: El) -> El {
         .scroll_bar(&theme.kit)
 }
 
-pub(super) fn close_button(
-    theme: &Theme,
-    key: impl Into<String>,
-    label: &'static str,
-    size: f32,
-    icon_size: f32,
-) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .size(size, size)
-        .radius(5.0)
-        .hover(theme.text_emphasis.alpha(0.08))
-        .press(theme.text_emphasis.alpha(0.14))
-        .center()
-        .child(icon(&ICON_CLOSE, icon_size).color(theme.text_dim))
-}
-
 pub(super) fn browse_field(
     theme: &'static Theme,
     input: El,
@@ -1542,15 +1513,10 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                 }
 
                 row_el = row_el.child(
-                    row()
-                        .key(format!("set-grp-ren-{idx}"))
+                    neutral_control(theme, format!("set-grp-ren-{idx}"))
                         .role("button")
                         .label("Rename group")
                         .size(26.0, 26.0)
-                        .radius(4.0)
-                        .hover(theme.text_emphasis.alpha(0.08))
-                        .press(theme.text_emphasis.alpha(0.14))
-                        .center()
                         .on_press_tx(move |s: &mut AppState, tx| {
                             s.settings_edits.confirm_delete_group = None;
                             s.settings_edits.renaming_group = Some(idx);
@@ -1655,86 +1621,4 @@ fn delete_group_inline(s: &mut AppState, idx: usize) {
         s.repo = None;
         s.request_load_active_repo();
     }
-}
-
-pub(super) fn primary_btn(
-    theme: &Theme,
-    key: impl Into<String>,
-    label: &'static str,
-    enabled: bool,
-) -> El {
-    let button = row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(enabled)
-        .h(32.0)
-        .px(14.0)
-        .radius(4.0)
-        .fill(if enabled {
-            theme.commit_cta
-        } else {
-            theme.elevated
-        })
-        .border(
-            1.0,
-            if enabled {
-                Color::TRANSPARENT
-            } else {
-                theme.border
-            },
-        )
-        .center()
-        .child(
-            ui_text(
-                label,
-                12.5,
-                600.0,
-                if enabled {
-                    theme.on_commit
-                } else {
-                    theme.text_muted
-                },
-            ),
-        );
-    if enabled {
-        button.hover(theme.commit_cta_hover)
-    } else {
-        button
-    }
-}
-
-pub(super) fn action_btn(
-    theme: &Theme, key: impl Into<String>, label: &str, positive: bool, font_size: f32,
-) -> El {
-    let (fill, hover, foreground) = if positive {
-        (theme.commit_cta, theme.commit_cta_hover, theme.on_commit)
-    } else {
-        (theme.danger_cta, theme.danger_cta_hover, theme.on_danger)
-    };
-    row().key(key).radius(4.0).fill(fill).hover(hover).center()
-        .child(ui_text(label, font_size, 600.0, foreground))
-}
-
-pub(super) fn raised_btn(theme: &Theme, key: impl Into<String>, label: &str, font_size: f32) -> El {
-    row().key(key).radius(4.0).fill(theme.elevated).border(1.0, theme.control_border)
-        .hover(theme.text_emphasis.alpha(0.08)).press(theme.text_emphasis.alpha(0.14)).center()
-        .child(ui_text(label, font_size, 500.0, theme.text))
-}
-
-pub(super) fn ghost_btn(
-    theme: &'static Theme,
-    key: impl Into<String>,
-    label: &'static str,
-    fg: Color,
-) -> El {
-    row()
-        .key(key)
-        .h(28.0)
-        .px(10.0)
-        .radius(4.0)
-        .hover(theme.text_emphasis.alpha(0.08))
-        .press(theme.text_emphasis.alpha(0.14))
-        .center()
-        .child(ui_text(label, 12.5, 500.0, fg))
 }

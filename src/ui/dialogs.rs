@@ -10,10 +10,8 @@ use crate::state::{
     ActivePopover, AppState, BranchSubmenu, ContextMenuState, ContextTarget, ModalState, SettingsTab,
 };
 
-use super::settings::{
-    action_btn, browse_field, close_button, ghost_btn, labeled_field, plain_input, raised_btn, segmented_bar,
-    setting_toggle_row, wrap_input_box,
-};
+use super::controls::{action_btn, close_button, ghost_btn, raised_btn, raised_control};
+use super::settings::{browse_field, labeled_field, plain_input, segmented_bar, setting_toggle_row, wrap_input_box};
 use super::theme::{
     ICON_ALERT, ICON_BRANCH, ICON_CHECK, ICON_CLOSE, ICON_COPY, ICON_FETCH, ICON_FOLDER,
     ICON_LAYERS, ICON_PLUS, ICON_POP, ICON_PUSH, ICON_REMOTE, ICON_SETTINGS, ICON_STASH,
@@ -1236,20 +1234,30 @@ impl ModalShell {
             .child(body)
             .child(footer);
 
-        let sheet = theme
-            .kit
-            .elevate(sheet, &theme.kit.elevation.overlay)
-            .token_motion(theme.kit.motion.overlay)
-            .modal(true, dismiss)
-            .modal_click_outside(true);
-
-        push_modal_layers(layer, theme, format!("{}-scrim", self.key), format!("{}-layer", self.key), sheet);
+        push_modal(
+            layer,
+            theme,
+            format!("{}-scrim", self.key),
+            format!("{}-layer", self.key),
+            sheet,
+            dismiss,
+        );
     }
 }
 
-pub(super) fn push_modal_layers(layer: &mut Vec<El>, theme: &Theme, scrim_key: impl Into<String>, layer_key: impl Into<String>, sheet: El) {
+pub(super) fn push_modal(
+    layer: &mut Vec<El>,
+    theme: &Theme,
+    scrim_key: impl Into<String>,
+    layer_key: impl Into<String>,
+    sheet: El,
+    dismiss: impl Fn(&mut AppState) + 'static,
+) {
+    let sheet = theme.kit.elevate(sheet, &theme.kit.elevation.overlay)
+        .token_motion(theme.kit.motion.overlay)
+        .modal(true, dismiss);
     layer.push(
-        el().key(scrim_key.into())
+        el().key(scrim_key)
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
@@ -1258,7 +1266,7 @@ pub(super) fn push_modal_layers(layer: &mut Vec<El>, theme: &Theme, scrim_key: i
             .a11y_hidden(),
     );
     layer.push(
-        col().key(layer_key.into())
+        col().key(layer_key)
             .transition(rune::Transition::none())
             .absolute(0.0, 0.0)
             .w_full()
@@ -1548,20 +1556,13 @@ fn select_profile_modal(
             .scrollable()
             .child(list)
             .footer_left(
-                row()
-                    .key("pick-create-new")
+                raised_control(theme, "pick-create-new")
                     .role("button")
                     .label("New profile")
                     .focusable(true)
                     .h(30.0)
                     .px(12.0)
                     .gap(6.0)
-                    .radius(4.0)
-                    .fill(theme.elevated)
-                    .border(1.0, theme.control_border)
-                    .hover(theme.text_emphasis.alpha(0.08))
-                    .press(theme.text_emphasis.alpha(0.14))
-                    .center()
                     .on_press(|s: &mut AppState| {
                         s.reset_profile_editor(None);
                         if let Some(ModalState::SelectRepoProfile { creating_new, .. }) =

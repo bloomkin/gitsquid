@@ -1,3 +1,4 @@
+mod controls;
 pub mod dialogs;
 pub mod diff;
 mod file_history;
