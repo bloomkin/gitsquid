@@ -7,6 +7,7 @@ mod rewrite;
 #[cfg(test)]
 pub mod test_repo;
 
+use std::collections::HashSet;
 use std::process::Command;
 use std::sync::{Arc, mpsc};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -238,6 +239,33 @@ impl RepoData {
 
     pub fn commit_by_sha(&self, sha: &str) -> Option<&Commit> {
         self.commits.iter().find(|c| c.sha == sha)
+    }
+
+    pub fn branch_drop_relation(&self, drop: &BranchDrop) -> BranchDropRelation {
+        let is_ancestor = |ancestor: &str, descendant: &str| {
+            let mut pending = HashSet::from([descendant]);
+            // Git loads children before parents, so paths between visible commits
+            // are contained in this history batch even when older history is omitted.
+            for commit in &self.commits {
+                let reachable = pending.remove(commit.sha.as_str());
+                if commit.sha == ancestor {
+                    return reachable;
+                }
+                if reachable {
+                    pending.extend(commit.parents.iter().map(String::as_str));
+                }
+            }
+            false
+        };
+        let source = &drop.source.target_sha;
+        let target = &drop.target_sha;
+        if is_ancestor(source, target) {
+            BranchDropRelation::Descendant
+        } else if is_ancestor(target, source) {
+            BranchDropRelation::Ancestor
+        } else {
+            BranchDropRelation::Diverged
+        }
     }
 
     pub fn refs_for_sha(&self, sha: &str) -> Vec<&RefInfo> {
@@ -472,7 +500,6 @@ pub enum RepoRead {
     Diff { target: DiffTarget, ignore_ws: bool, mode: DiffViewMode },
     File { path: String, sha: Option<String> },
     FileHistory { target: DiffTarget, include_revisions: bool },
-    BranchDrop(Box<BranchDrop>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -923,10 +950,6 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
                     if !request.current() { return; }
                     let snapshot = repo::load_blamed_file(&repo, &target);
                     request.deliver(handle, move |s| s.on_file_history_loaded(epoch, target, revisions, snapshot));
-                }
-                RepoRead::BranchDrop(drop) => {
-                    let relation = ops::branch_drop_relation(&repo, &drop);
-                    request.deliver(handle, move |s| s.on_branch_drop_checked(epoch, &drop, relation));
                 }
             }
         }

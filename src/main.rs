@@ -1303,20 +1303,28 @@ mod tests {
             rt.pointer_down(x, y);
             rt.pointer_move(a, b);
             rt.frame(FRAME);
-            assert!(rt.state.graph_branch_drag.is_some());
+            let preview = rt.presented("graph-branch-drag-label").unwrap().0;
+            assert!(preview[0] <= a && a <= preview[0] + preview[2]);
+            assert!(preview[1] <= b && b <= preview[1] + preview[3]);
+            rt.pointer_move(a + 3.0, b + 3.0);
+            rt.frame(FRAME);
+            let moved = rt.presented("graph-branch-drag-label").unwrap().0;
+            assert!((moved[0] - preview[0] - 3.0).abs() < 0.1);
+            assert!((moved[1] - preview[1] - 3.0).abs() < 0.1);
             assert!(requests.try_recv().is_err());
             rt.pointer_up(a, b);
             rt.frame(FRAME);
-            let Ok(git::GitJob::Read { epoch, kind: git::RepoRead::BranchDrop(drop), .. }) = requests.try_recv()
-            else { panic!("dropping should only request a commit comparison"); };
-            (epoch, drop)
+            assert!(rt.state.graph_branch_drag.is_none());
+            assert!(rt.presented("graph-branch-drag-label").is_none());
+            assert!(requests.try_recv().is_err());
+            let Some(state::ContextMenuState { target: ContextTarget::BranchDrop { drop, .. }, .. }) =
+                &rt.state.context_menu else { panic!("dropping should open the action menu"); };
+            drop.clone()
         };
-        let (epoch, drop) = drop_on(&mut rt, "branch-ref-refs/remotes/origin/staging");
+        let drop = drop_on(&mut rt, "branch-ref-refs/remotes/origin/staging");
         assert_eq!(drop.source.name, "staging");
         assert_eq!(drop.target_label(), "origin/staging");
 
-        rt.update(|s, _| s.on_branch_drop_checked(epoch, &drop, Ok(git::BranchDropRelation::Descendant)));
-        rt.frame(FRAME);
         assert!(rt.find("branch-drop-fast-forward").is_some());
         assert!(rt.find("branch-drop-merge").is_some());
         click(&mut rt, "branch-drop-rebase");
@@ -1328,10 +1336,8 @@ mod tests {
         assert!(requests.try_recv().is_err());
         press(&mut rt, Key::Escape);
 
-        let (epoch, drop) = drop_on(&mut rt, "gr-e8aeeb1f1c8fed7b");
+        let drop = drop_on(&mut rt, "gr-e8aeeb1f1c8fed7b");
         assert!(drop.target_ref.is_none());
-        rt.update(|s, _| s.on_branch_drop_checked(epoch, &drop, Ok(git::BranchDropRelation::Ancestor)));
-        rt.frame(FRAME);
         assert!(rt.find("branch-drop-fast-forward").is_none());
         assert!(rt.find("branch-drop-merge").is_none());
         click(&mut rt, "branch-drop-reset");

@@ -24,7 +24,7 @@ use crate::git::ops::OpOutcome;
 use crate::git::{
     BlameLine, BlamedFile, BranchDrop, BranchDropAction, BranchDropRelation, CommitMetadata,
     CommitSignature, DiffTarget, FileChange, FileRevision, GitJob,
-    ForcePushTarget, GitOpRequest, PullMode, ReadSlot, RepoData, RepoRead, ResetMode, UndoAction,
+    ForcePushTarget, GitOpRequest, PullMode, ReadSlot, RefInfo, RepoData, RepoRead, ResetMode, UndoAction,
 };
 
 pub fn target_for_commit_file(sha: &str, path: String) -> DiffTarget {
@@ -167,7 +167,7 @@ pub enum ContextTarget {
     Worktree { path: String, is_main: bool },
     Submodule { name: String, path: String },
     Commit { sha: String, short: String },
-    BranchDrop { drop: Box<BranchDrop>, relation: Option<BranchDropRelation> },
+    BranchDrop { drop: Box<BranchDrop>, relation: BranchDropRelation },
     WipFile { path: String, staged: bool, untracked: bool },
 }
 
@@ -175,6 +175,12 @@ pub enum ContextTarget {
 pub struct ContextMenuState {
     pub point: PointerPress,
     pub target: ContextTarget,
+}
+
+pub struct GraphBranchDrag {
+    pub source: RefInfo,
+    pub size: [f32; 2],
+    pub position: Live<[f32; 2]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -509,7 +515,6 @@ pub struct AppState {
     inspector_read: ReadSlot,
     diff_read: ReadSlot,
     file_history_read: ReadSlot,
-    branch_drop_read: ReadSlot,
     pub commit_metadata: Option<CommitMetadata>,
     pub copied_commit_id: Option<(String, f64)>,
     pub inspector_mode: InspectorViewMode,
@@ -532,7 +537,7 @@ pub struct AppState {
     pub popover: Option<ActivePopover>,
     pub context_menu: Option<ContextMenuState>,
     pub graph_ref_hover: Option<String>,
-    pub graph_branch_drag: Option<String>,
+    pub graph_branch_drag: Option<GraphBranchDrag>,
     pub modal: Option<ModalState>,
     pub file_history: Option<FileHistoryState>,
     pub file_history_width: f32,
@@ -616,7 +621,6 @@ impl AppState {
             inspector_read: ReadSlot::default(),
             diff_read: ReadSlot::default(),
             file_history_read: ReadSlot::default(),
-            branch_drop_read: ReadSlot::default(),
             commit_metadata: None,
             copied_commit_id: None,
             inspector_mode: InspectorViewMode::Path,
@@ -1656,48 +1660,21 @@ impl AppState {
     }
 
     pub fn close_context_menu(&mut self) {
-        self.branch_drop_read.cancel();
         self.context_menu = None;
         self.graph_ref_hover = None;
     }
 
     pub fn open_branch_drop(&mut self, drop: BranchDrop, point: PointerPress) {
-        let Some(worker) = &self.worker else { return };
         if self.is_op_busy() || self.modal.is_some() || self.popover.is_some()
             || self.active_repo_path() != Some(drop.repo.as_str())
         {
             return;
         }
-        let drop = Box::new(drop);
-        let sent = worker.send(GitJob::Read {
-            request: self.branch_drop_read.replace(),
-            repo: drop.repo.clone(),
-            epoch: self.load_gen,
-            kind: RepoRead::BranchDrop(drop.clone()),
+        let Some(repo) = &self.repo else { return };
+        let relation = repo.branch_drop_relation(&drop);
+        self.context_menu = Some(ContextMenuState {
+            point, target: ContextTarget::BranchDrop { drop: Box::new(drop), relation },
         });
-        if sent.is_ok() {
-            self.context_menu = Some(ContextMenuState {
-                point, target: ContextTarget::BranchDrop { drop, relation: None },
-            });
-        }
-    }
-
-    pub fn on_branch_drop_checked(
-        &mut self, epoch: u64, checked: &BranchDrop, result: Result<BranchDropRelation, String>,
-    ) {
-        if epoch == self.load_gen
-            && let Some(ContextMenuState { target: ContextTarget::BranchDrop { drop, relation }, .. }) =
-                &mut self.context_menu
-            && drop.as_ref() == checked
-        {
-            match result {
-                Ok(value) => *relation = Some(value),
-                Err(error) => {
-                    self.close_context_menu();
-                    self.notify(error, true);
-                }
-            }
-        }
     }
 
     pub fn dispatch_op(&mut self, op: GitOpRequest) {

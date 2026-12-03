@@ -2,8 +2,8 @@ use std::path::Path;
 
 
 use super::{
-    BranchDrop, BranchDropAction, BranchDropRelation, ForcePushTarget, GitOpRequest, UndoAction,
-    git_read, git_read_command, git_result, git_write, git_write_output,
+    BranchDrop, BranchDropAction, ForcePushTarget, GitOpRequest, UndoAction,
+    git_read, git_result, git_write, git_write_output,
     git_write_stdin,
 };
 
@@ -70,29 +70,6 @@ fn validate_branch_drop(repo: &str, drop: &BranchDrop) -> Result<(), String> {
         return Err("The branch or target changed. Drag the branch again.".into());
     }
     Ok(())
-}
-
-pub(super) fn branch_drop_relation(repo: &str, drop: &BranchDrop) -> Result<BranchDropRelation, String> {
-    validate_branch_drop(repo, drop)?;
-    let is_ancestor = |a: &str, b: &str| {
-        let out = git_read_command(repo, &["merge-base", "--is-ancestor", a, b])
-            .output()
-            .map_err(|error| format!("Could not compare commits: {error}"))?;
-        if out.status.code() == Some(1) {
-            Ok(false)
-        } else {
-            git_result(out).map(|_| true)
-        }
-    };
-    let source = &drop.source.target_sha;
-    let target = &drop.target_sha;
-    if is_ancestor(source, target)? {
-        Ok(BranchDropRelation::Descendant)
-    } else if is_ancestor(target, source)? {
-        Ok(BranchDropRelation::Ancestor)
-    } else {
-        Ok(BranchDropRelation::Diverged)
-    }
 }
 
 fn branch_destination(repo: &str, name: &str) -> Result<(String, String, bool), String> {
@@ -636,7 +613,7 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git::{PullMode, test_repo::TestRepo};
+    use crate::git::{BranchDropRelation, PullMode, repo::load_repo, test_repo::TestRepo};
 
     impl TestRepo {
         fn run(&self, op: GitOpRequest) -> OpOutcome {
@@ -653,7 +630,7 @@ mod tests {
         let next = repo.oid("HEAD");
         repo.git(&["tag", "-a", "v5", "-m", "release"]);
         repo.git(&["reset", "--hard", &first]);
-        let graph = super::super::repo::load_repo(repo.path(), 50).unwrap();
+        let graph = load_repo(repo.path(), 50).unwrap();
         let mut drop = BranchDrop {
             repo: repo.path().into(),
             source: graph.refs.iter().find(|reference| reference.is_head).unwrap().clone(),
@@ -661,7 +638,7 @@ mod tests {
             target_sha: next.clone(),
         };
         assert!(drop.target_ref.is_some());
-        assert_eq!(branch_drop_relation(repo.path(), &drop).unwrap(), BranchDropRelation::Descendant);
+        assert_eq!(graph.branch_drop_relation(&drop), BranchDropRelation::Descendant);
         let op = GitOpRequest::BranchDrop { drop: Box::new(drop.clone()), action: BranchDropAction::FastForward };
         repo.run(op.clone());
         assert_eq!(repo.oid("HEAD"), next);
@@ -675,7 +652,8 @@ mod tests {
         repo.git(&["commit", "--allow-empty", "-m", "diverged"]);
         let diverged = repo.oid("HEAD");
         drop.source.target_sha.clone_from(&diverged);
-        assert_eq!(branch_drop_relation(repo.path(), &drop).unwrap(), BranchDropRelation::Diverged);
+        let graph = load_repo(repo.path(), 50).unwrap();
+        assert_eq!(graph.branch_drop_relation(&drop), BranchDropRelation::Diverged);
         assert!(execute_op(repo.path(), GitOpRequest::BranchDrop {
             drop: Box::new(drop), action: BranchDropAction::FastForward,
         }).is_err());

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use rune::{
-    Align, Color, Cursor, Cx, Drag, El, GrowthSpec, Image, Key, KeyEvent, LineCap, Path, Phase,
+    Align, Color, Cursor, Cx, Drag, El, GrowthSpec, Image, Key, KeyEvent, LineCap, Live, Path, Phase,
     PointerPress, ScrollSpec, Shape, Side, TextEdit,
     Tx, canvas, col, el, icon, row, text,
 };
@@ -10,7 +10,7 @@ use rune_kit::{Placement, ScrollBar, TextInput, popover};
 
 use crate::git::graph::{GraphNodeKind, GraphRow};
 use crate::git::{BranchDrop, Commit, FileStatus, GitOpRequest, RefInfo, RefKind, ResetMode};
-use crate::state::{AppState, CenterView, ContextMenuState, ContextTarget, ModalState};
+use crate::state::{AppState, CenterView, ContextMenuState, ContextTarget, GraphBranchDrag, ModalState};
 
 use super::theme::{
     ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_CHECK, ICON_CLOSE, ICON_LAPTOP, ICON_MINUS, ICON_PENCIL,
@@ -68,7 +68,7 @@ fn ref_menu_open(s: &AppState) -> bool {
 fn close_ref_list(s: &mut AppState, sha: &str, tx: &Tx) {
     if s.graph_ref_hover.as_deref() == Some(sha)
         && !ref_menu_open(s)
-        && s.graph_branch_drag.as_deref() != Some(sha)
+        && s.graph_branch_drag.as_ref().is_none_or(|drag| drag.source.target_sha != sha)
         && !tx.is_hovered(REF_LIST_KEY)
         && !tx.is_hovered(&ref_group_key(sha))
     {
@@ -117,10 +117,21 @@ fn with_branch_drag(pill: El, reference: &RefInfo) -> El {
     let source = reference.clone();
     pill.cursor(Cursor::Grab).on_drag(move |s: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
         match drag.phase {
-            Phase::Move if s.graph_branch_drag.is_none()
-                && !s.is_op_busy() && drag.dx.hypot(drag.dy) >= 5.0 =>
-            {
-                s.graph_branch_drag = Some(source.target_sha.clone());
+            Phase::Move => {
+                let [x, y] = drag.window_point();
+                let position = [x - drag.start_x, y - drag.start_y];
+                if let Some(preview) = &s.graph_branch_drag {
+                    preview.position.set(position);
+                    tx.live_only();
+                } else if !s.is_op_busy() && drag.dx.hypot(drag.dy) >= 5.0 {
+                    s.graph_branch_drag = Some(GraphBranchDrag {
+                        source: source.clone(),
+                        size: [drag.w, drag.h],
+                        position: Live::new(position),
+                    });
+                } else {
+                    tx.live_only();
+                }
             }
             Phase::Up if s.graph_branch_drag.take().is_some() => {
                 if !drag.cancelled() && let Some(drop) = branch_drop_target(s, &source, tx) {
@@ -133,6 +144,26 @@ fn with_branch_drag(pill: El, reference: &RefInfo) -> El {
             _ => tx.live_only(),
         }
     })
+}
+
+pub(super) fn build_drag_label(s: &AppState, theme: &'static Theme) -> Option<El> {
+    let drag = s.graph_branch_drag.as_ref()?;
+    let fg = theme.graph.head_text;
+    Some(
+        row().key("graph-branch-drag-label")
+            .absolute(0.0, 0.0)
+            .live_offset(&drag.position)
+            .size(drag.size[0], drag.size[1])
+            .px(7.0).gap(5.0).center_y().radius(3.5)
+            .fill(theme.cyan_bg)
+            .border(1.0, theme.graph.head_border)
+            .transition(rune::Transition::none())
+            .inert()
+            .a11y_hidden()
+            .child(icon(&ICON_CHECK, REF_ICON_SIZE).color(theme.graph.head_mark))
+            .child(ref_label_text(&drag.source, fg).truncate())
+            .child(icon(&ICON_LAPTOP, REF_ICON_SIZE).color(fg)),
+    )
 }
 
 pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppState>) -> Option<El> {
@@ -351,7 +382,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     avatar,
                     wip_counts,
                     c.is_wip.then_some(&s.tab.wip_inline_summary),
-                    s.graph_branch_drag.as_deref().is_some_and(|sha| sha != c.sha),
+                    s.graph_branch_drag.as_ref().is_some_and(|drag| drag.source.target_sha != c.sha),
                 )
             },
         );
@@ -903,7 +934,7 @@ fn build_branch_cell(
             .on_hover_change(move |s: &mut AppState, inside, tx| {
                 if inside {
                     if s.context_menu.is_none() && s.modal.is_none() && s.popover.is_none()
-                        && s.graph_branch_drag.as_ref().is_none_or(|source| s.graph_ref_hover.as_ref() != Some(source))
+                        && s.graph_branch_drag.as_ref().is_none_or(|drag| s.graph_ref_hover.as_ref() != Some(&drag.source.target_sha))
                     {
                         s.graph_ref_hover = Some(sha.clone());
                     }
