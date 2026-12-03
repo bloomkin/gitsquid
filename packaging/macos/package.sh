@@ -76,7 +76,7 @@ sips -z 320 560 "$background_2x" --out "$output/background.png"
 tiffutil -cathidpicheck "$output/background.png" "$background_2x" -out "$output/background.tiff"
 
 rm -f "$dmg"
-uvx --from dmgbuild==1.6.7 dmgbuild -s packaging/macos/dmg.py \
+uvx --from dmgbuild==2.0.0 dmgbuild -s packaging/macos/dmg.py \
     -D "app=$app" -D "background=$output/background.tiff" "GitSquid" "$dmg"
 
 if [[ "$sign_identity" != "-" ]]; then
