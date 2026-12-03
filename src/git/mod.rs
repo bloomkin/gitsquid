@@ -305,10 +305,16 @@ fn sanitize_git_env(cmd: &mut Command) {
         .env_remove("GIT_CONFIG");
 }
 
-fn git_read_command(repo: &str, args: &[&str]) -> Command {
+fn git_command(repo: &str) -> Command {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo).arg("--no-optional-locks").args(args);
+    cmd.arg("-C").arg(repo);
     sanitize_git_env(&mut cmd);
+    cmd
+}
+
+fn git_read_command(repo: &str, args: &[&str]) -> Command {
+    let mut cmd = git_command(repo);
+    cmd.arg("--no-optional-locks").args(args);
     cmd
 }
 
@@ -347,12 +353,7 @@ pub(super) fn git_read_prefix(repo: &str, args: &[&str], limit: usize) -> Result
             return Ok(bytes);
         }
         let errors = errors.join().expect("read git stderr");
-        let stderr = String::from_utf8_lossy(&errors);
-        Err(if stderr.trim().is_empty() {
-            String::from_utf8_lossy(&bytes).trim().to_string()
-        } else {
-            stderr.trim().to_string()
-        })
+        Err(git_error(&bytes, &errors))
     })
 }
 
@@ -365,12 +366,7 @@ fn git_write_output(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Result<std::process::Output, String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo);
-    sanitize_git_env(&mut cmd);
-    cmd.args(args)
-        .envs(env.iter().copied())
-        .output()
+    git_command(repo).args(args).envs(env.iter().copied()).output()
         .map_err(|e| format!("failed to run git: {e}"))
 }
 
@@ -391,15 +387,9 @@ fn git_write_stdin_env(
     use std::io::Write;
     use std::process::Stdio;
 
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo);
-    sanitize_git_env(&mut cmd);
-    cmd.args(args)
-        .envs(env.iter().copied())
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("failed to spawn git: {e}"))?;
+    let mut child = git_command(repo).args(args).envs(env.iter().copied())
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().map_err(|e| format!("failed to spawn git: {e}"))?;
     let mut stdin = child.stdin.take().expect("piped git stdin");
     let (out, written) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || stdin.write_all(stdin_bytes));
@@ -417,17 +407,23 @@ fn run_cmd(mut cmd: Command) -> Result<GitOutput, String> {
 }
 
 fn git_result(out: std::process::Output) -> Result<GitOutput, String> {
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     if out.status.success() {
-        Ok(GitOutput { stdout })
+        return Ok(GitOutput { stdout: decode_output(out.stdout) });
+    }
+    Err(git_error(&out.stdout, &out.stderr))
+}
+
+fn decode_output(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+}
+
+fn git_error(stdout: &[u8], stderr: &[u8]) -> String {
+    let stderr = String::from_utf8_lossy(stderr);
+    if stderr.trim().is_empty() {
+        String::from_utf8_lossy(stdout).trim().to_owned()
     } else {
-        let msg = if stderr.trim().is_empty() {
-            stdout.trim().to_string()
-        } else {
-            stderr.trim().to_string()
-        };
-        Err(msg)
+        stderr.trim().to_owned()
     }
 }
 

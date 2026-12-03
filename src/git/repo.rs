@@ -42,13 +42,13 @@ pub(super) fn load_repo_graph(repo: &str, max_commits: usize) -> Result<RepoData
 
     // Insert synthetic stash nodes right above their parent commit if present.
     if !data.stashes.is_empty() {
-        let mut by_parent: HashMap<String, Vec<&StashEntry>> = HashMap::new();
+        let mut by_parent: HashMap<&str, Vec<&StashEntry>> = HashMap::new();
         for st in &data.stashes {
-            by_parent.entry(st.parent_sha.clone()).or_default().push(st);
+            by_parent.entry(&st.parent_sha).or_default().push(st);
         }
         let mut with_stashes = Vec::with_capacity(commits.len() + data.stashes.len());
         for c in commits {
-            if let Some(stashes) = by_parent.remove(&c.sha) {
+            if let Some(stashes) = by_parent.remove(c.sha.as_str()) {
                 for st in stashes {
                     with_stashes.push(Commit {
                         sha: format!("__stash_{}", st.index),
@@ -71,10 +71,6 @@ pub(super) fn load_repo_graph(repo: &str, max_commits: usize) -> Result<RepoData
 
     // Prepend synthetic WIP row when working tree has uncommitted changes.
     if data.total_wip_changes() > 0 {
-        let mut parents = Vec::new();
-        if let Some(h) = &data.head_sha {
-            parents.push(h.clone());
-        }
         let n_unstaged = data.unstaged.len();
         let n_staged = data.staged.len();
         let subject = match (n_staged, n_unstaged) {
@@ -88,7 +84,7 @@ pub(super) fn load_repo_graph(repo: &str, max_commits: usize) -> Result<RepoData
             Commit {
                 sha: "__wip__".to_string(),
                 short_sha: "WIP".to_string(),
-                parents,
+                parents: data.head_sha.iter().cloned().collect(),
                 author_name: "Working Tree".to_string(),
                 author_email: String::new(),
                 timestamp: now_secs(),
@@ -230,13 +226,12 @@ fn load_status_into(status: &str, data: &mut RepoData) {
             }
             StatusEntry::Change { xy, path, old_path } => push_xy_status(xy, path, old_path, data),
             StatusEntry::Unmerged(path) | StatusEntry::Untracked(path) if !path.is_empty() => {
-                data.unstaged.push(FileChange {
-                    path: path.into(),
-                    old_path: None,
-                    status: if matches!(entry, StatusEntry::Unmerged(_)) { FileStatus::Conflicted } else { FileStatus::Untracked },
-                    additions: 0,
-                    deletions: 0,
-                });
+                let status = if matches!(entry, StatusEntry::Unmerged(_)) {
+                    FileStatus::Conflicted
+                } else {
+                    FileStatus::Untracked
+                };
+                data.unstaged.push(file_change(path, None, status));
             }
             _ => {}
         }
@@ -272,26 +267,17 @@ fn push_xy_status(xy: &str, path: &str, old_path: Option<&str>, data: &mut RepoD
     if path.is_empty() {
         return;
     }
-    let mut chars = xy.chars();
-    let x = chars.next().unwrap_or('.');
-    let y = chars.next().unwrap_or('.');
-    if x != '.' {
-        data.staged.push(FileChange {
-            path: path.to_string(),
-            old_path: old_path.map(str::to_string),
-            status: char_to_status(x),
-            additions: 0,
-            deletions: 0,
-        });
+    for (status, changes) in xy.chars().zip([&mut data.staged, &mut data.unstaged]) {
+        if status != '.' {
+            changes.push(file_change(path, old_path, char_to_status(status)));
+        }
     }
-    if y != '.' {
-        data.unstaged.push(FileChange {
-            path: path.to_string(),
-            old_path: old_path.map(str::to_string),
-            status: char_to_status(y),
-            additions: 0,
-            deletions: 0,
-        });
+}
+
+fn file_change(path: &str, old_path: Option<&str>, status: FileStatus) -> FileChange {
+    FileChange {
+        path: path.into(), old_path: old_path.map(str::to_owned), status,
+        additions: 0, deletions: 0,
     }
 }
 
@@ -347,8 +333,8 @@ fn parse_refs(output: &str, head_branch: Option<&str>) -> Vec<RefInfo> {
             continue;
         }
         let mut fields = rec.split('\x1f');
-        let [Some(full_name), Some(_), Some(short_name), Some(sha), Some(head_mark), Some(upstream), Some(track)] =
-            std::array::from_fn(|_| fields.next()) else { continue };
+        let Some([full_name, _, short_name, sha, head_mark, upstream, track]) =
+            take_fields(&mut fields) else { continue };
         if full_name == "refs/stash" || full_name.starts_with("refs/stash/") || full_name.ends_with("/HEAD") {
             continue;
         }
@@ -434,48 +420,36 @@ fn load_commits(
 }
 
 fn parse_commit_records(raw: &str) -> Vec<Commit> {
-    let mut commits = Vec::new();
-    for rec in raw.split('\x1e') {
-        let rec = rec.trim_start_matches(['\n', '\r']);
-        if rec.is_empty() {
-            continue;
-        }
-        let fields: Vec<&str> = rec.split('\x1f').collect();
-        if fields.len() < 6 {
-            continue;
-        }
-        let sha = fields[0].trim().to_string();
-        if sha.is_empty() {
-            continue;
-        }
-        let short_sha: String = sha.chars().take(6).collect();
-        let parents: Vec<String> = fields[1]
-            .split_whitespace()
-            .map(str::to_string)
-            .collect();
-        let author_name = fields[2].to_string();
-        let author_email = fields[3].to_string();
-        let timestamp = fields[4].trim().parse::<i64>().unwrap_or(0);
-        let subject = fields[5].to_string();
-        let body = fields
-            .get(6)
-            .map(|s| s.trim().replace('\n', " "))
-            .unwrap_or_default();
+    raw.split('\x1e').filter_map(parse_commit).collect()
+}
 
-        commits.push(Commit {
-            sha,
-            short_sha,
-            parents,
-            author_name,
-            author_email,
-            timestamp,
-            subject,
-            body,
-            is_wip: false,
-            stash_index: None,
-        });
+fn parse_commit(record: &str) -> Option<Commit> {
+    let mut fields = record.trim_start_matches(['\n', '\r']).split('\x1f');
+    let [sha, parents, author_name, author_email, timestamp, subject] = take_fields(&mut fields)?;
+    let sha = sha.trim();
+    if sha.is_empty() {
+        return None;
     }
-    commits
+    Some(Commit {
+        sha: sha.into(),
+        short_sha: sha.chars().take(6).collect(),
+        parents: parents.split_whitespace().map(str::to_owned).collect(),
+        author_name: author_name.into(),
+        author_email: author_email.into(),
+        timestamp: timestamp.trim().parse().unwrap_or_default(),
+        subject: subject.into(),
+        body: fields.next().map(|body| body.trim().replace('\n', " ")).unwrap_or_default(),
+        is_wip: false,
+        stash_index: None,
+    })
+}
+
+fn take_fields<'a, const N: usize>(fields: &mut impl Iterator<Item = &'a str>) -> Option<[&'a str; N]> {
+    let mut values = [""; N];
+    for value in &mut values {
+        *value = fields.next()?;
+    }
+    Some(values)
 }
 
 fn load_stashes(repo: &str) -> Vec<StashEntry> {
@@ -485,35 +459,17 @@ fn load_stashes(repo: &str) -> Vec<StashEntry> {
     ) else {
         return Vec::new();
     };
-    let mut list = Vec::new();
-    for (idx, rec) in out.stdout.split('\x1e').enumerate() {
-        let rec = rec.trim();
-        if rec.is_empty() {
-            continue;
-        }
-        let fields: Vec<&str> = rec.split('\x1f').collect();
-        if fields.len() < 5 {
-            continue;
-        }
-        let selector = fields[0].trim().to_string();
-        let sha = fields[1].trim().to_string();
-        let parent_sha = fields[2]
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_string();
-        let timestamp = fields[3].trim().parse::<i64>().unwrap_or(0);
-        let message = fields[4].trim().to_string();
-        list.push(StashEntry {
-            index: idx,
-            selector,
-            message,
-            sha,
-            parent_sha,
-            timestamp,
-        });
-    }
-    list
+    out.stdout.split('\x1e').enumerate().filter_map(|(index, record)| {
+        let [selector, sha, parents, timestamp, message] = take_fields(&mut record.trim().split('\x1f'))?;
+        Some(StashEntry {
+            index,
+            selector: selector.trim().into(),
+            sha: sha.trim().into(),
+            parent_sha: parents.split_whitespace().next().unwrap_or("").into(),
+            timestamp: timestamp.trim().parse().unwrap_or_default(),
+            message: message.trim().into(),
+        })
+    }).collect()
 }
 
 fn load_worktrees(repo: &str) -> Vec<WorktreeEntry> {
@@ -653,20 +609,10 @@ pub fn load_commit_files(repo: &str, sha: &str) -> Result<Vec<FileChange>, Strin
             repo,
             &["stash", "show", "--name-status", "--include-untracked", &selector],
         )?;
-        let mut files = Vec::new();
-        for line in out.stdout.lines() {
-            let mut parts = line.split('\t');
-            let Some(st) = parts.next() else { continue };
-            let Some(path) = parts.next() else { continue };
-            files.push(FileChange {
-                path: path.to_string(),
-                old_path: None,
-                status: char_to_status(st.chars().next().unwrap_or('M')),
-                additions: 0,
-                deletions: 0,
-            });
-        }
-        return Ok(files);
+        return Ok(out.stdout.lines().filter_map(|line| {
+            let [status, path] = take_fields(&mut line.split('\t'))?;
+            Some(file_change(path, None, char_to_status(status.chars().next().unwrap_or('M'))))
+        }).collect());
     }
 
     let out = git_read(
@@ -681,40 +627,12 @@ pub fn load_commit_files(repo: &str, sha: &str) -> Result<Vec<FileChange>, Strin
             sha,
         ],
     )?;
-    let tokens: Vec<&str> = out.stdout.split('\0').collect();
+    let mut tokens = out.stdout.split('\0');
     let mut files = Vec::new();
-    let mut i = 0;
-    while i < tokens.len() {
-        let st = tokens[i];
-        i += 1;
-        if st.is_empty() {
-            continue;
-        }
-        let ch = st.chars().next().unwrap_or('M');
-        if ch == 'R' || ch == 'C' {
-            let old = tokens.get(i).copied().unwrap_or("");
-            let new = tokens.get(i + 1).copied().unwrap_or("");
-            i += 2;
-            if !new.is_empty() {
-                files.push(FileChange {
-                    path: new.to_string(),
-                    old_path: Some(old.to_string()),
-                    status: char_to_status(ch),
-                    additions: 0,
-                    deletions: 0,
-                });
-            }
-        } else if let Some(path) = tokens.get(i).copied() {
-            i += 1;
-            if !path.is_empty() {
-                files.push(FileChange {
-                    path: path.to_string(),
-                    old_path: None,
-                    status: char_to_status(ch),
-                    additions: 0,
-                    deletions: 0,
-                });
-            }
+    while let Some(status) = tokens.find_map(|token| token.chars().next()) {
+        let old_path = matches!(status, 'R' | 'C').then(|| tokens.next().unwrap_or(""));
+        if let Some(path) = tokens.next().filter(|path| !path.is_empty()) {
+            files.push(file_change(path, old_path, char_to_status(status)));
         }
     }
     Ok(files)
@@ -736,15 +654,13 @@ pub fn load_file_content(repo: &str, path: &str, sha: Option<&str>) -> Result<St
         std::fs::File::open(&abs)
             .and_then(|file| file.take(MAX_FILE_VIEW_BYTES as u64).read_to_end(&mut bytes))
             .map_err(|e| format!("read {}: {e}", abs.display()))?;
-        Ok(String::from_utf8(bytes)
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned()))
+        Ok(super::decode_output(bytes))
     }
 }
 
 fn load_file_blob(repo: &str, spec: &str) -> Result<String, String> {
     let bytes = super::git_read_prefix(repo, &["show", spec], MAX_FILE_VIEW_BYTES + 4)?;
-    let mut text = String::from_utf8(bytes)
-        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    let mut text = super::decode_output(bytes);
     text.truncate(text.floor_char_boundary(MAX_FILE_VIEW_BYTES));
     Ok(text)
 }
@@ -836,7 +752,7 @@ pub fn load_file_history(repo: &str, target: &DiffTarget, max: usize) -> Result<
     let mut revisions = Vec::new();
     let mut path = target.path();
     while let Some(record) = fields.find(|field| !field.is_empty()) {
-        let Some(commit) = parse_commit_records(record).pop() else { break };
+        let Some(commit) = parse_commit(record) else { break };
         revisions.push(FileRevision { commit, path: path.into() });
         let _ = fields.next(); // Separator between the commit and its name-status records.
         while fields.peek().is_some_and(|field| !field.is_empty()) {

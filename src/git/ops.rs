@@ -1,13 +1,12 @@
 use std::path::Path;
 
-
 use super::{
     BranchDrop, BranchDropAction, ForcePushTarget, GitOpRequest, UndoAction,
     git_read, git_result, git_write, git_write_output,
     git_write_stdin,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct OpOutcome {
     pub undo: Option<UndoAction>,
     pub is_undo_redo: bool,
@@ -18,41 +17,25 @@ pub struct OpOutcome {
 
 impl OpOutcome {
     fn ok(undo: Option<UndoAction>) -> Self {
-        Self {
-            undo,
-            is_undo_redo: false,
-            clear_commit_form: false,
-            rewritten_commit: None,
-            force_push: None,
-        }
+        Self { undo, ..Self::default() }
     }
 
     fn undo_redo(undo: Option<UndoAction>) -> Self {
-        Self {
-            undo,
-            is_undo_redo: true,
-            clear_commit_form: false,
-            rewritten_commit: None,
-            force_push: None,
-        }
+        Self { undo, is_undo_redo: true, ..Self::default() }
     }
 }
 
 fn current_head_ref_or_sha(repo: &str) -> String {
-    if let Ok(out) = git_read(repo, &["symbolic-ref", "--short", "HEAD"]) {
-        let name = out.stdout.trim();
-        if !name.is_empty() {
-            return name.to_string();
-        }
-    }
-    git_read(repo, &["rev-parse", "HEAD"])
-        .map(|o| o.stdout.trim().to_string())
-        .unwrap_or_default()
+    git_read(repo, &["symbolic-ref", "--short", "HEAD"])
+        .map(|out| out.stdout.trim().to_owned())
+        .ok()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| current_head_sha(repo))
 }
 
 fn current_head_sha(repo: &str) -> String {
     git_read(repo, &["rev-parse", "HEAD"])
-        .map(|o| o.stdout.trim().to_string())
+        .map(|out| out.stdout.trim().to_owned())
         .unwrap_or_default()
 }
 
@@ -271,17 +254,21 @@ fn push_tag(repo: &str, name: &str, remote: &str) -> Result<OpOutcome, String> {
     git_result(output).map(|_| OpOutcome::ok(None))
 }
 
-pub fn execute_op(
-    repo: &str,
-    op: GitOpRequest,
-) -> Result<OpOutcome, String> {
+pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
+    let run = |args: &[&str]| git_write(repo, args).map(|_| OpOutcome::default());
+    let move_head = |args: &[&str], label: String, undoable: bool| {
+        let prev_sha = current_head_sha(repo);
+        git_write(repo, args)?;
+        Ok(OpOutcome::ok((undoable && !prev_sha.is_empty())
+            .then_some(UndoAction::MoveRef { prev_sha, label })))
+    };
     match op {
         GitOpRequest::Checkout(target) => {
             let prev = current_head_ref_or_sha(repo);
             git_write(repo, &["checkout", &target])?;
             let undo = (!prev.is_empty() && prev != target).then(|| UndoAction::CheckoutBranch {
                 prev_target: prev,
-                new_target: target.clone(),
+                new_target: target,
             });
             Ok(OpOutcome::ok(undo))
         }
@@ -289,60 +276,27 @@ pub fn execute_op(
             git_write(repo, &["checkout", "--track", "-b", &name, &upstream])?;
             Ok(OpOutcome::ok(Some(UndoAction::CreateBranch { name })))
         }
-        GitOpRequest::CreateBranch {
-            name,
-            start_point,
-            checkout,
-        } => {
-            let prev = current_head_ref_or_sha(repo);
-            if checkout {
-                if start_point.is_empty() {
-                    git_write(repo, &["checkout", "-b", &name])?;
-                } else {
-                    git_write(repo, &["checkout", "-b", &name, &start_point])?;
-                }
-            } else if start_point.is_empty() {
-                git_write(repo, &["branch", &name])?;
-            } else {
-                git_write(repo, &["branch", &name, &start_point])?;
+        GitOpRequest::CreateBranch { name, start_point, checkout } => {
+            let mut args = if checkout { vec!["checkout", "-b"] } else { vec!["branch"] };
+            args.push(&name);
+            if !start_point.is_empty() {
+                args.push(&start_point);
             }
-            let _ = prev;
+            git_write(repo, &args)?;
             Ok(OpOutcome::ok(Some(UndoAction::CreateBranch { name })))
         }
-        GitOpRequest::DeleteLocalBranch(name) => {
-            git_write(repo, &["branch", "--delete", "--", &name])?;
-            Ok(OpOutcome::ok(None))
-        }
+        GitOpRequest::DeleteLocalBranch(name) => run(&["branch", "--delete", "--", &name]),
         GitOpRequest::DeleteRemoteBranch { remote, branch } => {
             let refspec = format!(":refs/heads/{branch}");
-            git_write(repo, &["push", "--no-follow-tags", "--", &remote, &refspec])?;
-            Ok(OpOutcome::ok(None))
+            run(&["push", "--no-follow-tags", "--", &remote, &refspec])
         }
         GitOpRequest::Merge { branch, no_ff } => {
-            let prev = current_head_sha(repo);
-            let mut args = vec!["merge"];
-            if no_ff {
-                args.push("--no-ff");
-            }
-            args.push(&branch);
-            git_write(repo, &args)?;
-            Ok(OpOutcome::ok((!prev.is_empty()).then(|| {
-                UndoAction::MoveRef {
-                    prev_sha: prev,
-                    label: format!("Merge {branch}"),
-                }
-            })))
+            let args = ["merge", "--no-ff", &branch];
+            let label = format!("Merge {branch}");
+            if no_ff { move_head(&args, label, true) }
+            else { move_head(&["merge", &branch], label, true) }
         }
-        GitOpRequest::Rebase { onto } => {
-            let prev = current_head_sha(repo);
-            git_write(repo, &["rebase", &onto])?;
-            Ok(OpOutcome::ok((!prev.is_empty()).then(|| {
-                UndoAction::MoveRef {
-                    prev_sha: prev,
-                    label: format!("Rebase onto {onto}"),
-                }
-            })))
-        }
+        GitOpRequest::Rebase { onto } => move_head(&["rebase", &onto], format!("Rebase onto {onto}"), true),
         GitOpRequest::BranchDrop { mut drop, action } => {
             validate_branch_drop(repo, &drop)?;
             if !drop.source.is_head {
@@ -377,14 +331,8 @@ pub fn execute_op(
             }
         }
         GitOpRequest::FastForwardTag(drop) => fast_forward_tag(repo, &drop),
-        GitOpRequest::FetchAll => {
-            git_write(repo, &["fetch", "--all", "--prune", "--tags"])?;
-            Ok(OpOutcome::ok(None))
-        }
-        GitOpRequest::FetchRemote(remote) => {
-            git_write(repo, &["fetch", &remote, "--prune"])?;
-            Ok(OpOutcome::ok(None))
-        }
+        GitOpRequest::FetchAll => run(&["fetch", "--all", "--prune", "--tags"]),
+        GitOpRequest::FetchRemote(remote) => run(&["fetch", &remote, "--prune"]),
         GitOpRequest::Push => push(repo),
         GitOpRequest::ForcePush(target) => {
             if target.source.starts_with("refs/tags/")
@@ -395,8 +343,7 @@ pub fn execute_op(
             }
             let lease = format!("--force-with-lease={}:{}", target.destination, target.expected_sha);
             let refspec = format!("{}:{}", target.source_sha, target.destination);
-            git_write(repo, &["push", "--no-follow-tags", &lease, "--", &target.remote, &refspec])?;
-            Ok(OpOutcome::ok(None))
+            run(&["push", "--no-follow-tags", &lease, "--", &target.remote, &refspec])
         }
         GitOpRequest::PullBranch { name, mode } => {
             let local_ref = format!("refs/heads/{name}");
@@ -405,10 +352,7 @@ pub fn execute_op(
                 return Err(format!("Check out {name} before pulling."));
             }
             let [strategy, fast_forward] = mode.flags();
-            git_write(repo, &[
-                "pull", "--no-edit", strategy, fast_forward, "--", &remote, &remote_ref,
-            ])?;
-            Ok(OpOutcome::ok(None))
+            run(&["pull", "--no-edit", strategy, fast_forward, "--", &remote, &remote_ref])
         }
         GitOpRequest::PushBranch { name, remote } => {
             let (remote, remote_ref, has_upstream) = match remote {
@@ -421,17 +365,10 @@ pub fn execute_op(
                 args.push("--set-upstream");
             }
             args.extend(["--", &remote, &refspec]);
-            git_write(repo, &args)?;
-            Ok(OpOutcome::ok(None))
+            run(&args)
         }
-        GitOpRequest::SetUpstream { name, upstream } => {
-            git_write(repo, &["branch", "--set-upstream-to", &upstream, "--", &name])?;
-            Ok(OpOutcome::ok(None))
-        }
-        GitOpRequest::StageFile(path) => {
-            git_write(repo, &["add", "-A", "--", &path])?;
-            Ok(OpOutcome::ok(None))
-        }
+        GitOpRequest::SetUpstream { name, upstream } => run(&["branch", "--set-upstream-to", &upstream, "--", &name]),
+        GitOpRequest::StageFile(path) => run(&["add", "-A", "--", &path]),
         GitOpRequest::UnstageFile(path) => {
             let has_head = git_read(repo, &["rev-parse", "--verify", "HEAD"]).is_ok();
             if has_head {
@@ -441,10 +378,7 @@ pub fn execute_op(
             }
             Ok(OpOutcome::ok(None))
         }
-        GitOpRequest::StageAll => {
-            git_write(repo, &["add", "-A"])?;
-            Ok(OpOutcome::ok(None))
-        }
+        GitOpRequest::StageAll => run(&["add", "-A"]),
         GitOpRequest::UnstageAll => {
             let has_head = git_read(repo, &["rev-parse", "--verify", "HEAD"]).is_ok();
             if has_head {
@@ -506,10 +440,8 @@ pub fn execute_op(
                     prev_sha: prev,
                     label: "Commit".to_string(),
                 }),
-                is_undo_redo: false,
                 clear_commit_form: true,
-                rewritten_commit: None,
-                force_push: None,
+                ..OpOutcome::default()
             })
         }
         GitOpRequest::RewriteMessage { sha, branch, head, message } => {
@@ -531,17 +463,13 @@ pub fn execute_op(
                 args.push("-m");
                 args.push(&message);
             }
-            git_write(repo, &args)?;
-            Ok(OpOutcome::ok(None))
+            run(&args)
         }
         GitOpRequest::StashPop { selector, sha } => {
             stash_change(repo, "pop", &selector, &sha)?;
             Ok(OpOutcome::ok(None))
         }
-        GitOpRequest::StashApply(sel) => {
-            git_write(repo, &["stash", "apply", &sel])?;
-            Ok(OpOutcome::ok(None))
-        }
+        GitOpRequest::StashApply(sel) => run(&["stash", "apply", &sel]),
         GitOpRequest::StashDrop { selector, sha } => {
             stash_change(repo, "drop", &selector, &sha)?;
             Ok(OpOutcome::ok(None))
@@ -558,49 +486,15 @@ pub fn execute_op(
             }
             Ok(OpOutcome::ok(None))
         }
-        GitOpRequest::DeleteTag(name) => {
-            git_write(repo, &["tag", "--delete", "--", &name])?;
-            Ok(OpOutcome::ok(None))
-        }
+        GitOpRequest::DeleteTag(name) => run(&["tag", "--delete", "--", &name]),
         GitOpRequest::PushTag { name, remote } => push_tag(repo, &name, &remote),
-        GitOpRequest::CherryPick(sha) => {
-            let prev = current_head_sha(repo);
-            git_write(repo, &["cherry-pick", &sha])?;
-            Ok(OpOutcome::ok((!prev.is_empty()).then(|| {
-                UndoAction::MoveRef {
-                    prev_sha: prev,
-                    label: "Cherry-pick".to_string(),
-                }
-            })))
-        }
-        GitOpRequest::RevertCommit(sha) => {
-            let prev = current_head_sha(repo);
-            git_write(repo, &["revert", "--no-edit", &sha])?;
-            Ok(OpOutcome::ok((!prev.is_empty()).then(|| {
-                UndoAction::MoveRef {
-                    prev_sha: prev,
-                    label: "Revert".to_string(),
-                }
-            })))
-        }
+        GitOpRequest::CherryPick(sha) => move_head(&["cherry-pick", &sha], "Cherry-pick".into(), true),
+        GitOpRequest::RevertCommit(sha) => move_head(&["revert", "--no-edit", &sha], "Revert".into(), true),
         GitOpRequest::Reset { sha, mode } => {
-            let prev = current_head_sha(repo);
-            git_write(repo, &["reset", mode.flag(), &sha])?;
-            Ok(OpOutcome::ok(
-                (!prev.is_empty() && mode != super::ResetMode::Hard).then(|| UndoAction::MoveRef {
-                    prev_sha: prev,
-                    label: "Reset".to_string(),
-                }),
-            ))
+            move_head(&["reset", mode.flag(), &sha], "Reset".into(), mode != super::ResetMode::Hard)
         }
-        GitOpRequest::AddRemote { name, url } => {
-            git_write(repo, &["remote", "add", &name, &url])?;
-            Ok(OpOutcome::ok(None))
-        }
-        GitOpRequest::RemoveRemote(name) => {
-            git_write(repo, &["remote", "remove", &name])?;
-            Ok(OpOutcome::ok(None))
-        }
+        GitOpRequest::AddRemote { name, url } => run(&["remote", "add", &name, &url]),
+        GitOpRequest::RemoveRemote(name) => run(&["remote", "remove", &name]),
         GitOpRequest::AddWorktree {
             path,
             branch,
@@ -619,8 +513,7 @@ pub fn execute_op(
             } else {
                 vec!["worktree", "remove", &path]
             };
-            git_write(repo, &args)?;
-            Ok(OpOutcome::ok(None))
+            run(&args)
         }
         GitOpRequest::SubmoduleUpdate { path, init } => {
             let mut args = vec!["submodule", "update"];
@@ -632,8 +525,7 @@ pub fn execute_op(
                 args.push("--");
                 args.push(p);
             }
-            git_write(repo, &args)?;
-            Ok(OpOutcome::ok(None))
+            run(&args)
         }
         GitOpRequest::SubmoduleSync(path) => {
             let mut args = vec!["submodule", "sync", "--recursive"];
@@ -641,13 +533,9 @@ pub fn execute_op(
                 args.push("--");
                 args.push(p);
             }
-            git_write(repo, &args)?;
-            Ok(OpOutcome::ok(None))
+            run(&args)
         }
-        GitOpRequest::SubmoduleAdd { url, path } => {
-            git_write(repo, &["submodule", "add", &url, &path])?;
-            Ok(OpOutcome::ok(None))
-        }
+        GitOpRequest::SubmoduleAdd { url, path } => run(&["submodule", "add", &url, &path]),
         GitOpRequest::Undo(act) => run_undo_redo(repo, act, false),
         GitOpRequest::Redo(act) => run_undo_redo(repo, act, true),
     }
