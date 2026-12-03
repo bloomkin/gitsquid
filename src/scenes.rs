@@ -9,7 +9,9 @@ use crate::git::{
 };
 use crate::state::{self, AppState, CenterView, ModalState, SettingsTab};
 
-pub const SCENES: &[(&str, fn(&mut AppState))] = &[
+type Scene = (&'static str, fn(&mut AppState));
+
+pub const SCENES: &[Scene] = &[
     ("graph", scene_graph),
     ("diff", scene_diff),
     ("wip", scene_wip),

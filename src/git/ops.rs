@@ -267,7 +267,7 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         GitOpRequest::Checkout(target) => {
             let prev = current_head_ref_or_sha(repo);
             git_write(repo, &["checkout", &target])?;
-            let undo = (!prev.is_empty() && prev != target).then(|| UndoAction::CheckoutBranch {
+            let undo = (!prev.is_empty() && prev != target).then_some(UndoAction::CheckoutBranch {
                 prev_target: prev,
                 new_target: target,
             });
@@ -539,7 +539,7 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
                 .unwrap_or_default();
             git_write(repo, &["branch", "-D", &name])?;
             Ok(OpOutcome::undo_redo(
-                (!sha.is_empty()).then(|| UndoAction::DeleteBranch { name, sha }),
+                (!sha.is_empty()).then_some(UndoAction::DeleteBranch { name, sha }),
             ))
         }
         UndoAction::DeleteBranch { name, sha, .. } => {
@@ -553,12 +553,8 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
         } => {
             let cur = current_head_sha(repo);
             git_write(repo, &["reset", "--mixed", &prev_sha])?;
-            Ok(OpOutcome::undo_redo((!cur.is_empty()).then(|| {
-                UndoAction::MoveRef {
-                    prev_sha: cur,
-                    label,
-                }
-            })))
+            let undo = (!cur.is_empty()).then_some(UndoAction::MoveRef { prev_sha: cur, label });
+            Ok(OpOutcome::undo_redo(undo))
         }
     }
 }

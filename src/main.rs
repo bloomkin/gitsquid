@@ -54,12 +54,8 @@ fn main() {
                 s.on_window_placement(&placement);
                 false
             })
-            .on_close(|s: &mut AppState, _| {
-                s.flush_window_placement();
-            })
-            .on_quit(|s: &mut AppState, _| {
-                s.flush_window_placement();
-            });
+            .on_close(|s: &mut AppState, _| s.flush_window_placement())
+            .on_quit(|s: &mut AppState, _| s.flush_window_placement());
         let handle = app.handle();
         #[cfg(target_os = "macos")]
         if updater::configured() {
@@ -140,16 +136,14 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.close_context_menu();
             return true;
         }
-        if s.popover.is_some() {
-            s.popover = None;
+        if s.popover.take().is_some() {
             return true;
         }
-        if s.modal.is_some() {
-            if matches!(s.modal, Some(ModalState::Settings)) {
-                ui::settings::handle_settings_escape(s, tx);
-                return true;
-            }
-            s.modal = None;
+        if matches!(s.modal, Some(ModalState::Settings)) {
+            ui::settings::handle_settings_escape(s, tx);
+            return true;
+        }
+        if s.modal.take().is_some() {
             return true;
         }
         if s.graph_ref_hover.take().is_some() {
@@ -194,69 +188,34 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && s.file_history.is_none()
         && !s.has_focused_text_input()
     {
+        let delta = if ev.key == Key::Down { 1 } else { -1 };
         match (&s.tab.center_view, &ev.key, ev.mods.cmd) {
-            (CenterView::Graph, Key::Up | Key::Down, true) => {
-                s.jump_to_graph_edge(ev.key == Key::Down, tx);
-                return true;
-            }
-            (CenterView::Graph, Key::Up, false) => {
-                s.navigate_graph(-1, tx);
-                return true;
-            }
-            (CenterView::Graph, Key::Down, false) => {
-                s.navigate_graph(1, tx);
-                return true;
-            }
-            (CenterView::Graph, Key::Right, false) => {
-                s.enter_selected_commit_diff(tx);
-                return true;
-            }
-            (CenterView::Diff(_), Key::Left, false) => {
-                s.close_diff();
-                return true;
-            }
-            (CenterView::Diff(_), Key::Up, false) => {
-                s.navigate_diff_files(-1, tx);
-                return true;
-            }
-            (CenterView::Diff(_), Key::Down, false) => {
-                s.navigate_diff_files(1, tx);
-                return true;
-            }
-            _ => {}
+            (CenterView::Graph, Key::Up | Key::Down, true) => s.jump_to_graph_edge(ev.key == Key::Down, tx),
+            (CenterView::Graph, Key::Up | Key::Down, false) => s.navigate_graph(delta, tx),
+            (CenterView::Graph, Key::Right, false) => s.enter_selected_commit_diff(tx),
+            (CenterView::Diff(_), Key::Left, false) => s.close_diff(),
+            (CenterView::Diff(_), Key::Up | Key::Down, false) => s.navigate_diff_files(delta, tx),
+            _ => return handle_shortcut(s, ev, tx),
         }
+        return true;
     }
+    handle_shortcut(s, ev, tx)
+}
 
-    if ev.is_command('r') {
-        s.request_load_active_repo();
-        return true;
-    }
-    if ev.is_command('f') {
-        s.open_search(tx);
-        return true;
-    }
-    if ev.is_command('b') {
-        s.sidebar_collapsed = !s.sidebar_collapsed;
-        return true;
-    }
-    if ev.is_command(',') {
-        if matches!(s.modal, Some(ModalState::Settings)) {
-            s.close_settings();
-        } else {
-            s.open_settings(SettingsTab::General);
+fn handle_shortcut(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match ev.key {
+        Key::Command('r') => s.request_load_active_repo(),
+        Key::Command('f') => s.open_search(tx),
+        Key::Command('b') => s.sidebar_collapsed = !s.sidebar_collapsed,
+        Key::Command(',') if matches!(s.modal, Some(ModalState::Settings)) => s.close_settings(),
+        Key::Command(',') => s.open_settings(SettingsTab::General),
+        Key::Command('w') => {
+            if s.modal.is_none() {
+                s.close_repo_tab(s.config.active_group().active_repo);
+            }
         }
-        return true;
+        Key::Enter if ev.mods.cmd && s.modal.is_none() => ui::inspector::submit_commit(s),
+        _ => return false,
     }
-    if ev.is_command('w') {
-        if s.modal.is_none() {
-            let idx = s.config.active_group().active_repo;
-            s.close_repo_tab(idx);
-        }
-        return true;
-    }
-    if ev.key == Key::Enter && ev.mods.cmd && s.modal.is_none() {
-        ui::inspector::submit_commit(s);
-        return true;
-    }
-    false
+    true
 }

@@ -6,6 +6,8 @@ use super::{DiffTarget, git_read, git_read_prefix};
 
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 
+pub type WordRange = (usize, usize);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffLineKind {
     Context,
@@ -20,7 +22,7 @@ pub struct DiffLine {
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
     pub text: String,
-    pub word_range: Option<(usize, usize)>,
+    pub word_range: Option<WordRange>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,7 +261,7 @@ fn annotate_word_diffs(lines: &mut [DiffLine]) {
     }
 }
 
-fn word_diff_ranges(a: &str, b: &str) -> (Option<(usize, usize)>, Option<(usize, usize)>) {
+fn word_diff_ranges(a: &str, b: &str) -> (Option<WordRange>, Option<WordRange>) {
     if a == b {
         return (None, None);
     }

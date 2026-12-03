@@ -388,7 +388,7 @@ impl AppState {
             Section::Commit
         };
         let first_rows = first.rows(self);
-        let staged_rows = wip.then(|| Section::Staged.rows(self)).unwrap_or_default();
+        let staged_rows = if wip { Section::Staged.rows(self) } else { Default::default() };
         let first_files = first.files(self);
         let staged_files = if wip {
             Section::Staged.files(self)

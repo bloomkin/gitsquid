@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::rc::Rc;
 
 use rune::{Color, Cx, El, FileDialogOptions, Icon, TextEdit, TextStyle, col, el, icon, row, text};
 use rune_kit::{Menu, MenuEntry, MenuItem, Placement, ScrollBar, TextInput, popover};
@@ -591,7 +590,6 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             conflicts,
         } => {
             let repo = repo_path.clone();
-            let cancel_repo = repo_path.clone();
             let id = profile_id.clone();
             let mut list = col().w_full().gap(4.0);
             for c in conflicts {
@@ -602,7 +600,6 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             }
             ModalShell::new("dlg-confirm-identity", "Apply profile to Git configuration?")
                 .lead_icon(&ICON_ALERT, theme.amber)
-                .on_close(move |s| s.open_profile_picker_for_repo(cancel_repo.clone()))
                 .description(
                     theme,
                     "Git will use this profile for local repository configuration, overriding these existing settings:",
@@ -1060,6 +1057,14 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
     shell.build(theme, layer);
 }
 
+fn dismiss_dialog(s: &mut AppState) {
+    match s.modal.take() {
+        Some(ModalState::ConfirmRepoIdentity { repo_path, .. }) => s.open_profile_picker_for_repo(repo_path),
+        Some(ModalState::SelectRepoProfile { clone_url: Some(_), .. }) => s.modal = Some(ModalState::CloneRepo),
+        _ => {}
+    }
+}
+
 struct ModalShell {
     key: &'static str,
     title: String,
@@ -1069,7 +1074,6 @@ struct ModalShell {
     body: Vec<El>,
     footer_left: Option<El>,
     footer_right: Vec<El>,
-    on_close: Option<Rc<dyn Fn(&mut AppState)>>,
 }
 
 impl ModalShell {
@@ -1083,7 +1087,6 @@ impl ModalShell {
             body: Vec::new(),
             footer_left: None,
             footer_right: Vec::new(),
-            on_close: None,
         }
     }
 
@@ -1133,30 +1136,14 @@ impl ModalShell {
     }
 
     fn cancel(self, theme: &'static Theme, label: &'static str) -> Self {
-        let dismiss = self.close_handler();
         self.footer_right(
             raised_btn(theme, "dlg-cancel", label, 12.5)
                 .role("button").label(label).focusable(true)
-                .h(30.0).px(12.0).on_press(dismiss),
+                .h(30.0).px(12.0).on_press(dismiss_dialog),
         )
     }
 
-    fn on_close(mut self, f: impl Fn(&mut AppState) + 'static) -> Self {
-        self.on_close = Some(Rc::new(f));
-        self
-    }
-
-    fn close_handler(&self) -> impl Fn(&mut AppState) + 'static + use<> {
-        let on_close = self.on_close.clone();
-        move |s| match &on_close {
-            Some(close) => close(s),
-            None => s.modal = None,
-        }
-    }
-
     fn build(self, theme: &'static Theme, layer: &mut Vec<El>) {
-        let close = self.close_handler();
-        let dismiss = self.close_handler();
         let mut header = row()
             .key(format!("{}-header", self.key))
             .w_full()
@@ -1183,7 +1170,7 @@ impl ModalShell {
             )
             .child(
                 close_button(theme, format!("{}-close", self.key), "Close dialog", 26.0, 12.5)
-                    .on_press(close),
+                    .on_press(dismiss_dialog),
             );
 
         let inner_body = col()
@@ -1240,7 +1227,7 @@ impl ModalShell {
             format!("{}-scrim", self.key),
             format!("{}-layer", self.key),
             sheet,
-            dismiss,
+            dismiss_dialog,
         );
     }
 }
@@ -1480,7 +1467,6 @@ fn select_profile_modal(
     let mut shell = ModalShell::new("dlg-repo-profile", format!("Select profile for {name}"))
         .width(500.0)
         .lead_icon(&ICON_USER, accent)
-        .on_close(move |s: &mut AppState| s.modal = cloning.then_some(ModalState::CloneRepo))
         .cancel(theme, "Cancel")
         .child(
             ui_text(description, 12.5, 400.0, desc_color)

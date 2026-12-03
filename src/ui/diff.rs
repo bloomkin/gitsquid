@@ -11,7 +11,7 @@ use rune_kit::syntax::{highlight, lang_for_path};
 
 use crate::config::DiffViewMode;
 use crate::git::diff::{
-    DiffFile, DiffLine, DiffLineKind, SplitRow, build_hunk_patch, for_each_split_row,
+    DiffFile, DiffLine, DiffLineKind, SplitRow, WordRange, build_hunk_patch, for_each_split_row,
 };
 use crate::git::{DiffTarget, FileStatus, GitOpRequest};
 use crate::state::{AppState, BusyOp, DiffPanelMode, DiffPanelState, FileBlameLine, FileViewContent};
@@ -715,7 +715,7 @@ impl CodeStyle {
     fn text(
         &self,
         line: &str,
-        word_change: Option<(&[(usize, usize)], Color)>,
+        word_change: Option<(WordRange, Color)>,
         selectable: bool,
     ) -> El {
         let code = if line.is_empty() {
@@ -724,13 +724,11 @@ impl CodeStyle {
         } else {
             let hl = highlight(self.lang, line);
             let mut spans = self.theme.diff.syntax.spans(&hl, 0);
-            if let Some((ranges, bg)) = word_change {
-                for &(a, b) in ranges {
-                    let mut span = Span::new(a, b);
-                    span.bg = Some(bg);
-                    span.bg_pad = 1.0;
-                    spans.push(span);
-                }
+            if let Some(((start, end), bg)) = word_change {
+                let mut span = Span::new(start, end);
+                span.bg = Some(bg);
+                span.bg_pad = 1.0;
+                spans.push(span);
             }
             rich(line, spans)
         };
@@ -784,7 +782,7 @@ fn code_line(
 ) -> El {
     let (bg, bar, word_bg, prefix) = line_colors(style.theme, ln.kind);
     let is_code = ln.kind != DiffLineKind::NoNewline;
-    let code = style.text(&ln.text, Some((ln.word_range.as_slice(), word_bg)), selectable && is_code);
+    let code = style.text(&ln.text, ln.word_range.map(|range| (range, word_bg)), selectable && is_code);
     let code = if is_code { code } else { code.color(style.theme.text_muted) };
     row().grow(1.0).min_w(0.0).self_stretch().fill(bg)
         .child(row().w(if split { 14.0 } else { 16.0 }).py(2.0).child(

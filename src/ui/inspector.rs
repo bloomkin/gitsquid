@@ -434,7 +434,6 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
         .center()
         .child(view_mode_switch(theme, "wip", s.inspector_mode));
 
-    let staging_all = matches!(busy, Some(BusyOp::StageAll));
     let split_lists = col()
         .key("wip-files-split")
         .grow(1.0)
@@ -466,62 +465,49 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
         theme.text_muted
     };
 
-    let committing = matches!(busy, Some(BusyOp::Commit { amend: false }));
-    let amending = matches!(busy, Some(BusyOp::Commit { amend: true }));
-    let staging = !has_staged && !s.tab.commit_amend && staging_all;
-    let busy_label = if amending { Some("Amending...") }
-        else if committing { Some("Committing...") }
-        else if staging { Some("Staging...") }
-        else { None };
-    let cta_loading = busy_label.is_some();
     let can_commit = s.tab.commit_amend || has_staged;
-    let (cta_label, cta_bg, cta_border, cta_fg, cta_hover, cta_action): (
-        String, Color, Option<Color>, Color, Option<Color>, Option<fn(&mut AppState)>,
-    ) = if let Some(label) = busy_label {
-        (label.into(), theme.commit.busy_bg, Some(theme.green), theme.on_commit, None, None)
-    } else if can_commit {
-        let count = repo.staged.len();
-        let label = if s.tab.commit_amend { "Amend previous commit".into() } else {
-            format!("Commit changes to {count} {}", if count == 1 { "file" } else { "files" })
-        };
-        let ready = summary_ok && !any_busy;
-        let (bg, border, fg) = if summary_ok {
-            (theme.commit_cta, None, theme.on_commit)
-        } else {
-            (theme.commit.waiting_bg, Some(theme.commit.waiting_border), theme.commit.waiting_text)
-        };
-        (label, bg, border, fg, ready.then_some(theme.commit_cta_hover), ready.then_some(submit_commit))
-    } else {
-        let ready = has_unstaged && !any_busy;
-        ("Stage Changes to Commit".into(), theme.commit.waiting_bg, Some(theme.commit.waiting_border),
-            theme.commit.waiting_text, ready.then_some(theme.commit.waiting_hover),
-            ready.then_some(|s: &mut AppState| s.dispatch_op(GitOpRequest::StageAll)))
+    let busy_label = match busy {
+        Some(BusyOp::Commit { amend: true }) => Some("Amending..."),
+        Some(BusyOp::Commit { amend: false }) => Some("Committing..."),
+        Some(BusyOp::StageAll) if !can_commit => Some("Staging..."),
+        _ => None,
     };
-
-    let mut commit_btn = row()
-        .key("commit-submit-btn")
-        .w_full()
-        .h(40.0)
-        .radius(4.0)
-        .fill(cta_bg)
-        .gap(7.0)
-        .center();
-    if let Some(bc) = cta_border {
-        commit_btn = commit_btn.border(1.0, bc);
-    }
-    if let Some(hv) = cta_hover {
-        commit_btn = commit_btn.hover(hv);
-    }
-    if let Some(act) = cta_action {
-        commit_btn = commit_btn.on_press(act);
-    }
-    commit_btn = commit_btn
-        .child(if cta_loading {
-            Spinner::new().size(15.0).color(cta_fg).build(&theme.kit)
+    let mut commit_btn = row().key("commit-submit-btn").w_full().h(40.0).radius(4.0).gap(7.0).center();
+    let (label, fg) = if let Some(label) = busy_label {
+        commit_btn = commit_btn.fill(theme.commit.busy_bg).border(1.0, theme.green);
+        (label.into(), theme.on_commit)
+    } else {
+        let fg = if can_commit && summary_ok {
+            commit_btn = commit_btn.fill(theme.commit_cta);
+            if !any_busy {
+                commit_btn = commit_btn.hover(theme.commit_cta_hover).on_press(submit_commit);
+            }
+            theme.on_commit
         } else {
-            icon(&ICON_COMMIT, 15.0).color(cta_fg)
+            commit_btn = commit_btn.fill(theme.commit.waiting_bg).border(1.0, theme.commit.waiting_border);
+            if !can_commit && has_unstaged && !any_busy {
+                commit_btn = commit_btn.hover(theme.commit.waiting_hover)
+                    .on_press(|s: &mut AppState| s.dispatch_op(GitOpRequest::StageAll));
+            }
+            theme.commit.waiting_text
+        };
+        let label = if s.tab.commit_amend {
+            "Amend previous commit".into()
+        } else if has_staged {
+            let count = repo.staged.len();
+            format!("Commit changes to {count} {}", if count == 1 { "file" } else { "files" })
+        } else {
+            "Stage Changes to Commit".into()
+        };
+        (label, fg)
+    };
+    commit_btn = commit_btn
+        .child(if busy_label.is_some() {
+            Spinner::new().size(15.0).color(fg).build(&theme.kit)
+        } else {
+            icon(&ICON_COMMIT, 15.0).color(fg)
         })
-        .child(ui_text(cta_label, 13.5, 600.0, cta_fg));
+        .child(ui_text(label, 13.5, 600.0, fg));
 
     let stash_busy = matches!(busy, Some(BusyOp::Stash));
     let mut stash_btn = row()
