@@ -6,7 +6,7 @@ use rune::{
     Align, Color, Drag, El, GrowthSpec, Phase, ScrollPos, ScrollSpec, Shape, Span, Tx, col, el,
     icon, rich, row, text,
 };
-use rune_kit::ScrollBar;
+use rune_kit::{ScrollBar, ScrollBarStyle};
 use rune_kit::syntax::{highlight, lang_for_path};
 
 use crate::config::DiffViewMode;
@@ -662,6 +662,7 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
             lens_watch.set(minimap_lens_rect(&pos, MINIMAP_W));
         })
         .child(vrows);
+    let diff_scroll = if wrap { diff_scroll } else { diff_scroll.scroll_xy() };
 
     let metrics_drag = s.diff_scroll_metrics.clone();
     let lens_el = el()
@@ -758,7 +759,7 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .child(diff_scroll)
+        .child(diff_scroll.scroll_bar_styled(ScrollBarStyle::from_kit(&theme.kit).horizontal()))
         .child(minimap)
 }
 
@@ -906,7 +907,7 @@ impl CodeStyle {
             .color(self.theme.text)
             .selectable(selectable)
             .selection_color(self.theme.kit.selection());
-        if self.wrap { code.wrap() } else { code }
+        if self.wrap { code.wrap_anywhere() } else { code.nowrap() }
     }
 }
 
@@ -1063,14 +1064,18 @@ fn build_file_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
             },
         );
 
-    col()
+    let scroll = col()
         .key("file-scroll")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
         .scroll(ScrollSpec::default())
-        .child(vrows)
-        .scroll_bar(&theme.kit)
+        .child(vrows);
+    if wrap {
+        scroll.scroll_bar(&theme.kit)
+    } else {
+        scroll.scroll_xy().scroll_bars_xy(&theme.kit)
+    }
 }
 
 fn build_history_body(d: &DiffPanelState, theme: &'static Theme) -> El {

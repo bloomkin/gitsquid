@@ -464,42 +464,6 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
                     fs_control,
                 ))
                 .child(build_diff_preview(theme, cur_fs)),
-        )
-        .child(
-            col()
-                .w_full()
-                .pt(12.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], theme.border)
-                .child(setting_toggle_row(
-                    theme,
-                    "settings-word-wrap",
-                    "Wrap long lines",
-                    Some("Wrap code lines that exceed the diff pane width."),
-                    s.config.settings.word_wrap_diff,
-                    |s| {
-                        s.config.settings.word_wrap_diff = !s.config.settings.word_wrap_diff;
-                        s.diff_version += 1;
-                        s.save_config();
-                    },
-                )),
-        )
-        .child(
-            col()
-                .w_full()
-                .pt(12.0)
-                .border_sides([1.0, 0.0, 0.0, 0.0], theme.border)
-                .child(setting_toggle_row(
-                    theme,
-                    "settings-ignore-ws",
-                    "Ignore whitespace changes",
-                    Some("Hide indentation and trailing whitespace diffs."),
-                    s.config.settings.ignore_whitespace,
-                    |s| {
-                        s.config.settings.ignore_whitespace = !s.config.settings.ignore_whitespace;
-                        s.save_config();
-                        s.reload_active_diff();
-                    },
-                )),
         );
 
     let inner = col()

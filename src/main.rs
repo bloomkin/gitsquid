@@ -867,6 +867,38 @@ mod tests {
     }
 
     #[test]
+    fn diff_wrap_toolbar_switches_between_scrolling_and_wrapping() {
+        use config::DiffViewMode::{Inline, Split, Unified};
+
+        let long = "long_line_".repeat(100);
+        let patch = format!("@@ -1 +1 @@\n-{long}old\n+{long}new\n");
+        for (mode, code_row) in [(Unified, "drow-2"), (Inline, "drow-1"), (Split, "drow-1/old")] {
+            let mut state = AppState::default();
+            scene_diff(&mut state);
+            state.config.settings.diff_mode = mode;
+            let CenterView::Diff(d) = &mut state.tab.center_view else { unreachable!() };
+            d.loaded_diff_mode = mode;
+            d.diff = Some(ui::diff::DiffPresentation::new(parse_unified_diff(&patch, &d.path)));
+            let mut rt = runtime(state);
+            rt.frame(FRAME);
+
+            let rect = |rt: &Runtime<AppState>| rt.presented(&code_key(rt, code_row)).unwrap().0;
+            let unwrapped = rect(&rt);
+            rt.update(|_, tx| tx.scroll_to_x("diff-scroll", 300.0));
+            rt.frame(FRAME);
+            assert!(rect(&rt)[0] < unwrapped[0], "{mode:?}");
+
+            click(&mut rt, "diff-wrap-btn");
+            let wrapped = rect(&rt);
+            assert!(wrapped[3] > unwrapped[3], "{mode:?}");
+            assert_eq!(wrapped[0], unwrapped[0]);
+
+            click(&mut rt, "diff-wrap-btn");
+            assert_eq!(rect(&rt)[3], unwrapped[3]);
+        }
+    }
+
+    #[test]
     fn diff_code_selection_copies_across_virtualized_rows() {
         let mut state = AppState::default();
         scene_diff(&mut state);
