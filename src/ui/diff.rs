@@ -316,10 +316,6 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
         .children(wip_pill)
         .child(center_toggle);
 
-    let diff_mode = s.config.settings.diff_mode;
-    let wrap = s.config.settings.word_wrap_diff;
-    let ignore_ws = s.config.settings.ignore_whitespace;
-
     let blame_history = (!is_untracked).then(|| {
         segmented_group(
             theme,
@@ -346,77 +342,82 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
         )
     });
 
-    let view_mode = segmented_group(
-        theme,
-        [
-            seg_icon_btn(
-                theme,
-                "diff-mode-unified",
-                &ICON_HUNK,
-                13.0,
-                diff_mode == DiffViewMode::Unified,
-                "Hunk view",
-                |s| s.set_diff_view_mode(DiffViewMode::Unified),
-            ),
-            seg_icon_btn(
-                theme,
-                "diff-mode-inline",
-                &ICON_LIST,
-                13.0,
-                diff_mode == DiffViewMode::Inline,
-                "Inline view",
-                |s| s.set_diff_view_mode(DiffViewMode::Inline),
-            ),
-            seg_icon_btn(
-                theme,
-                "diff-mode-split",
-                &ICON_SPLIT,
-                13.0,
-                diff_mode == DiffViewMode::Split,
-                "Split view",
-                |s| s.set_diff_view_mode(DiffViewMode::Split),
-            ),
-        ],
-    );
-
-    let format_toggles = segmented_group(
-        theme,
-        [
-            seg_icon_btn(
-                theme,
-                "diff-ws-btn",
-                &ICON_PILCROW,
-                13.0,
-                ignore_ws,
-                "Ignore whitespace",
-                |s| {
-                    s.config.settings.ignore_whitespace = !s.config.settings.ignore_whitespace;
-                    s.save_config();
-                    s.reload_active_diff();
-                },
-            ),
-            seg_icon_btn(
-                theme,
-                "diff-wrap-btn",
-                &ICON_WRAP,
-                13.0,
-                wrap,
-                "Toggle word wrap",
-                |s| {
-                    s.config.settings.word_wrap_diff = !s.config.settings.word_wrap_diff;
-                    s.diff_version += 1;
-                    s.save_config();
-                },
-            ),
-        ],
-    );
-
-    let right_tools = row()
+    let mut right_tools = row()
         .gap(8.0)
         .center_y()
-        .children(blame_history)
-        .child(view_mode)
-        .child(format_toggles);
+        .children(blame_history);
+    if d.mode == DiffPanelMode::Diff {
+        let diff_mode = s.config.settings.diff_mode;
+        let wrap = s.config.settings.word_wrap_diff;
+        let ignore_ws = s.config.settings.ignore_whitespace;
+
+        let view_mode = segmented_group(
+            theme,
+            [
+                seg_icon_btn(
+                    theme,
+                    "diff-mode-unified",
+                    &ICON_HUNK,
+                    13.0,
+                    diff_mode == DiffViewMode::Unified,
+                    "Hunk view",
+                    |s| s.set_diff_view_mode(DiffViewMode::Unified),
+                ),
+                seg_icon_btn(
+                    theme,
+                    "diff-mode-inline",
+                    &ICON_LIST,
+                    13.0,
+                    diff_mode == DiffViewMode::Inline,
+                    "Inline view",
+                    |s| s.set_diff_view_mode(DiffViewMode::Inline),
+                ),
+                seg_icon_btn(
+                    theme,
+                    "diff-mode-split",
+                    &ICON_SPLIT,
+                    13.0,
+                    diff_mode == DiffViewMode::Split,
+                    "Split view",
+                    |s| s.set_diff_view_mode(DiffViewMode::Split),
+                ),
+            ],
+        );
+
+        let format_toggles = segmented_group(
+            theme,
+            [
+                seg_icon_btn(
+                    theme,
+                    "diff-ws-btn",
+                    &ICON_PILCROW,
+                    13.0,
+                    ignore_ws,
+                    "Ignore whitespace",
+                    |s| {
+                        s.config.settings.ignore_whitespace = !s.config.settings.ignore_whitespace;
+                        s.save_config();
+                        s.reload_active_diff();
+                    },
+                ),
+                seg_icon_btn(
+                    theme,
+                    "diff-wrap-btn",
+                    &ICON_WRAP,
+                    13.0,
+                    wrap,
+                    "Toggle word wrap",
+                    |s| {
+                        s.config.settings.word_wrap_diff = !s.config.settings.word_wrap_diff;
+                        s.diff_version += 1;
+                        s.save_config();
+                    },
+                ),
+            ],
+        );
+
+        right_tools = right_tools.child(view_mode).child(format_toggles);
+    }
 
     let left_slot = row().grow(1.0).min_w(0.0);
     let right_slot = row().grow(1.0).justify_end().center_y().child(right_tools);

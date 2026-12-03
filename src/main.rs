@@ -1899,6 +1899,16 @@ mod tests {
         rt.frame(FRAME);
         assert_eq!(rt.state.config.settings.diff_mode, config::DiffViewMode::Unified);
 
+        let diff_controls = [
+            "diff-mode-unified", "diff-mode-inline", "diff-mode-split", "diff-ws-btn", "diff-wrap-btn",
+        ];
+        click(&mut rt, "diff-tab-file");
+        assert!(diff_controls.iter().all(|key| rt.find(key).is_none()));
+        click(&mut rt, "diff-history-btn");
+        assert!(diff_controls.iter().all(|key| rt.find(key).is_none()));
+        click(&mut rt, "diff-tab-diff");
+        assert!(diff_controls.iter().all(|key| rt.find(key).is_some()));
+
         // Down/Up inside diff view step across unstaged and staged files
         press(&mut rt, Key::Down);
         assert!(
