@@ -167,7 +167,7 @@ pub enum ContextTarget {
     Worktree { path: String, is_main: bool },
     Submodule { name: String, path: String },
     Commit { sha: String, short: String },
-    BranchDrop { drop: Box<BranchDrop>, relation: BranchDropRelation },
+    BranchDrop { drop: Box<BranchDrop>, relation: BranchDropRelation, dragged_tag: bool },
     WipFile { path: String, staged: bool, untracked: bool },
 }
 
@@ -182,6 +182,7 @@ pub struct GraphBranchDrag {
     pub size: [f32; 2],
     pub position: Live<[f32; 2]>,
     pub started: bool,
+    pub can_drop: bool,
     pub pointer_target: Option<GraphDropTarget>,
     pub target: Option<GraphDropTarget>,
 }
@@ -1673,16 +1674,20 @@ impl AppState {
         self.graph_ref_hover = None;
     }
 
-    pub fn open_branch_drop(&mut self, drop: BranchDrop, point: PointerPress) {
+    pub fn open_branch_drop(&mut self, drop: BranchDrop, point: PointerPress, dragged_tag: bool) {
         if self.is_op_busy() || self.modal.is_some() || self.popover.is_some()
             || self.active_repo_path() != Some(drop.repo.as_str())
         {
             return;
         }
         let Some(repo) = &self.repo else { return };
-        let relation = repo.branch_drop_relation(&drop);
+        let relation = repo.branch_drop_relation(&drop.source.target_sha, &drop.target_sha);
+        if dragged_tag && relation == BranchDropRelation::Ancestor {
+            self.graph_ref_hover = None;
+            return;
+        }
         self.context_menu = Some(ContextMenuState {
-            point, target: ContextTarget::BranchDrop { drop: Box::new(drop), relation },
+            point, target: ContextTarget::BranchDrop { drop: Box::new(drop), relation, dragged_tag },
         });
     }
 

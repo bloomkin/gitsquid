@@ -1290,6 +1290,10 @@ mod tests {
     #[test]
     fn dropping_the_checked_out_branch_offers_actions_without_running_git() {
         let mut state = fixture_state(false, true);
+        let repo = state.repo.as_mut().unwrap();
+        let tag = repo.refs.iter_mut().find(|r| r.kind == RefKind::Tag).unwrap();
+        tag.target_sha.clone_from(&repo.commits.last().unwrap().sha);
+        repo.graph = compute_graph(&repo.commits, &repo.refs, repo.commits[0].timestamp);
         let (worker, requests) = std::sync::mpsc::channel();
         state.worker = Some(worker);
         let mut rt = runtime(state);
@@ -1340,6 +1344,7 @@ mod tests {
 
         assert!(rt.find("branch-drop-fast-forward").is_some());
         assert!(rt.find("branch-drop-merge").is_some());
+        assert!(rt.find("branch-drop-reset").is_none());
         click(&mut rt, "branch-drop-rebase");
         assert!(matches!(
             rt.state.modal,
@@ -1349,35 +1354,47 @@ mod tests {
         assert!(requests.try_recv().is_err());
         press(&mut rt, Key::Escape);
 
-        let drop = drop_on(&mut rt, "gr-e8aeeb1f1c8fed7b");
-        assert!(drop.target_ref.is_none());
+        let drop = drop_on(&mut rt, "branch-ref-refs/tags/v1.4.0");
+        assert_eq!(drop.target_label(), "v1.4.0");
         assert!(rt.find("branch-drop-fast-forward").is_none());
         assert!(rt.find("branch-drop-merge").is_none());
+        assert!(rt.find("branch-drop-rebase").is_none());
         click(&mut rt, "branch-drop-reset");
         assert!(matches!(
             rt.state.modal,
             Some(ModalState::ResetConfirm { branch_drop: Some(ref reset), .. }) if reset == &drop
         ));
         assert!(requests.try_recv().is_err());
+        press(&mut rt, Key::Escape);
+
+        let (x, y) = rt.find("branch-ref-refs/tags/v1.4.0").unwrap();
+        let (a, b) = rt.find("branch-ref-refs/heads/staging").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_move(a, b);
+        rt.frame(FRAME);
+        assert!(rt.presented("graph-drop-commit-highlight").is_none());
+        rt.pointer_up(a, b);
+        rt.frame(FRAME);
+        assert!(rt.state.context_menu.is_none());
     }
 
     #[test]
     fn dragging_other_graph_refs_onto_the_checked_out_branch() {
-        let mut rt = runtime(fixture_state(false, true));
+        let mut state = fixture_state(false, true);
+        let repo = state.repo.as_mut().unwrap();
+        let tag = repo.refs.iter_mut().find(|r| r.kind == RefKind::Tag).unwrap();
+        tag.target_sha.clone_from(&repo.commits[1].sha);
+        repo.graph = compute_graph(&repo.commits, &repo.refs, repo.commits[0].timestamp);
+        let mut rt = runtime(state);
         rt.on_key = Some(on_key);
         rt.frame(FRAME);
 
         for (key, name) in [
             ("branch-ref-refs/heads/master", "master"),
             ("branch-ref-refs/remotes/origin/staging", "origin/staging"),
-            ("graph-listed-refs/tags/v1.4.0", "v1.4.0"),
+            ("branch-ref-refs/tags/v1.4.0", "v1.4.0"),
         ] {
-            if name == "v1.4.0" {
-                let (x, y) = rt.find("graph-ref-more-ab1b7f9c3d656651").unwrap();
-                rt.pointer_move(x, y);
-                rt.frame(0.3);
-                rt.frame(FRAME);
-            }
             let (x, y) = rt.find(key).unwrap();
             let (a, b) = rt.find("branch-ref-refs/heads/staging").unwrap();
             rt.pointer_move(x, y);
@@ -1393,6 +1410,12 @@ mod tests {
                 Some(ContextTarget::BranchDrop { drop, .. })
                     if drop.source.name == "staging" && drop.target_label() == name
             ));
+            if name == "v1.4.0" {
+                assert!(rt.find("branch-drop-fast-forward").is_some());
+                assert!(rt.find("branch-drop-merge").is_some());
+                assert!(rt.find("branch-drop-rebase").is_none());
+                assert!(rt.find("branch-drop-reset").is_none());
+            }
             press(&mut rt, Key::Escape);
         }
     }

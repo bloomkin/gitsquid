@@ -241,7 +241,7 @@ impl RepoData {
         self.commits.iter().find(|c| c.sha == sha)
     }
 
-    pub fn branch_drop_relation(&self, drop: &BranchDrop) -> BranchDropRelation {
+    pub fn branch_drop_relation(&self, source: &str, target: &str) -> BranchDropRelation {
         let is_ancestor = |ancestor: &str, descendant: &str| {
             let mut pending = HashSet::from([descendant]);
             // Git loads children before parents, so paths between visible commits
@@ -257,8 +257,6 @@ impl RepoData {
             }
             false
         };
-        let source = &drop.source.target_sha;
-        let target = &drop.target_sha;
         if is_ancestor(source, target) {
             BranchDropRelation::Descendant
         } else if is_ancestor(target, source) {

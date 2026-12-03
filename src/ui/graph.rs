@@ -9,7 +9,7 @@ use rune::{
 use rune_kit::{Placement, ScrollBar, TextInput, popover};
 
 use crate::git::graph::{GraphNodeKind, GraphRow};
-use crate::git::{BranchDrop, Commit, FileStatus, GitOpRequest, RefInfo, RefKind, ResetMode};
+use crate::git::{BranchDrop, BranchDropRelation, Commit, FileStatus, GitOpRequest, RefInfo, RefKind, ResetMode};
 use crate::state::{
     AppState, CenterView, ContextMenuState, ContextTarget, GraphBranchDrag, GraphDropTarget, ModalState,
 };
@@ -93,6 +93,7 @@ fn observe_branch_drop_target(el: El, sha: &str, label_key: Option<&str>) -> El 
     };
     el.on_pointer_move_local(move |s: &mut AppState, _, tx| {
         if let Some(drag) = &mut s.graph_branch_drag
+            && drag.can_drop
             && drag.source.target_sha != target.sha
             && (drag.source.is_head || s.repo.as_ref()
                 .is_some_and(|repo| repo.head_sha.as_deref() == Some(target.sha.as_str())
@@ -119,6 +120,11 @@ fn with_branch_drag(pill: El, reference: &RefInfo) -> El {
                     size: [drag.w, drag.h],
                     position: Live::new([x - drag.start_x, y - drag.start_y]),
                     started: false,
+                    can_drop: source.kind != RefKind::Tag || s.repo.as_ref().is_some_and(|repo| {
+                        repo.head_sha.as_deref().is_some_and(|head| {
+                            repo.branch_drop_relation(head, &source.target_sha) != BranchDropRelation::Ancestor
+                        })
+                    }),
                     pointer_target: None,
                     target: None,
                 });
@@ -177,7 +183,7 @@ fn with_branch_drag(pill: El, reference: &RefInfo) -> El {
                         })
                     };
                     if let Some(drop) = drop {
-                        s.open_branch_drop(drop, PointerPress { x, y });
+                        s.open_branch_drop(drop, PointerPress { x, y }, source.kind == RefKind::Tag);
                         return;
                     }
                 }

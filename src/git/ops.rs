@@ -638,7 +638,7 @@ mod tests {
             target_sha: next.clone(),
         };
         assert!(drop.target_ref.is_some());
-        assert_eq!(graph.branch_drop_relation(&drop), BranchDropRelation::Descendant);
+        assert_eq!(graph.branch_drop_relation(&drop.source.target_sha, &drop.target_sha), BranchDropRelation::Descendant);
         let op = GitOpRequest::BranchDrop { drop: Box::new(drop.clone()), action: BranchDropAction::FastForward };
         repo.run(op.clone());
         assert_eq!(repo.oid("HEAD"), next);
@@ -653,7 +653,7 @@ mod tests {
         let diverged = repo.oid("HEAD");
         drop.source.target_sha.clone_from(&diverged);
         let graph = load_repo(repo.path(), 50).unwrap();
-        assert_eq!(graph.branch_drop_relation(&drop), BranchDropRelation::Diverged);
+        assert_eq!(graph.branch_drop_relation(&drop.source.target_sha, &drop.target_sha), BranchDropRelation::Diverged);
         assert!(execute_op(repo.path(), GitOpRequest::BranchDrop {
             drop: Box::new(drop), action: BranchDropAction::FastForward,
         }).is_err());
