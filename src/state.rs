@@ -181,6 +181,13 @@ pub struct GraphBranchDrag {
     pub source: RefInfo,
     pub size: [f32; 2],
     pub position: Live<[f32; 2]>,
+    pub target: Option<GraphDropTarget>,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct GraphDropTarget {
+    pub sha: String,
+    pub label_key: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1296,7 +1296,7 @@ mod tests {
         rt.on_key = Some(on_key);
         rt.frame(FRAME);
 
-        let drop_on = |rt: &mut Runtime<AppState>, target| {
+        let drop_on = |rt: &mut Runtime<AppState>, target: &str| {
             let (x, y) = rt.find("branch-ref-refs/heads/staging").unwrap();
             let (a, b) = rt.find(target).unwrap();
             rt.pointer_move(x, y);
@@ -1306,16 +1306,30 @@ mod tests {
             let preview = rt.presented("graph-branch-drag-label").unwrap().0;
             assert!(preview[0] <= a && a <= preview[0] + preview[2]);
             assert!(preview[1] <= b && b <= preview[1] + preview[3]);
+            let highlight = rt.presented("graph-drop-commit-highlight")
+                .unwrap_or_else(|| panic!("missing drop highlight for {target}")).0;
+            assert!(highlight[1] <= b && b <= highlight[1] + highlight[3]);
+            assert_eq!(
+                rt.presented("graph-drop-ref-highlight").is_some(),
+                target.starts_with("branch-ref-"),
+            );
             rt.pointer_move(a + 3.0, b + 3.0);
             rt.frame(FRAME);
             let moved = rt.presented("graph-branch-drag-label").unwrap().0;
             assert!((moved[0] - preview[0] - 3.0).abs() < 0.1);
             assert!((moved[1] - preview[1] - 3.0).abs() < 0.1);
             assert!(requests.try_recv().is_err());
+            rt.pointer_move(x, y);
+            rt.frame(FRAME);
+            assert!(rt.presented("graph-drop-commit-highlight").is_none());
+            assert!(rt.presented("graph-drop-ref-highlight").is_none());
+            rt.pointer_move(a, b);
+            rt.frame(FRAME);
             rt.pointer_up(a, b);
             rt.frame(FRAME);
             assert!(rt.state.graph_branch_drag.is_none());
             assert!(rt.presented("graph-branch-drag-label").is_none());
+            assert!(rt.presented("graph-drop-commit-highlight").is_none());
             assert!(requests.try_recv().is_err());
             let Some(state::ContextMenuState { target: ContextTarget::BranchDrop { drop, .. }, .. }) =
                 &rt.state.context_menu else { panic!("dropping should open the action menu"); };
