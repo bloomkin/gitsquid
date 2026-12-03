@@ -131,7 +131,7 @@ fn diff_code_selection_copies_across_virtualized_rows() {
     rt.update(|s, _| {
         s.switch_diff_panel_mode(state::DiffPanelMode::File);
         let CenterView::Diff(d) = &s.tab.center_view else { unreachable!() };
-        s.on_file_view_loaded(s.load_gen, d.target.path().to_owned(), Ok(source.clone()));
+        s.on_file_view_loaded(s.load_gen, d.target.clone(), Ok(source.clone()));
     });
     rt.frame(FRAME);
     assert!(rt.selected_text().is_none());
@@ -177,7 +177,7 @@ fn diff_code_selection_copies_across_virtualized_rows() {
 
     rt.update(|s, _| {
         let CenterView::Diff(d) = &s.tab.center_view else { unreachable!() };
-        s.on_file_view_loaded(s.load_gen, d.target.path().to_owned(), Ok(source.replace("middle", "updated")));
+        s.on_file_view_loaded(s.load_gen, d.target.clone(), Ok(source.replace("middle", "updated")));
     });
     rt.frame(FRAME);
     assert!(rt.selected_text().is_none());

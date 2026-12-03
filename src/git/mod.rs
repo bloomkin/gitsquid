@@ -488,7 +488,7 @@ pub enum GitJob {
 pub enum RepoRead {
     CommitFiles(String),
     Diff { target: DiffTarget, ignore_ws: bool, mode: DiffViewMode },
-    File { path: String, sha: Option<String> },
+    File(DiffTarget),
     FileHistory { target: DiffTarget, include_revisions: bool },
 }
 
@@ -533,6 +533,21 @@ pub enum DiffTarget {
 }
 
 impl DiffTarget {
+    pub fn for_commit(sha: &str, path: String) -> Self {
+        match sha.strip_prefix("__stash_") {
+            Some(index) => Self::StashFile { selector: format!("stash@{{{index}}}"), path },
+            None => Self::CommitFile { sha: sha.into(), path },
+        }
+    }
+
+    pub fn revision(&self) -> Option<&str> {
+        match self {
+            Self::CommitFile { sha, .. } => Some(sha),
+            Self::StashFile { selector, .. } => Some(selector),
+            _ => None,
+        }
+    }
+
     pub fn path(&self) -> &str {
         match self {
             Self::WipUnstaged(path) | Self::WipStaged(path)
@@ -930,9 +945,9 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
                     let diff = diff::load_diff(&repo, &target, ignore_ws, mode);
                     request.deliver(handle, move |s| s.on_diff_loaded(epoch, target, mode, ignore_ws, diff));
                 }
-                RepoRead::File { path, sha } => {
-                    let content = repo::load_file_content(&repo, &path, sha.as_deref());
-                    request.deliver(handle, move |s| s.on_file_view_loaded(epoch, path, content));
+                RepoRead::File(target) => {
+                    let content = repo::load_file_content(&repo, target.path(), target.revision());
+                    request.deliver(handle, move |s| s.on_file_view_loaded(epoch, target, content));
                 }
                 RepoRead::FileHistory { target, include_revisions } => {
                     let revisions = include_revisions.then(|| repo::load_file_history(&repo, &target, 200));

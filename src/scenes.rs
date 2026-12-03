@@ -7,7 +7,7 @@ use crate::git::{
     Commit, CommitSignature, DiffTarget, FileChange, FileStatus, RefInfo, RefKind, RemoteEntry,
     RepoData, StashEntry, SubmoduleEntry, SubmoduleState, WorktreeEntry,
 };
-use crate::state::{self, AppState, CenterView, ModalState, SettingsTab};
+use crate::state::{ AppState, CenterView, ModalState, SettingsTab};
 
 type Scene = (&'static str, fn(&mut AppState));
 
@@ -293,12 +293,12 @@ index 1111111..2222222 100644
  }
 "#;
     let sha = s.tab.selected_commit.clone().unwrap();
-    let target = state::target_for_commit_file(&sha, path.into());
-    show_diff(s, target, Some(sha), Some(parse_unified_diff(sample_patch, path)));
+    let target = DiffTarget::for_commit(&sha, path.into());
+    show_diff(s, target, Some(parse_unified_diff(sample_patch, path)));
 }
 
-fn show_diff(s: &mut AppState, target: DiffTarget, sha: Option<String>, diff: Option<git::diff::DiffFile>) {
-    s.open_diff(target, sha);
+fn show_diff(s: &mut AppState, target: DiffTarget, diff: Option<git::diff::DiffFile>) {
+    s.open_diff(target);
     if let CenterView::Diff(panel) = &mut s.tab.center_view {
         panel.diff = diff.map(ui::diff::DiffPresentation::new);
         panel.loading = false;
@@ -374,7 +374,7 @@ fn scene_cwd(s: &mut AppState) {
             };
             st.tab.selected_commit = Some("__wip__".into());
             let loaded = git::diff::load_diff(&cwd_str, &target, ignore_ws, diff_mode).ok();
-            show_diff(&mut st, target, None, loaded);
+            show_diff(&mut st, target, loaded);
         } else if let Ok(path) = std::env::var("GITSQUID_OPEN_COMMIT_FILE")
             && let Some(sha) = st.tab.selected_commit.clone().filter(|s| s != "__wip__")
         {
@@ -382,9 +382,9 @@ fn scene_cwd(s: &mut AppState) {
                 st.commit_files = files;
                 st.commit_files_sha = Some(sha.clone());
             }
-            let target = state::target_for_commit_file(&sha, path);
+            let target = DiffTarget::for_commit(&sha, path);
             let loaded = git::diff::load_diff(&cwd_str, &target, ignore_ws, diff_mode).ok();
-            show_diff(&mut st, target, Some(sha), loaded);
+            show_diff(&mut st, target, loaded);
         }
     }
     *s = st;

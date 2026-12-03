@@ -27,20 +27,6 @@ use crate::git::{
     ForcePushTarget, GitOpRequest, PullMode, ReadSlot, RefInfo, RepoData, RepoRead, ResetMode, UndoAction,
 };
 
-pub fn target_for_commit_file(sha: &str, path: String) -> DiffTarget {
-    if let Some(idx_str) = sha.strip_prefix("__stash_") {
-        DiffTarget::StashFile {
-            selector: format!("stash@{{{idx_str}}}"),
-            path,
-        }
-    } else {
-        DiffTarget::CommitFile {
-            sha: sha.to_string(),
-            path,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InspectorViewMode {
     Path,
@@ -82,7 +68,6 @@ impl FileViewContent {
 #[derive(Clone, Debug)]
 pub struct DiffPanelState {
     pub target: DiffTarget,
-    pub commit_sha: Option<String>,
     pub mode: DiffPanelMode,
     pub diff: Option<Rc<DiffPresentation>>,
     pub file_content: Option<Rc<FileViewContent>>,
@@ -1563,7 +1548,7 @@ impl AppState {
         });
     }
 
-    pub fn open_diff(&mut self, target: DiffTarget, commit_sha: Option<String>) {
+    pub fn open_diff(&mut self, target: DiffTarget) {
         self.close_file_history();
         self.graph_ref_hover = None;
         self.tab.selected_file_path = Some(target.path().to_owned());
@@ -1572,7 +1557,6 @@ impl AppState {
         let diff_mode = self.config.settings.diff_mode;
         self.tab.center_view = CenterView::Diff(DiffPanelState {
             target,
-            commit_sha,
             mode: DiffPanelMode::Diff,
             diff: None,
             file_content: None,
@@ -1597,9 +1581,7 @@ impl AppState {
                 }
                 RepoRead::Diff { target: d.target.clone(), ignore_ws: self.config.settings.ignore_whitespace, mode }
             }
-            DiffPanelMode::File => RepoRead::File {
-                path: d.target.path().to_owned(), sha: d.commit_sha.clone(),
-            },
+            DiffPanelMode::File => RepoRead::File(d.target.clone()),
         };
         self.request_repo_read(&self.diff_read, kind);
     }
@@ -2006,14 +1988,14 @@ impl AppState {
     pub fn on_file_view_loaded(
         &mut self,
         epoch: u64,
-        path: String,
+        target: DiffTarget,
         content: Result<String, String>,
     ) {
         if epoch != self.load_gen {
             return;
         }
         if let CenterView::Diff(ref mut d) = self.tab.center_view
-            && d.target.path() == path
+            && d.target == target
         {
             d.loading = false;
             match content {

@@ -565,13 +565,8 @@ pub fn load_commit_files(repo: &str, sha: &str) -> Result<Vec<FileChange>, Strin
 pub fn load_file_content(repo: &str, path: &str, sha: Option<&str>) -> Result<String, String> {
     use std::io::Read;
 
-    if let Some(s) = sha {
-        let spec = if let Some(idx) = s.strip_prefix("__stash_") {
-            format!("stash@{{{idx}}}:{path}")
-        } else {
-            format!("{s}:{path}")
-        };
-        load_file_blob(repo, &spec)
+    if let Some(revision) = sha {
+        load_file_blob(repo, &format!("{revision}:{path}"))
     } else {
         let abs = Path::new(repo).join(path);
         let mut bytes = Vec::new();
@@ -591,11 +586,7 @@ fn load_file_blob(repo: &str, spec: &str) -> Result<String, String> {
 
 pub fn load_blamed_file(repo: &str, target: &DiffTarget) -> Result<BlamedFile, String> {
     let path = target.path();
-    let revision = match target {
-        DiffTarget::CommitFile { sha, .. } => Some(sha.as_str()),
-        DiffTarget::StashFile { selector, .. } => Some(selector.as_str()),
-        _ => None,
-    };
+    let revision = target.revision();
     let content = match target {
         DiffTarget::WipStaged(_) => load_file_blob(repo, &format!(":{path}")),
         _ => load_file_content(repo, path, revision),

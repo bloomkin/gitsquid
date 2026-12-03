@@ -6,7 +6,7 @@ use std::rc::Rc;
 use rune::{El, GrowthSpec, ScrollSpec, Tx, col, icon, row};
 
 use crate::git::{DiffTarget, FileChange};
-use crate::state::{AppState, CenterView, InspectorViewMode, target_for_commit_file};
+use crate::state::{AppState, CenterView, InspectorViewMode};
 
 use super::super::theme::{ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_FOLDER, Theme, ui_text};
 use rune_kit::ScrollBar;
@@ -356,30 +356,20 @@ impl AppState {
     }
 
     fn move_inspector_selection(&mut self, delta: Option<isize>, tx: &mut Tx) {
-        let Some((section, path, sha)) = self.next_inspector_file(delta) else {
-            return;
-        };
-        let target = match section {
-            Section::Commit => {
-                target_for_commit_file(sha.as_deref().unwrap_or_default(), path.clone())
-            }
-            Section::Unstaged => DiffTarget::WipUnstaged(path.clone()),
-            Section::Staged => DiffTarget::WipStaged(path.clone()),
-        };
+        let Some(target) = self.next_inspector_file(delta) else { return };
+        let path = target.path();
+        let section = Section::for_target(&target);
         if self.inspector_mode == InspectorViewMode::Tree {
-            self.expand_tree_folders_for_path(section.scope(), &path);
+            self.expand_tree_folders_for_path(section.scope(), path);
         }
         tx.scroll_into_view_in(
             section.scroll_key(),
-            section.file_key(&path, self.inspector_mode),
+            section.file_key(path, self.inspector_mode),
         );
-        self.open_diff(target, sha);
+        self.open_diff(target);
     }
 
-    fn next_inspector_file(
-        &self,
-        delta: Option<isize>,
-    ) -> Option<(Section, String, Option<String>)> {
+    fn next_inspector_file(&self, delta: Option<isize>) -> Option<DiffTarget> {
         let sha = self.tab.selected_commit.as_deref()?;
         let wip = sha == "__wip__";
         let first = if wip {
@@ -421,7 +411,11 @@ impl AppState {
             }
         }
         let (section, path) = files.nth(index)?;
-        Some((section, path.to_owned(), (!wip).then(|| sha.to_owned())))
+        Some(match section {
+            Section::Commit => DiffTarget::for_commit(sha, path.to_owned()),
+            Section::Staged => DiffTarget::WipStaged(path.to_owned()),
+            Section::Unstaged => DiffTarget::WipUnstaged(path.to_owned()),
+        })
     }
 }
 
@@ -452,10 +446,7 @@ mod tests {
         assert!(rt.find("wip-s-file-0998").is_some());
 
         rt.update(|s, _| {
-            s.open_diff(
-                DiffTarget::WipStaged("file-0998".into()),
-                None,
-            )
+            s.open_diff(DiffTarget::WipStaged("file-0998".into()))
         });
         rt.frame(1.0 / 60.0);
         rt.update(|s, tx| s.navigate_diff_files(-1, tx));

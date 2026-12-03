@@ -10,7 +10,6 @@ use crate::config::initials_of;
 use crate::git::{DiffTarget, FileChange, FileStatus, GitOpRequest};
 use crate::state::{
     AppState, BusyOp, CenterView, ContextMenuState, ContextTarget, InspectorViewMode, ModalState,
-    target_for_commit_file,
 };
 
 use super::theme::{
@@ -349,12 +348,11 @@ fn build_commit_file_row(
     pl: f32,
     show_dir: bool,
 ) -> El {
-    let sha_owned = sha.to_string();
-    let target = target_for_commit_file(sha, f.path.clone());
+    let target = DiffTarget::for_commit(sha, f.path.clone());
     changed_file_row(theme, f, selected, pl, show_dir)
         .on_press_tx(move |s: &mut AppState, tx| {
             tx.blur();
-            s.open_diff(target.clone(), Some(sha_owned.clone()));
+            s.open_diff(target.clone());
         })
 }
 
@@ -759,7 +757,7 @@ fn build_wip_file_row(
             } else {
                 DiffTarget::WipUnstaged(path_diff.clone())
             };
-            s.open_diff(target, None);
+            s.open_diff(target);
         })
         .on_secondary_press(move |s: &mut AppState, p, _| {
             s.context_menu = Some(ContextMenuState {
