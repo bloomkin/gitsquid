@@ -217,7 +217,6 @@ pub(super) fn fixture_state(with_wip: bool, bind_profile: bool) -> AppState {
             },
         ],
         submodules: vec![SubmoduleEntry {
-            name: "note-schema".into(),
             path: "vendor/note-schema".into(),
             state: SubmoduleState::Clean,
         }],

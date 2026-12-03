@@ -27,7 +27,7 @@ impl OpOutcome {
 
 fn current_head_ref_or_sha(repo: &str) -> String {
     git_read(repo, &["symbolic-ref", "--short", "HEAD"])
-        .map(|out| out.stdout.trim().to_owned())
+        .map(|out| out.trim().to_owned())
         .ok()
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| current_head_sha(repo))
@@ -35,17 +35,17 @@ fn current_head_ref_or_sha(repo: &str) -> String {
 
 fn current_head_sha(repo: &str) -> String {
     git_read(repo, &["rev-parse", "HEAD"])
-        .map(|out| out.stdout.trim().to_owned())
+        .map(|out| out.trim().to_owned())
         .unwrap_or_default()
 }
 
 fn validate_branch_drop(repo: &str, drop: &BranchDrop) -> Result<(), String> {
     let matches_ref = |reference: &super::RefInfo, sha: &str| {
         git_read(repo, &["rev-parse", "--verify", "--end-of-options", &format!("{}^{{commit}}", reference.full_name)])
-            .is_ok_and(|out| out.stdout.trim() == sha)
+            .is_ok_and(|out| out.trim() == sha)
     };
     let checked_out = git_read(repo, &["symbolic-ref", "-q", "HEAD"])
-        .is_ok_and(|out| out.stdout.trim() == drop.source.full_name);
+        .is_ok_and(|out| out.trim() == drop.source.full_name);
     if repo != drop.repo
         || drop.source.kind != super::RefKind::LocalBranch
         || checked_out != drop.source.is_head
@@ -59,15 +59,15 @@ fn validate_branch_drop(repo: &str, drop: &BranchDrop) -> Result<(), String> {
 
 fn branch_destination(repo: &str, name: &str) -> Result<(String, String, bool), String> {
     let remote = git_read(repo, &["config", "--get", &format!("branch.{name}.remote")])
-        .map(|out| out.stdout.trim_end_matches('\n').to_owned());
+        .map(|out| out.trim_end_matches('\n').to_owned());
     let merge_ref = git_read(repo, &["config", "--get", &format!("branch.{name}.merge")])
-        .map(|out| out.stdout.trim_end_matches('\n').to_owned());
+        .map(|out| out.trim_end_matches('\n').to_owned());
     if let (Ok(remote), Ok(merge_ref)) = (remote, merge_ref) {
         return Ok((remote, merge_ref, true));
     }
 
     let remotes = git_read(repo, &["remote"])?;
-    match remotes.stdout.lines().collect::<Vec<_>>().as_slice() {
+    match remotes.lines().collect::<Vec<_>>().as_slice() {
         [remote] => Ok(((*remote).to_owned(), format!("refs/heads/{name}"), false)),
         [] => Err("Add a remote before syncing this branch.".into()),
         _ => Err(format!("Set an upstream for {name} before syncing it.")),
@@ -88,19 +88,19 @@ fn push_lease(repo: &str, source: &str, remote_override: Option<&str>) -> Option
             ],
         )
         .ok()?;
-        let (remote, tracking) = route.stdout.trim_end_matches('\n').split_once('\0')?;
+        let (remote, tracking) = route.trim_end_matches('\n').split_once('\0')?;
         (remote.to_owned(), tracking.to_owned())
     };
     if remote.is_empty() || tracking.is_empty() {
         return None;
     }
     let known_remote = git_read(repo, &["rev-parse", "--verify", &tracking]).ok()?;
-    Some((remote, known_remote.stdout.trim().to_owned()))
+    Some((remote, known_remote.trim().to_owned()))
 }
 
 fn push(repo: &str) -> Result<OpOutcome, String> {
     let source = git_read(repo, &["symbolic-ref", "-q", "HEAD"])
-        .map(|out| out.stdout.trim().to_owned())
+        .map(|out| out.trim().to_owned())
         .unwrap_or_default();
     let source_sha = current_head_sha(repo);
     let mut args = vec!["push", "--porcelain"];
@@ -112,7 +112,7 @@ fn push(repo: &str) -> Result<OpOutcome, String> {
         .is_err()
     {
         let listing = git_read(repo, &["remote"])?;
-        let remotes: Vec<_> = listing.stdout.lines().collect();
+        let remotes: Vec<_> = listing.lines().collect();
         if remotes.contains(&"origin") {
             Some("origin".to_owned())
         } else if let [remote] = remotes.as_slice() {
@@ -178,7 +178,7 @@ fn fast_forward_tag(repo: &str, drop: &BranchDrop) -> Result<OpOutcome, String> 
         .filter(|reference| reference.kind == super::RefKind::Tag && reference.full_name.starts_with("refs/tags/"))
         .ok_or("Choose a local tag to move.")?;
     let read_ref = |name| git_read(repo, &["rev-parse", "--verify", "--end-of-options", name])
-        .map(|out| out.stdout.trim().to_owned());
+        .map(|out| out.trim().to_owned());
     if repo != drop.repo || drop.source.kind != super::RefKind::LocalBranch
         || !drop.source.full_name.starts_with("refs/heads/")
         || read_ref(&drop.source.full_name)? != drop.source.target_sha
@@ -211,7 +211,7 @@ fn fast_forward_tag(repo: &str, drop: &BranchDrop) -> Result<OpOutcome, String> 
             .ok_or("Only annotated tags that point directly to a commit can be moved.")?;
         let mut updated = format!("object {}\ntype commit\n", drop.source.target_sha).into_bytes();
         updated.extend_from_slice(tail);
-        git_write_stdin(repo, &["mktag"], &updated)?.stdout.trim().to_owned()
+        git_write_stdin(repo, &["mktag"], &updated)?.trim().to_owned()
     };
     let update = format!("verify {} {}\nupdate {} {new} {old}\n",
         drop.source.full_name, drop.source.target_sha, tag.full_name);
@@ -222,7 +222,7 @@ fn fast_forward_tag(repo: &str, drop: &BranchDrop) -> Result<OpOutcome, String> 
 fn push_tag(repo: &str, name: &str, remote: &str) -> Result<OpOutcome, String> {
     let reference = format!("refs/tags/{name}");
     let local = git_read(repo, &["rev-parse", "--verify", "--end-of-options", &reference])?;
-    let source_sha = local.stdout.trim();
+    let source_sha = local.trim();
     let refspec = format!("{reference}:{reference}");
     let output = git_write_output(repo, &["push", "--porcelain", "--no-follow-tags", "--", remote, &refspec], &[("LC_ALL", "C")])?;
     if output.status.success() {
@@ -232,9 +232,9 @@ fn push_tag(repo: &str, name: &str, remote: &str) -> Result<OpOutcome, String> {
     if String::from_utf8_lossy(&output.stdout).lines().any(|line| line == rejection)
     {
         let urls = git_read(repo, &["remote", "get-url", "--push", "--all", "--", remote])?;
-        if let [url] = urls.stdout.lines().collect::<Vec<_>>().as_slice() {
+        if let [url] = urls.lines().collect::<Vec<_>>().as_slice() {
             let remote_ref = git_read(repo, &["ls-remote", "--refs", "--", url, &reference])?;
-            if let Some((expected_sha, name)) = remote_ref.stdout.trim_end().split_once('\t')
+            if let Some((expected_sha, name)) = remote_ref.trim_end().split_once('\t')
                 && name == reference && expected_sha != source_sha
                 && git_read(repo, &["merge-base", "--is-ancestor", expected_sha, source_sha]).is_ok()
             {
@@ -305,7 +305,7 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
                     git_read(repo, &["merge-base", "--is-ancestor", &drop.source.target_sha, &drop.target_sha])
                         .map_err(|_| "The branch can no longer be fast-forwarded.".to_string())?;
                 }
-                if !git_read(repo, &["status", "--porcelain", "--untracked-files=normal"])?.stdout.is_empty() {
+                if !git_read(repo, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
                     return Err("Commit or stash your changes before switching branches.".into());
                 }
                 git_write(repo, &["switch", "--no-guess", "--", &drop.source.name])?;
@@ -337,7 +337,7 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         GitOpRequest::Push => push(repo),
         GitOpRequest::ForcePush(target) => {
             if target.source.starts_with("refs/tags/")
-                && git_read(repo, &["rev-parse", "--verify", "--end-of-options", &target.source])?.stdout.trim()
+                && git_read(repo, &["rev-parse", "--verify", "--end-of-options", &target.source])?.trim()
                     != target.source_sha
             {
                 return Err("The local tag changed. Retry Push Tag.".into());
@@ -349,7 +349,7 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         GitOpRequest::PullBranch { name, mode } => {
             let local_ref = format!("refs/heads/{name}");
             let (remote, remote_ref, _) = branch_destination(repo, &name)?;
-            if git_read(repo, &["symbolic-ref", "HEAD"])?.stdout.trim() != local_ref {
+            if git_read(repo, &["symbolic-ref", "HEAD"])?.trim() != local_ref {
                 return Err(format!("Check out {name} before pulling."));
             }
             let [strategy, fast_forward] = mode.flags();
@@ -512,7 +512,7 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
 
 fn stash_change(repo: &str, action: &str, selector: &str, sha: &str) -> Result<OpOutcome, String> {
     let unchanged = git_read(repo, &["rev-parse", "--verify", "--end-of-options", selector])
-        .is_ok_and(|out| out.stdout.trim() == sha);
+        .is_ok_and(|out| out.trim() == sha);
     if !unchanged {
         return Err("The stash list changed. Select the stash again.".into());
     }
@@ -535,7 +535,7 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
         }
         UndoAction::CreateBranch { name, .. } => {
             let sha = git_read(repo, &["rev-parse", &format!("refs/heads/{name}")])
-                .map(|o| o.stdout.trim().to_string())
+                .map(|o| o.trim().to_string())
                 .unwrap_or_default();
             git_write(repo, &["branch", "-D", &name])?;
             Ok(OpOutcome::undo_redo(

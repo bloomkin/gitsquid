@@ -32,7 +32,6 @@ pub fn message(
         ],
     )?;
     if operations
-        .stdout
         .lines()
         .any(|path| Path::new(path).exists())
     {
@@ -65,12 +64,12 @@ pub fn message(
         ],
     )?;
     let sign = git_read(repo, &["config", "--type=bool", "--get", "commit.gpgsign"])
-        .is_ok_and(|out| out.stdout.trim() == "true");
+        .is_ok_and(|out| out.trim() == "true");
 
     // Rebuild only commits reachable from the edited commit. Reusing the original trees
     // and remapping affected parents preserves merges without touching the index or worktree.
     let mut rewritten = HashMap::<&str, String>::new();
-    for oid in std::iter::once(sha).chain(descendants.stdout.lines()) {
+    for oid in std::iter::once(sha).chain(descendants.lines()) {
         let commit = git_read(
             repo,
             &[
@@ -86,7 +85,7 @@ pub fn message(
             ],
         )?;
         let Some([tree, parents, author, email, date, old_message]) =
-            super::take_fields(&mut commit.stdout.splitn(6, '\0')) else {
+            super::take_fields(&mut commit.splitn(6, '\0')) else {
             return Err(format!("Could not read commit {oid}."));
         };
         let mut args = vec!["-c", "i18n.commitEncoding=UTF-8", "commit-tree", tree];
@@ -107,7 +106,7 @@ pub fn message(
                 ("GIT_AUTHOR_DATE", date),
             ],
         )?;
-        rewritten.insert(oid, result.stdout.trim().to_owned());
+        rewritten.insert(oid, result.trim().to_owned());
     }
 
     let new_head = rewritten
@@ -131,9 +130,8 @@ pub fn message(
 
 fn verify_checkout(repo: &str, branch_ref: &str, head: &str) -> Result<(), String> {
     let current = git_read(repo, &["symbolic-ref", "-q", "HEAD"]);
-    if !current.is_ok_and(|out| out.stdout.trim() == branch_ref)
+    if !current.is_ok_and(|out| out.trim() == branch_ref)
         || git_read(repo, &["rev-parse", "--verify", "HEAD"])?
-            .stdout
             .trim()
             != head
     {

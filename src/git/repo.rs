@@ -134,7 +134,6 @@ fn read_status(repo: &str) -> Result<String, String> {
             "--untracked-files=all",
         ],
     )
-    .map(|out| out.stdout)
 }
 
 fn change_fingerprint(repo: &str, status: Option<&str>, refs: &str) -> u64 {
@@ -291,7 +290,7 @@ fn load_remotes(repo: &str) -> Vec<RemoteEntry> {
     };
     let mut seen = HashSet::new();
     let mut list = Vec::new();
-    for line in out.stdout.lines() {
+    for line in out.lines() {
         let mut parts = line.split_whitespace();
         let Some(name) = parts.next() else { continue };
         let Some(url) = parts.next() else { continue };
@@ -316,7 +315,7 @@ fn read_refs(repo: &str, format: &str) -> String {
     git_read(repo, &[
         "for-each-ref", "--sort=refname", &format!("--format={format}"),
         "refs/heads", "refs/remotes", "refs/tags", "refs/stash",
-    ]).map(|out| out.stdout).unwrap_or_default()
+    ]).unwrap_or_default()
 }
 
 fn parse_refs(output: &str, head_branch: Option<&str>) -> Vec<RefInfo> {
@@ -409,7 +408,7 @@ fn load_commits(
     );
     args.push("--");
     let out = git_read(repo, &args)?;
-    Ok(parse_commit_records(&out.stdout))
+    Ok(parse_commit_records(&out))
 }
 
 fn parse_commit_records(raw: &str) -> Vec<Commit> {
@@ -444,7 +443,7 @@ fn load_stashes(repo: &str) -> Vec<StashEntry> {
     ) else {
         return Vec::new();
     };
-    out.stdout.split('\x1e').enumerate().filter_map(|(index, record)| {
+    out.split('\x1e').enumerate().filter_map(|(index, record)| {
         let [selector, sha, parents, timestamp, message] = take_fields(&mut record.trim().split('\x1f'))?;
         Some(StashEntry {
             index,
@@ -458,7 +457,7 @@ fn load_stashes(repo: &str) -> Vec<StashEntry> {
 }
 
 pub(super) fn worktree_list(repo: &str) -> Result<String, String> {
-    git_read(repo, &["worktree", "list", "--porcelain", "-z"]).map(|out| out.stdout)
+    git_read(repo, &["worktree", "list", "--porcelain", "-z"])
 }
 
 pub(super) fn worktree_records(output: &str) -> impl Iterator<Item = (&str, impl Iterator<Item = &str>)> {
@@ -485,22 +484,10 @@ fn load_submodules(repo: &str) -> Vec<SubmoduleEntry> {
     {
         return Vec::new();
     }
-    let mut config = String::new();
-    if gitmodules.exists()
-        && let Ok(out) = git_read(repo, &["config", "--file", ".gitmodules", "--list"])
-    {
-        config = out.stdout;
-    }
-    let names: HashMap<_, _> = config.lines().filter_map(|line| {
-        let (key, path) = line.split_once('=')?;
-        let name = key.strip_prefix("submodule.")?.strip_suffix(".path")?;
-        Some((path, name))
-    }).collect();
-
     let Ok(out) = git_read(repo, &["submodule", "status"]) else {
         return Vec::new();
     };
-    out.stdout.lines().filter_map(|line| {
+    out.lines().filter_map(|line| {
         let state = match line.as_bytes().first()? {
             b'-' => SubmoduleState::Uninitialized,
             b'+' => SubmoduleState::Modified,
@@ -509,7 +496,6 @@ fn load_submodules(repo: &str) -> Vec<SubmoduleEntry> {
         };
         let path = line.get(1..)?.split_whitespace().nth(1)?;
         Some(SubmoduleEntry {
-            name: names.get(path).copied().unwrap_or(path).into(),
             path: path.into(),
             state,
         })
@@ -523,7 +509,7 @@ pub fn load_commit_metadata(repo: &str, sha: &str) -> Result<super::CommitMetada
         sha, "--",
     ])?;
     let Some([date, status, signer, fingerprint, key, trust, message]) =
-        take_fields(&mut out.stdout.splitn(7, '\0')) else {
+        take_fields(&mut out.splitn(7, '\0')) else {
         return Err("Could not read commit metadata.".into());
     };
     let signature = (status != "N").then(|| super::CommitSignature {
@@ -546,7 +532,7 @@ pub fn load_commit_files(repo: &str, sha: &str) -> Result<Vec<FileChange>, Strin
             repo,
             &["stash", "show", "--name-status", "--include-untracked", &selector],
         )?;
-        return Ok(out.stdout.lines().filter_map(|line| {
+        return Ok(out.lines().filter_map(|line| {
             let [status, path] = take_fields(&mut line.split('\t'))?;
             Some(file_change(path, None, char_to_status(status.chars().next().unwrap_or('M'))))
         }).collect());
@@ -564,7 +550,7 @@ pub fn load_commit_files(repo: &str, sha: &str) -> Result<Vec<FileChange>, Strin
             sha,
         ],
     )?;
-    let mut tokens = out.stdout.split('\0');
+    let mut tokens = out.split('\0');
     let mut files = Vec::new();
     while let Some(status) = tokens.find_map(|token| token.chars().next()) {
         let old_path = matches!(status, 'R' | 'C').then(|| tokens.next().unwrap_or(""));
@@ -629,7 +615,7 @@ pub fn load_blamed_file(repo: &str, target: &DiffTarget) -> Result<BlamedFile, S
             args.extend(["--contents", "-", "--", path]);
             super::git_write_stdin(repo, &args, content.as_bytes())
         };
-        result.map(|out| parse_blame(&out.stdout))
+        result.map(|out| parse_blame(&out))
     };
     Ok(BlamedFile { content, blame })
 }
@@ -685,7 +671,7 @@ pub fn load_file_history(repo: &str, target: &DiffTarget, max: usize) -> Result<
         "--format=%x00%H%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%s%x1f%x00",
         &base, "--", target.path(),
     ])?;
-    let mut fields = out.stdout.split('\0').peekable();
+    let mut fields = out.split('\0').peekable();
     let mut revisions = Vec::new();
     let mut path = target.path();
     while let Some(record) = fields.find(|field| !field.is_empty()) {

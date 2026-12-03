@@ -119,7 +119,6 @@ fn load_diff_with_context(
         // A tracked file can also produce an empty patch, especially with -w.
         if abs.is_file()
             && git_read(repo, &["--literal-pathspecs", "ls-files", "--cached", "--", path])?
-                .stdout
                 .is_empty()
         {
             return Ok(synthetic_untracked_diff(&abs, path));

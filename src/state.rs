@@ -167,7 +167,7 @@ pub enum ContextTarget {
     Stash { selector: String, sha: String },
     Tag { name: String, push_open: bool },
     Worktree { path: String, is_main: bool },
-    Submodule { name: String, path: String },
+    Submodule { path: String },
     Commit { sha: String, short: String },
     BranchDrop { drop: Box<BranchDrop>, relation: BranchDropRelation, dragged_tag: bool },
     WipFile { path: String, staged: bool, untracked: bool },
@@ -415,7 +415,7 @@ fn snapshot_bytes(repo: &RepoData) -> usize {
         + allocation(&repo.worktrees)
         + repo.worktrees.iter().map(|w| w.path.capacity() + optional(&w.branch)).sum::<usize>()
         + allocation(&repo.submodules)
-        + repo.submodules.iter().map(|s| strings([&s.name, &s.path])).sum::<usize>()
+        + repo.submodules.iter().map(|s| s.path.capacity()).sum::<usize>()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

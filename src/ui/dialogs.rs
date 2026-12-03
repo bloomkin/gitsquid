@@ -457,7 +457,7 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                 );
             }
         }
-        ContextTarget::Submodule { path, .. } => {
+        ContextTarget::Submodule { path } => {
             let p_open = path.clone();
             menu = menu
                 .item(

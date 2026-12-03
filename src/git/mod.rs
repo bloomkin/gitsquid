@@ -148,7 +148,6 @@ pub enum SubmoduleState {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmoduleEntry {
-    pub name: String,
     pub path: String,
     pub state: SubmoduleState,
 }
@@ -281,11 +280,6 @@ pub enum UndoAction {
     },
 }
 
-#[derive(Clone, Debug)]
-pub struct GitOutput {
-    pub stdout: String,
-}
-
 fn sanitize_git_env(cmd: &mut Command) {
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
@@ -308,7 +302,7 @@ fn git_read_command(repo: &str, args: &[&str]) -> Command {
     cmd
 }
 
-pub fn git_read(repo: &str, args: &[&str]) -> Result<GitOutput, String> {
+pub fn git_read(repo: &str, args: &[&str]) -> Result<String, String> {
     run_cmd(git_read_command(repo, args))
 }
 
@@ -347,7 +341,7 @@ pub(super) fn git_read_prefix(repo: &str, args: &[&str], limit: usize) -> Result
     })
 }
 
-pub fn git_write(repo: &str, args: &[&str]) -> Result<GitOutput, String> {
+pub fn git_write(repo: &str, args: &[&str]) -> Result<String, String> {
     git_write_output(repo, args, &[]).and_then(git_result)
 }
 
@@ -364,7 +358,7 @@ pub fn git_write_stdin(
     repo: &str,
     args: &[&str],
     stdin_bytes: &[u8],
-) -> Result<GitOutput, String> {
+) -> Result<String, String> {
     git_write_stdin_env(repo, args, stdin_bytes, &[])
 }
 
@@ -373,7 +367,7 @@ fn git_write_stdin_env(
     args: &[&str],
     stdin_bytes: &[u8],
     env: &[(&str, &str)],
-) -> Result<GitOutput, String> {
+) -> Result<String, String> {
     use std::io::Write;
     use std::process::Stdio;
 
@@ -390,13 +384,13 @@ fn git_write_stdin_env(
     Ok(output)
 }
 
-fn run_cmd(mut command: Command) -> Result<GitOutput, String> {
+fn run_cmd(mut command: Command) -> Result<String, String> {
     command.output().map_err(|e| format!("failed to run git: {e}")).and_then(git_result)
 }
 
-fn git_result(out: std::process::Output) -> Result<GitOutput, String> {
+fn git_result(out: std::process::Output) -> Result<String, String> {
     if out.status.success() {
-        return Ok(GitOutput { stdout: decode_output(out.stdout) });
+        return Ok(decode_output(out.stdout));
     }
     Err(git_error(&out.stdout, &out.stderr))
 }

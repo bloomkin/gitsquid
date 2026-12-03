@@ -16,7 +16,7 @@ pub fn common_dir(repo: &str) -> Result<PathBuf, String> {
         repo,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?;
-    fs::canonicalize(dir.stdout.trim_end_matches(['\r', '\n'])).map_err(|e| e.to_string())
+    fs::canonicalize(dir.trim_end_matches(['\r', '\n'])).map_err(|e| e.to_string())
 }
 
 pub fn worktrees(repo: &str) -> Result<Vec<String>, String> {
@@ -131,7 +131,6 @@ fn has_include(repo: &str) -> Result<bool, String> {
         &["config", "--local", "--no-includes", "--null", "--list"],
     )?;
     Ok(config
-        .stdout
         .split('\0')
         .any(|entry| entry.split_once('\n') == Some(("include.path", IDENTITY_FILE))))
 }
@@ -163,7 +162,6 @@ fn config(repo: &str) -> Result<String, String> {
             "--list",
         ],
     )
-    .map(|out| out.stdout)
 }
 
 pub fn conflicts(repo: &str, profile: &Profile) -> Result<Vec<String>, String> {

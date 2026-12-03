@@ -383,7 +383,6 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 .join(&sm.path)
                 .to_string_lossy()
                 .into_owned();
-            let sm_name = sm.name.clone();
             let sm_path = sm.path.clone();
             sub_items.push(
                 sidebar_row(theme, format!("sub-{}", sm.path), 18.0)
@@ -394,7 +393,6 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                         s.context_menu = Some(ContextMenuState {
                             point: p,
                             target: ContextTarget::Submodule {
-                                name: sm_name.clone(),
                                 path: sm_path.clone(),
                             },
                         });
