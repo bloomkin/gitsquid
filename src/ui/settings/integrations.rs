@@ -1,5 +1,5 @@
-use rune::{El, Icon, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::{ScrollBar, Spinner};
+use rune::{El, TextEdit, Tx, col, el, icon, row, text};
+use rune_kit::Spinner;
 
 use crate::avatars::providers::{GITHUB, GITLAB, custom_host, is_builtin};
 use crate::state::{AppState, IntegrationRemoval};
@@ -7,23 +7,13 @@ use crate::state::{AppState, IntegrationRemoval};
 use super::{
     ICON_CHECK, ICON_EXTERNAL_LINK, ICON_GITHUB, ICON_GITLAB, ICON_PLUS, ICON_TRASH, Theme,
     action_btn, ghost_btn, labeled_field, mono_font, plain_input, primary_btn, raised_btn, ui_font,
-    wrap_input_box,
+    settings_scroll, wrap_input_box,
 };
 
 const GITHUB_TOKEN_URL: &str =
     "https://github.com/settings/personal-access-tokens/new?name=GitSquid&contents=read";
 const GITLAB_TOKEN_URL: &str =
     "https://gitlab.com/-/user_settings/personal_access_tokens/legacy/new?name=GitSquid&scopes=read_api";
-
-struct ProviderSpec<'a> {
-    host: &'a str,
-    title: &'a str,
-    domain: Option<&'a str>,
-    icon: &'static Icon,
-    scope: &'static str,
-    link: Option<(String, &'static str, String)>,
-    removable_host: bool,
-}
 
 pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
     let editor = &s.integration_editor;
@@ -41,41 +31,9 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
         .child(
             col()
                 .w_full()
-                .child(provider_row(
-                    s,
-                    theme,
-                    ProviderSpec {
-                        host: GITHUB,
-                        title: "GitHub",
-                        domain: Some(GITHUB),
-                        icon: &ICON_GITHUB,
-                        scope: "Contents: read",
-                        link: Some((
-                            "integration-create-github-token".into(),
-                            "Create GitHub token",
-                            GITHUB_TOKEN_URL.into(),
-                        )),
-                        removable_host: false,
-                    },
-                ))
+                .child(provider_row(s, theme, GITHUB))
                 .child(hairline(theme))
-                .child(provider_row(
-                    s,
-                    theme,
-                    ProviderSpec {
-                        host: GITLAB,
-                        title: "GitLab",
-                        domain: Some(GITLAB),
-                        icon: &ICON_GITLAB,
-                        scope: "read_api",
-                        link: Some((
-                            "integration-create-gitlab-token".into(),
-                            "Create GitLab token",
-                            GITLAB_TOKEN_URL.into(),
-                        )),
-                        removable_host: false,
-                    },
-                )),
+                .child(provider_row(s, theme, GITLAB)),
         );
 
     let mut section_header = row()
@@ -134,13 +92,9 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
         section_header = section_header.child(add_btn);
     }
 
-    let custom_hosts: Vec<_> = s
-        .config
-        .avatar_integrations
-        .keys()
+    let mut custom_hosts = s.config.avatar_integrations.keys()
         .filter(|host| !is_builtin(host))
-        .cloned()
-        .collect();
+        .peekable();
 
     let mut self_hosted = col()
         .w_full()
@@ -153,7 +107,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
         self_hosted = self_hosted.child(add_host_composer(s, theme));
     }
 
-    if custom_hosts.is_empty() {
+    if custom_hosts.peek().is_none() {
         if !editor.adding_host {
             self_hosted = self_hosted.child(
                 text("No self-hosted instances added.")
@@ -164,30 +118,11 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
         }
     } else {
         let mut list = col().w_full();
-        for (idx, host) in custom_hosts.iter().enumerate() {
+        for (idx, host) in custom_hosts.enumerate() {
             if idx > 0 {
                 list = list.child(hairline(theme));
             }
-            let link = custom_host(host).ok().map(|valid_host| {
-                (
-                    format!("integration-create-token-{valid_host}"),
-                    "Create token",
-                    gitlab_token_url(&valid_host),
-                )
-            });
-            list = list.child(provider_row(
-                s,
-                theme,
-                ProviderSpec {
-                    host,
-                    title: host,
-                    domain: None,
-                    icon: &ICON_GITLAB,
-                    scope: "read_api",
-                    link,
-                    removable_host: true,
-                },
-            ));
+            list = list.child(provider_row(s, theme, host));
         }
         self_hosted = self_hosted.child(list);
     }
@@ -206,14 +141,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
         .child(hosted)
         .child(self_hosted);
 
-    col()
-        .key("settings-integrations-scroll")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .scroll(ScrollSpec::default())
-        .child(body)
-        .scroll_bar(&theme.kit)
+    settings_scroll(theme, "settings-integrations-scroll", body)
 }
 
 fn hairline(theme: &Theme) -> El {
@@ -238,44 +166,14 @@ fn add_host_composer(s: &AppState, theme: &'static Theme) -> El {
         true,
         |s| &mut s.integration_editor.custom_host,
     )
-    .on_submit(|s: &mut AppState, tx| {
-        if !s.integration_editor.is_busy() && !s.integration_editor.custom_host.text.trim().is_empty()
-        {
-            tx.blur();
-            s.save_custom_integration_host();
-        }
-    })
+    .on_submit(submit_custom_host)
     .build(&theme.kit)
     .key("integration-custom-host");
 
-    let mut token_label = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            text("Access token")
-                .font(ui_font(12.5, 500.0))
-                .color(theme.text_dim),
-        )
-        .child(
-            text("Optional")
-                .font(ui_font(12.0, 400.0))
-                .color(theme.text_muted),
-        )
-        .child(
-            text("read_api")
-                .font(mono_font(12.0, 400.0))
-                .color(theme.text_muted),
-        )
-        .child(row().grow(1.0));
-    if let Some(host) = valid_host {
-        token_label = token_label.child(token_link(
-            theme,
-            "integration-create-custom-token",
-            "Create token",
-            gitlab_token_url(&host),
-        ));
-    }
+    let link = valid_host.map(|host| token_link(
+        theme, "integration-create-custom-token", "Create token", gitlab_token_url(&host),
+    ));
+    let token_label = token_field_header(theme, "read_api", true, link);
 
     let token_box = token_input(
         theme,
@@ -283,38 +181,21 @@ fn add_host_composer(s: &AppState, theme: &'static Theme) -> El {
         "integration-custom-token",
         "Leave blank for public repositories",
         |s| &mut s.integration_editor.custom_token,
-        |s: &mut AppState, tx| {
-            if !s.integration_editor.is_busy()
-                && !s.integration_editor.custom_host.text.trim().is_empty()
-            {
-                tx.blur();
-                s.save_custom_integration_host();
-            }
-        },
+        submit_custom_host,
     );
 
-    let mut cancel_btn = ghost_btn(theme, "integration-cancel-add-host", "Cancel", theme.text_dim)
-        .role("button")
-        .label("Cancel")
-        .focusable(!busy);
-    if !busy {
-        cancel_btn = cancel_btn.on_press_tx(|s: &mut AppState, tx| {
+    let cancel_btn = idle_button(
+        ghost_btn(theme, "integration-cancel-add-host", "Cancel", theme.text_dim),
+        "Cancel",
+        busy,
+        |s, tx| {
             tx.blur();
             s.set_adding_integration_host(false);
-        });
-    } else {
-        cancel_btn = cancel_btn.opacity(0.5);
-    }
-
-    let mut save_btn = primary_btn(theme, "integration-save-custom", "Add host", can_save)
-        .h(28.0)
-        .px(12.0);
-    if can_save {
-        save_btn = save_btn.on_press_tx(|s: &mut AppState, tx| {
-            tx.blur();
-            s.save_custom_integration_host();
-        });
-    }
+        },
+    );
+    let save_btn = save_button(
+        theme, "integration-save-custom", "Add host", can_save, submit_custom_host,
+    ).h(28.0).px(12.0);
 
     let mut footer = row().w_full().pt(2.0).gap(8.0).center_y();
     if verifying {
@@ -341,11 +222,16 @@ fn add_host_composer(s: &AppState, theme: &'static Theme) -> El {
         .child(footer)
 }
 
-fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> El {
+fn provider_row(s: &AppState, theme: &'static Theme, host: &str) -> El {
     let editor = &s.integration_editor;
     let accent = theme.ui_accent();
     let busy = editor.is_busy();
-    let host = spec.host;
+    let (title, brand, scope) = match host {
+        GITHUB => ("GitHub", &ICON_GITHUB, "Contents: read"),
+        GITLAB => ("GitLab", &ICON_GITLAB, "read_api"),
+        _ => (host, &ICON_GITLAB, "read_api"),
+    };
+    let removable_host = !is_builtin(host);
     let account = s
         .config
         .avatar_integrations
@@ -363,9 +249,9 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
         Some(IntegrationRemoval::Token(target)) if target == host
     );
 
-    let can_remove = spec.removable_host || has_token;
-    let confirming_header = confirming_host || (!spec.removable_host && confirming_token);
-    let brand_color = if spec.removable_host {
+    let can_remove = removable_host || has_token;
+    let confirming_header = confirming_host || (!removable_host && confirming_token);
+    let brand_color = if removable_host {
         theme.text_dim
     } else {
         theme.text
@@ -395,13 +281,12 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
         }
         tile
     } else if can_remove && !busy {
-        let remove_label = if spec.removable_host {
+        let remove_label = if removable_host {
             "Remove host"
         } else {
             "Remove token"
         };
         let remove_host = host.to_owned();
-        let removable_host = spec.removable_host;
         base_tile
             .key(format!("integration-remove-{host}"))
             .role("button")
@@ -425,7 +310,7 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
                     .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                     .center()
                     .group_opacity(1.0, 0.0)
-                    .child(icon(spec.icon, 15.5).color(brand_color).a11y_hidden()),
+                    .child(icon(brand, 15.5).color(brand_color).a11y_hidden()),
             )
             .child(
                 row()
@@ -437,20 +322,20 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
     } else {
         base_tile
             .center()
-            .child(icon(spec.icon, 15.5).color(brand_color).a11y_hidden())
+            .child(icon(brand, 15.5).color(brand_color).a11y_hidden())
     };
 
     let mut title_line = row().w_full().gap(8.0).center_y().child(
-        text(spec.title)
+        text(title)
             .font(ui_font(13.0, 600.0))
             .color(theme.text)
             .shrink()
             .min_w(0.0)
             .truncate(),
     );
-    if let Some(domain) = spec.domain {
+    if !removable_host {
         title_line = title_line.child(
-            text(domain)
+            text(host)
                 .font(mono_font(12.0, 400.0))
                 .color(theme.text_muted),
         );
@@ -489,67 +374,22 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
         } else {
             "Remove token"
         };
-        let host_confirm = host.to_owned();
-        let mut confirm = action_btn(
-            theme,
-            format!("integration-remove-confirm-{host}"),
-            confirm_label,
-            false,
-            12.0,
-        )
-        .role("button")
-        .label(confirm_label)
-        .focusable(!busy)
-        .h(28.0)
-        .px(10.0);
-        if !busy {
-            confirm = confirm.on_press(move |s: &mut AppState| {
-                s.remove_avatar_integration(host_confirm.clone(), false);
-            });
-        } else {
-            confirm = confirm.opacity(0.5);
-        }
-
-        let mut cancel = ghost_btn(
-            theme,
-            format!("integration-remove-cancel-{host}"),
-            "Cancel",
-            theme.text_dim,
-        )
-        .role("button")
-        .label("Cancel")
-        .focusable(!busy)
-        .h(28.0);
-        if !busy {
-            cancel = cancel.on_press(|s: &mut AppState| s.arm_integration_removal(None));
-        } else {
-            cancel = cancel.opacity(0.5);
-        }
-
-        header = header.child(row().gap(6.0).center_y().child(confirm).child(cancel));
+        header = header.child(
+            row().gap(6.0).center_y().children(remove_buttons(theme, host, confirm_label, busy, false)),
+        );
     } else if !is_editing {
         let edit_label = if has_token { "Replace" } else { "Add token" };
         let edit_host = host.to_owned();
-        let mut edit_btn = raised_btn(
-            theme,
-            format!("integration-edit-{host}"),
+        let edit_btn = idle_button(
+            raised_btn(theme, format!("integration-edit-{host}"), edit_label, 12.5).h(28.0).px(11.0),
             edit_label,
-            12.5,
-        )
-        .role("button")
-        .label(edit_label)
-        .focusable(!busy)
-        .h(28.0)
-        .px(11.0);
-        if !busy {
-            edit_btn = edit_btn.on_press_tx(move |s: &mut AppState, tx| {
+            busy,
+            move |s, tx| {
                 s.edit_integration_token(Some(edit_host.clone()));
                 tx.scroll_into_view(format!("integration-host-{edit_host}"));
                 tx.focus_when_shown("integration-edit-token-input", true);
-            });
-        } else {
-            edit_btn = edit_btn.opacity(0.5);
-        }
+            },
+        );
         header = header.child(edit_btn);
     }
 
@@ -570,9 +410,7 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
                 s,
                 theme,
                 host,
-                spec.scope,
-                spec.link,
-                spec.removable_host,
+                scope,
                 has_token,
                 confirming_token,
             ));
@@ -583,14 +421,11 @@ fn provider_row(s: &AppState, theme: &'static Theme, spec: ProviderSpec<'_>) -> 
     container
 }
 
-#[allow(clippy::too_many_arguments)]
 fn token_drawer(
     s: &AppState,
     theme: &'static Theme,
     host: &str,
     scope: &'static str,
-    link: Option<(String, &'static str, String)>,
-    removable_host: bool,
     has_token: bool,
     confirming_token: bool,
 ) -> El {
@@ -598,24 +433,7 @@ fn token_drawer(
     let busy = editor.is_busy();
     let can_save = !busy && !editor.edited_token.text.trim().is_empty();
 
-    let mut top_bar = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            text("Access token")
-                .font(ui_font(12.5, 500.0))
-                .color(theme.text_dim),
-        )
-        .child(
-            text(scope)
-                .font(mono_font(12.0, 400.0))
-                .color(theme.text_muted),
-        )
-        .child(row().grow(1.0));
-    if let Some((key, label, url)) = link {
-        top_bar = top_bar.child(token_link(theme, key, label, url));
-    }
+    let top_bar = token_field_header(theme, scope, false, provider_token_link(theme, host));
 
     let input = token_input(
         theme,
@@ -627,47 +445,25 @@ fn token_drawer(
             "Paste access token"
         },
         |s| &mut s.integration_editor.edited_token,
-        |s: &mut AppState, tx| {
-            if !s.integration_editor.is_busy()
-                && !s.integration_editor.edited_token.text.trim().is_empty()
-            {
-                tx.blur();
-                s.save_edited_integration_token();
-            }
-        },
+        submit_edited_token,
     );
 
     let save_label = if has_token { "Replace" } else { "Save" };
-    let mut save_btn = primary_btn(theme, "integration-save-edited-token", save_label, can_save)
-        .h(32.0)
-        .px(13.0);
-    if can_save {
-        save_btn = save_btn.on_press_tx(|s: &mut AppState, tx| {
-            tx.blur();
-            s.save_edited_integration_token();
-        });
-    }
+    let save_btn = save_button(
+        theme, "integration-save-edited-token", save_label, can_save, submit_edited_token,
+    ).h(32.0).px(13.0);
 
     let edit_key = format!("integration-edit-{host}");
-    let mut cancel_btn = ghost_btn(
-        theme,
-        "integration-cancel-token-edit",
+    let cancel_btn = idle_button(
+        ghost_btn(theme, "integration-cancel-token-edit", "Cancel", theme.text_dim).h(32.0),
         "Cancel",
-        theme.text_dim,
-    )
-    .role("button")
-    .label("Cancel")
-    .focusable(!busy)
-    .h(32.0);
-    if !busy {
-        cancel_btn = cancel_btn.on_press_tx(move |s: &mut AppState, tx| {
+        busy,
+        move |s, tx| {
             tx.blur();
             s.edit_integration_token(None);
             tx.focus_when_shown(edit_key.clone(), true);
-        });
-    } else {
-        cancel_btn = cancel_btn.opacity(0.5);
-    }
+        },
+    );
 
     let mut drawer = col()
         .w_full()
@@ -685,47 +481,10 @@ fn token_drawer(
                 .child(cancel_btn),
         );
 
-    if removable_host && has_token {
+    if !is_builtin(host) && has_token {
         let mut strip = row().w_full().pt(2.0).gap(8.0).center_y();
         if confirming_token {
-            let host_confirm = host.to_owned();
-            let mut confirm = action_btn(
-                theme,
-                format!("integration-remove-token-confirm-{host}"),
-                "Remove token",
-                false,
-                12.0,
-            )
-            .role("button")
-            .label("Remove token")
-            .focusable(!busy)
-            .h(26.0)
-            .px(10.0);
-            if !busy {
-                confirm = confirm.on_press(move |s: &mut AppState| {
-                    s.remove_avatar_integration(host_confirm.clone(), true);
-                });
-            } else {
-                confirm = confirm.opacity(0.5);
-            }
-
-            let mut cancel = ghost_btn(
-                theme,
-                format!("integration-remove-token-cancel-{host}"),
-                "Cancel",
-                theme.text_dim,
-            )
-            .role("button")
-            .label("Cancel")
-            .focusable(!busy)
-            .h(26.0);
-            if !busy {
-                cancel = cancel.on_press(|s: &mut AppState| s.arm_integration_removal(None));
-            } else {
-                cancel = cancel.opacity(0.5);
-            }
-
-            strip = strip.child(confirm).child(cancel);
+            strip = strip.children(remove_buttons(theme, host, "Remove token", busy, true));
         } else {
             let host_arm = host.to_owned();
             let mut remove_link = row()
@@ -764,6 +523,87 @@ fn token_drawer(
     }
 
     drawer
+}
+
+fn submit_custom_host(s: &mut AppState, tx: &mut Tx) {
+    if !s.integration_editor.is_busy() && !s.integration_editor.custom_host.text.trim().is_empty() {
+        tx.blur();
+        s.save_custom_integration_host();
+    }
+}
+
+fn submit_edited_token(s: &mut AppState, tx: &mut Tx) {
+    if !s.integration_editor.is_busy() && !s.integration_editor.edited_token.text.trim().is_empty() {
+        tx.blur();
+        s.save_edited_integration_token();
+    }
+}
+
+fn save_button(
+    theme: &Theme,
+    key: &'static str,
+    label: &'static str,
+    enabled: bool,
+    on_press: fn(&mut AppState, &mut Tx),
+) -> El {
+    let button = primary_btn(theme, key, label, enabled);
+    if enabled { button.on_press_tx(on_press) } else { button }
+}
+
+fn idle_button(
+    button: El,
+    label: &'static str,
+    busy: bool,
+    on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
+) -> El {
+    let button = button.role("button").label(label).focusable(!busy);
+    if busy { button.opacity(0.5) } else { button.on_press_tx(on_press) }
+}
+
+fn remove_buttons(
+    theme: &'static Theme,
+    host: &str,
+    label: &'static str,
+    busy: bool,
+    token_only: bool,
+) -> [El; 2] {
+    let (prefix, height) = if token_only {
+        ("integration-remove-token", 26.0)
+    } else {
+        ("integration-remove", 28.0)
+    };
+    let confirm = action_btn(theme, format!("{prefix}-confirm-{host}"), label, false, 12.0)
+        .h(height).px(10.0);
+    let cancel = ghost_btn(theme, format!("{prefix}-cancel-{host}"), "Cancel", theme.text_dim)
+        .h(height);
+    let host = host.to_owned();
+    [
+        idle_button(confirm, label, busy, move |s, _| s.remove_avatar_integration(host.clone(), token_only)),
+        idle_button(cancel, "Cancel", busy, |s, _| s.arm_integration_removal(None)),
+    ]
+}
+
+fn token_field_header(theme: &Theme, scope: &'static str, optional: bool, link: Option<El>) -> El {
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(text("Access token").font(ui_font(12.5, 500.0)).color(theme.text_dim))
+        .children(optional.then(|| text("Optional").font(ui_font(12.0, 400.0)).color(theme.text_muted)))
+        .child(text(scope).font(mono_font(12.0, 400.0)).color(theme.text_muted))
+        .child(row().grow(1.0))
+        .children(link)
+}
+
+fn provider_token_link(theme: &'static Theme, host: &str) -> Option<El> {
+    Some(match host {
+        GITHUB => token_link(theme, "integration-create-github-token", "Create GitHub token", GITHUB_TOKEN_URL.into()),
+        GITLAB => token_link(theme, "integration-create-gitlab-token", "Create GitLab token", GITLAB_TOKEN_URL.into()),
+        _ => {
+            let host = custom_host(host).ok()?;
+            token_link(theme, format!("integration-create-token-{host}"), "Create token", gitlab_token_url(&host))
+        }
+    })
 }
 
 fn gitlab_token_url(host: &str) -> String {
