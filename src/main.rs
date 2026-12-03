@@ -804,6 +804,7 @@ fn scene_dialog(s: &mut AppState) {
             s.modal = Some(ModalState::ResetConfirm {
                 sha: head.sha.clone(),
                 short: head.short_sha.clone(),
+                branch_drop: None,
             });
         }
         "discard" => {
@@ -1284,6 +1285,61 @@ mod tests {
             rt.state.modal,
             Some(ModalState::ResetConfirm { ref short, .. }) if short == "origin/staging"
         ));
+    }
+
+    #[test]
+    fn dropping_the_checked_out_branch_offers_actions_without_running_git() {
+        let mut state = fixture_state(false, true);
+        let (worker, requests) = std::sync::mpsc::channel();
+        state.worker = Some(worker);
+        let mut rt = runtime(state);
+        rt.on_key = Some(on_key);
+        rt.frame(FRAME);
+
+        let drop_on = |rt: &mut Runtime<AppState>, target| {
+            let (x, y) = rt.find("branch-ref-refs/heads/staging").unwrap();
+            let (a, b) = rt.find(target).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_move(a, b);
+            rt.frame(FRAME);
+            assert!(rt.state.graph_branch_drag.is_some());
+            assert!(requests.try_recv().is_err());
+            rt.pointer_up(a, b);
+            rt.frame(FRAME);
+            let Ok(git::GitJob::Read { epoch, kind: git::RepoRead::BranchDrop(drop), .. }) = requests.try_recv()
+            else { panic!("dropping should only request a commit comparison"); };
+            (epoch, drop)
+        };
+        let (epoch, drop) = drop_on(&mut rt, "branch-ref-refs/remotes/origin/staging");
+        assert_eq!(drop.source.name, "staging");
+        assert_eq!(drop.target_label(), "origin/staging");
+
+        rt.update(|s, _| s.on_branch_drop_checked(epoch, &drop, Ok(git::BranchDropRelation::Descendant)));
+        rt.frame(FRAME);
+        assert!(rt.find("branch-drop-fast-forward").is_some());
+        assert!(rt.find("branch-drop-merge").is_some());
+        click(&mut rt, "branch-drop-rebase");
+        assert!(matches!(
+            rt.state.modal,
+            Some(ModalState::ConfirmGitAction(ref confirmation))
+                if confirmation.title == "Rebase current branch?"
+        ));
+        assert!(requests.try_recv().is_err());
+        press(&mut rt, Key::Escape);
+
+        let (epoch, drop) = drop_on(&mut rt, "gr-e8aeeb1f1c8fed7b");
+        assert!(drop.target_ref.is_none());
+        rt.update(|s, _| s.on_branch_drop_checked(epoch, &drop, Ok(git::BranchDropRelation::Ancestor)));
+        rt.frame(FRAME);
+        assert!(rt.find("branch-drop-fast-forward").is_none());
+        assert!(rt.find("branch-drop-merge").is_none());
+        click(&mut rt, "branch-drop-reset");
+        assert!(matches!(
+            rt.state.modal,
+            Some(ModalState::ResetConfirm { branch_drop: Some(ref reset), .. }) if reset == &drop
+        ));
+        assert!(requests.try_recv().is_err());
     }
 
     #[test]

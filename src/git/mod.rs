@@ -472,6 +472,39 @@ pub enum RepoRead {
     Diff { target: DiffTarget, ignore_ws: bool, mode: DiffViewMode },
     File { path: String, sha: Option<String> },
     FileHistory { target: DiffTarget, include_revisions: bool },
+    BranchDrop(Box<BranchDrop>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchDrop {
+    pub repo: String,
+    pub source: RefInfo,
+    pub target_sha: String,
+    pub target_ref: Option<RefInfo>,
+}
+
+impl BranchDrop {
+    pub fn target_label(&self) -> &str {
+        self.target_ref.as_ref().map_or_else(
+            || &self.target_sha[..self.target_sha.len().min(7)],
+            |reference| reference.full_name.strip_prefix("refs/remotes/").unwrap_or(&reference.name),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchDropRelation {
+    Descendant,
+    Ancestor,
+    Diverged,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchDropAction {
+    FastForward,
+    Merge,
+    Rebase,
+    Reset(ResetMode),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -538,6 +571,7 @@ pub enum GitOpRequest {
     Rebase {
         onto: String,
     },
+    BranchDrop { drop: Box<BranchDrop>, action: BranchDropAction },
     FetchAll,
     FetchRemote(String),
     Push,
@@ -889,6 +923,10 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
                     if !request.current() { return; }
                     let snapshot = repo::load_blamed_file(&repo, &target);
                     request.deliver(handle, move |s| s.on_file_history_loaded(epoch, target, revisions, snapshot));
+                }
+                RepoRead::BranchDrop(drop) => {
+                    let relation = ops::branch_drop_relation(&repo, &drop);
+                    request.deliver(handle, move |s| s.on_branch_drop_checked(epoch, &drop, relation));
                 }
             }
         }

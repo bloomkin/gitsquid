@@ -22,7 +22,8 @@ use crate::ui::diff::DiffPresentation;
 use crate::git::identity;
 use crate::git::ops::OpOutcome;
 use crate::git::{
-    BlameLine, BlamedFile, CommitMetadata, CommitSignature, DiffTarget, FileChange, FileRevision, GitJob,
+    BlameLine, BlamedFile, BranchDrop, BranchDropAction, BranchDropRelation, CommitMetadata,
+    CommitSignature, DiffTarget, FileChange, FileRevision, GitJob,
     ForcePushTarget, GitOpRequest, PullMode, ReadSlot, RepoData, RepoRead, ResetMode, UndoAction,
 };
 
@@ -166,6 +167,7 @@ pub enum ContextTarget {
     Worktree { path: String, is_main: bool },
     Submodule { name: String, path: String },
     Commit { sha: String, short: String },
+    BranchDrop { drop: Box<BranchDrop>, relation: Option<BranchDropRelation> },
     WipFile { path: String, staged: bool, untracked: bool },
 }
 
@@ -223,6 +225,7 @@ pub enum ModalState {
     ResetConfirm {
         sha: String,
         short: String,
+        branch_drop: Option<Box<BranchDrop>>,
     },
     DiscardConfirm {
         path: String,
@@ -441,6 +444,7 @@ fn busy_op_for(op: &GitOpRequest) -> BusyOp {
         | GitOpRequest::SetUpstream { .. }
         | GitOpRequest::DeleteLocalBranch(_)
         | GitOpRequest::DeleteRemoteBranch { .. }
+        | GitOpRequest::BranchDrop { .. }
         | GitOpRequest::Merge { .. }
         | GitOpRequest::Rebase { .. } => BusyOp::Branch,
         GitOpRequest::StashSave { .. } => BusyOp::Stash,
@@ -505,6 +509,7 @@ pub struct AppState {
     inspector_read: ReadSlot,
     diff_read: ReadSlot,
     file_history_read: ReadSlot,
+    branch_drop_read: ReadSlot,
     pub commit_metadata: Option<CommitMetadata>,
     pub copied_commit_id: Option<(String, f64)>,
     pub inspector_mode: InspectorViewMode,
@@ -527,6 +532,7 @@ pub struct AppState {
     pub popover: Option<ActivePopover>,
     pub context_menu: Option<ContextMenuState>,
     pub graph_ref_hover: Option<String>,
+    pub graph_branch_drag: Option<String>,
     pub modal: Option<ModalState>,
     pub file_history: Option<FileHistoryState>,
     pub file_history_width: f32,
@@ -610,6 +616,7 @@ impl AppState {
             inspector_read: ReadSlot::default(),
             diff_read: ReadSlot::default(),
             file_history_read: ReadSlot::default(),
+            branch_drop_read: ReadSlot::default(),
             commit_metadata: None,
             copied_commit_id: None,
             inspector_mode: InspectorViewMode::Path,
@@ -625,6 +632,7 @@ impl AppState {
             popover: None,
             context_menu: None,
             graph_ref_hover: None,
+            graph_branch_drag: None,
             modal: None,
             file_history: None,
             file_history_width: 1440.0,
@@ -1648,8 +1656,48 @@ impl AppState {
     }
 
     pub fn close_context_menu(&mut self) {
+        self.branch_drop_read.cancel();
         self.context_menu = None;
         self.graph_ref_hover = None;
+    }
+
+    pub fn open_branch_drop(&mut self, drop: BranchDrop, point: PointerPress) {
+        let Some(worker) = &self.worker else { return };
+        if self.is_op_busy() || self.modal.is_some() || self.popover.is_some()
+            || self.active_repo_path() != Some(drop.repo.as_str())
+        {
+            return;
+        }
+        let drop = Box::new(drop);
+        let sent = worker.send(GitJob::Read {
+            request: self.branch_drop_read.replace(),
+            repo: drop.repo.clone(),
+            epoch: self.load_gen,
+            kind: RepoRead::BranchDrop(drop.clone()),
+        });
+        if sent.is_ok() {
+            self.context_menu = Some(ContextMenuState {
+                point, target: ContextTarget::BranchDrop { drop, relation: None },
+            });
+        }
+    }
+
+    pub fn on_branch_drop_checked(
+        &mut self, epoch: u64, checked: &BranchDrop, result: Result<BranchDropRelation, String>,
+    ) {
+        if epoch == self.load_gen
+            && let Some(ContextMenuState { target: ContextTarget::BranchDrop { drop, relation }, .. }) =
+                &mut self.context_menu
+            && drop.as_ref() == checked
+        {
+            match result {
+                Ok(value) => *relation = Some(value),
+                Err(error) => {
+                    self.close_context_menu();
+                    self.notify(error, true);
+                }
+            }
+        }
     }
 
     pub fn dispatch_op(&mut self, op: GitOpRequest) {
@@ -1729,6 +1777,11 @@ impl AppState {
             GitOpRequest::Rebase { onto } => (
                 "Rebase current branch?",
                 format!("Rebasing onto {onto} can rewrite commits on the current branch."),
+                "Rebase",
+            ),
+            GitOpRequest::BranchDrop { drop, action: BranchDropAction::Rebase } => (
+                "Rebase current branch?",
+                format!("Rebasing {} onto {} can rewrite its commits.", drop.source.name, drop.target_label()),
                 "Rebase",
             ),
             GitOpRequest::PullBranch { name, mode: PullMode::Rebase } => (
@@ -2234,6 +2287,7 @@ pub fn op_requires_profile(op: &GitOpRequest) -> bool {
             | GitOpRequest::RewriteMessage { .. }
             | GitOpRequest::Merge { .. }
             | GitOpRequest::Rebase { .. }
+            | GitOpRequest::BranchDrop { action: BranchDropAction::Merge | BranchDropAction::Rebase, .. }
             | GitOpRequest::CherryPick(_)
             | GitOpRequest::RevertCommit(_)
             | GitOpRequest::CreateTag { .. }

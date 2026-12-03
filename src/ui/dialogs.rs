@@ -5,7 +5,7 @@ use rune::{Color, Cx, El, FileDialogOptions, Icon, TextEdit, TextStyle, col, el,
 use rune_kit::{Menu, MenuEntry, MenuItem, Placement, ScrollBar, popover};
 
 use crate::config::{initials_of, repo_display_name};
-use crate::git::{GitOpRequest, PullMode, ResetMode};
+use crate::git::{BranchDropAction, BranchDropRelation, GitOpRequest, PullMode, ResetMode};
 use crate::state::{
     ActivePopover, AppState, BranchSubmenu, ContextMenuState, ContextTarget, ModalState, SettingsTab,
 };
@@ -217,6 +217,39 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
         .on_close(AppState::close_context_menu);
 
     match &ctx.target {
+        ContextTarget::BranchDrop { drop, relation } => {
+            let source = &drop.source.name;
+            let target = drop.target_label();
+            let item = |label, action| git_item(label, GitOpRequest::BranchDrop {
+                drop: drop.clone(), action,
+            });
+            if let Some(relation) = relation {
+                if *relation == BranchDropRelation::Descendant {
+                    menu = menu.item(item(format!("Fast-forward {source} to {target}"), BranchDropAction::FastForward)
+                        .key("branch-drop-fast-forward"));
+                }
+                if *relation != BranchDropRelation::Ancestor {
+                    menu = menu
+                        .item(item(format!("Merge {target} into {source}"), BranchDropAction::Merge).key("branch-drop-merge"))
+                        .item(item(format!("Rebase {source} onto {target}…"), BranchDropAction::Rebase).key("branch-drop-rebase"))
+                        .separator();
+                }
+                let drop = drop.clone();
+                menu = menu.item(MenuItem::new(format!("Reset {source} to {target}…"))
+                    .key("branch-drop-reset").danger(true)
+                    .on_select(move |s: &mut AppState| {
+                        s.close_context_menu();
+                        s.dialog_reset_mode = ResetMode::Mixed;
+                        s.modal = Some(ModalState::ResetConfirm {
+                            sha: drop.target_sha.clone(),
+                            short: drop.target_label().into(),
+                            branch_drop: Some(drop.clone()),
+                        });
+                    }));
+            } else {
+                menu = menu.item(MenuItem::new("Checking commit ancestry…").disabled(true));
+            }
+        }
         ContextTarget::RepoTab(idx) => {
             let idx = *idx;
             let path = s
@@ -485,6 +518,7 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                             s.modal = Some(ModalState::ResetConfirm {
                                 sha: s_rst.clone(),
                                 short: sh_rst.clone(),
+                                branch_drop: None,
                             });
                         }),
                 )
@@ -985,8 +1019,10 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                 )
                 .build(theme, layer);
         }
-        ModalState::ResetConfirm { sha, short } => {
+        ModalState::ResetConfirm { sha, short, branch_drop } => {
             let s1 = sha.clone();
+            let branch = branch_drop.as_ref().map_or("HEAD", |drop| drop.source.name.as_str());
+            let branch_drop = branch_drop.clone();
             let mode = s.dialog_reset_mode;
             let hard = mode == ResetMode::Hard;
             let mode_seg = |label: &'static str, target_mode: ResetMode| {
@@ -1024,7 +1060,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                     "Moves HEAD and permanently discards all staged and working tree changes."
                 }
             };
-            ModalShell::new("dlg-reset", format!("Reset HEAD to {short}"))
+            ModalShell::new("dlg-reset", format!("Reset {branch} to {short}"))
                 .width(450.0)
                 .lead_icon(&ICON_UNDO, if hard { theme.red } else { theme.amber })
                 .description(theme, "Choose how working tree and index changes are handled.")
@@ -1059,10 +1095,12 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                     move |s| {
                         let mode = s.dialog_reset_mode;
                         s.modal = None;
-                        s.dispatch_op(GitOpRequest::Reset {
-                            sha: s1.clone(),
-                            mode,
-                        });
+                        let op = if let Some(drop) = &branch_drop {
+                            GitOpRequest::BranchDrop { drop: drop.clone(), action: BranchDropAction::Reset(mode) }
+                        } else {
+                            GitOpRequest::Reset { sha: s1.clone(), mode }
+                        };
+                        s.dispatch_op(op);
                     },
                 )
                 .build(theme, layer);
