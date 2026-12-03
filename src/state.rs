@@ -460,6 +460,7 @@ fn busy_op_for(op: &GitOpRequest) -> BusyOp {
         | GitOpRequest::DeleteLocalBranch(_)
         | GitOpRequest::DeleteRemoteBranch { .. }
         | GitOpRequest::BranchDrop { .. }
+        | GitOpRequest::FastForwardTag(_)
         | GitOpRequest::Merge { .. }
         | GitOpRequest::Rebase { .. } => BusyOp::Branch,
         GitOpRequest::StashSave { .. } => BusyOp::Stash,
@@ -1760,6 +1761,12 @@ impl AppState {
                 "Delete local tag?",
                 format!("This will delete the local tag {name}."),
                 "Delete tag",
+            ),
+            GitOpRequest::FastForwardTag(drop) => (
+                "Fast-forward local tag?",
+                format!("Move {} to {}. The remote tag will only change if you push it.",
+                    drop.target_label(), drop.source.name),
+                "Move tag",
             ),
             GitOpRequest::RemoveRemote(name) => (
                 "Remove remote?",

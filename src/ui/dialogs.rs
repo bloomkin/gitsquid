@@ -247,6 +247,10 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                     let fast_forward = MenuItem::new("Fast-forward").key("branch-drop-fast-forward");
                     menu = menu.item(if *relation == BranchDropRelation::Diverged {
                         fast_forward.description("The branch and tag have diverged").disabled(true)
+                    } else if *relation == BranchDropRelation::Ancestor {
+                        git_item("Fast-forward", GitOpRequest::FastForwardTag(drop.clone()))
+                            .description(format!("{target} to {source}"))
+                            .key("branch-drop-fast-forward")
                     } else {
                         fast_forward.description("The branch already contains this tag")
                             .on_select(|s: &mut AppState| {
@@ -649,16 +653,22 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             super::settings::build_modal(s, theme, layer);
         }
         ModalState::ForcePushConfirm(target) => {
-            let destination = target.destination.trim_start_matches("refs/heads/");
-            let source = target.source.trim_start_matches("refs/heads/");
+            let tag = target.destination.starts_with("refs/tags/");
+            let prefix = if tag { "refs/tags/" } else { "refs/heads/" };
+            let destination = target.destination.trim_start_matches(prefix);
+            let source = target.source.trim_start_matches(prefix);
             let route = format!("{source} -> {}/{destination}", target.remote);
             let target = target.clone();
-            ModalShell::new("dlg-force-push", "Force push branch?")
+            ModalShell::new("dlg-force-push", if tag { "Update remote tag?" } else { "Force push branch?" })
                 .width(440.0)
                 .lead_icon(&ICON_PUSH, theme.red)
                 .description(
                     theme,
-                    "The remote rejected a normal push. Force pushing with lease can overwrite commits on the remote branch.",
+                    if tag {
+                        "This replaces the remote tag only if it still points to the version GitSquid checked."
+                    } else {
+                        "The remote rejected a normal push. Force pushing with lease can overwrite commits on the remote branch."
+                    },
                 )
                 .child(inset_detail_box(
                     theme,
@@ -670,7 +680,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                 ))
                 .confirm(
                     theme,
-                    "Force push",
+                    if tag { "Update tag" } else { "Force push" },
                     false,
                     move |s| {
                         s.modal = None;

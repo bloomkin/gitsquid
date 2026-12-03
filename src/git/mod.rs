@@ -598,6 +598,7 @@ pub enum GitOpRequest {
         onto: String,
     },
     BranchDrop { drop: Box<BranchDrop>, action: BranchDropAction },
+    FastForwardTag(Box<BranchDrop>),
     FetchAll,
     FetchRemote(String),
     Push,

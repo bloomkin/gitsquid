@@ -190,6 +190,87 @@ fn push(repo: &str) -> Result<OpOutcome, String> {
     git_result(output).map(|_| OpOutcome::ok(None))
 }
 
+fn fast_forward_tag(repo: &str, drop: &BranchDrop) -> Result<OpOutcome, String> {
+    let tag = drop.target_ref.as_ref()
+        .filter(|reference| reference.kind == super::RefKind::Tag && reference.full_name.starts_with("refs/tags/"))
+        .ok_or("Choose a local tag to move.")?;
+    let read_ref = |name| git_read(repo, &["rev-parse", "--verify", "--end-of-options", name])
+        .map(|out| out.stdout.trim().to_owned());
+    if repo != drop.repo || drop.source.kind != super::RefKind::LocalBranch
+        || !drop.source.full_name.starts_with("refs/heads/")
+        || read_ref(&drop.source.full_name)? != drop.source.target_sha
+    {
+        return Err("The branch changed. Drag the tag again.".into());
+    }
+    let old = read_ref(&tag.full_name)?;
+    if read_ref(&format!("{old}^{{commit}}"))? != drop.target_sha {
+        return Err("The tag changed. Drag the tag again.".into());
+    }
+    git_read(repo, &["merge-base", "--is-ancestor", &drop.target_sha, &drop.source.target_sha])
+        .map_err(|_| "The tag can only move forward in its history.".to_string())?;
+    let new = if old == drop.target_sha {
+        drop.source.target_sha.clone()
+    } else {
+        let output = super::git_read_command(repo, &["cat-file", "tag", &old]).output()
+            .map_err(|error| format!("Could not read the annotated tag: {error}"))?;
+        if !output.status.success() {
+            return Err("Could not read the annotated tag.".into());
+        }
+        let raw = output.stdout;
+        if raw.split(|byte| *byte == b'\n').any(|line| matches!(line,
+            b"-----BEGIN PGP SIGNATURE-----" | b"-----BEGIN PGP MESSAGE-----"
+                | b"-----BEGIN SSH SIGNATURE-----" | b"-----BEGIN SIGNED MESSAGE-----"))
+        {
+            return Err("This tag is signed. Moving it requires creating a new signature.".into());
+        }
+        let header = format!("object {}\ntype commit\n", drop.target_sha);
+        let tail = raw.strip_prefix(header.as_bytes())
+            .ok_or("Only annotated tags that point directly to a commit can be moved.")?;
+        let mut updated = format!("object {}\ntype commit\n", drop.source.target_sha).into_bytes();
+        updated.extend_from_slice(tail);
+        git_write_stdin(repo, &["mktag"], &updated)?.stdout.trim().to_owned()
+    };
+    let update = format!("verify {} {}\nupdate {} {new} {old}\n",
+        drop.source.full_name, drop.source.target_sha, tag.full_name);
+    git_write_stdin(repo, &["update-ref", "--no-deref", "--stdin"], update.as_bytes())?;
+    Ok(OpOutcome::ok(None))
+}
+
+fn push_tag(repo: &str, name: &str, remote: &str) -> Result<OpOutcome, String> {
+    let reference = format!("refs/tags/{name}");
+    let local = git_read(repo, &["rev-parse", "--verify", "--end-of-options", &reference])?;
+    let source_sha = local.stdout.trim();
+    let refspec = format!("{reference}:{reference}");
+    let output = git_write_output(repo, &["push", "--porcelain", "--no-follow-tags", "--", remote, &refspec], &[("LC_ALL", "C")])?;
+    if output.status.success() {
+        return Ok(OpOutcome::ok(None));
+    }
+    let rejection = format!("!\t{refspec}\t[rejected] (already exists)");
+    if String::from_utf8_lossy(&output.stdout).lines().any(|line| line == rejection)
+    {
+        let urls = git_read(repo, &["remote", "get-url", "--push", "--all", "--", remote])?;
+        if let [url] = urls.stdout.lines().collect::<Vec<_>>().as_slice() {
+            let remote_ref = git_read(repo, &["ls-remote", "--refs", "--", url, &reference])?;
+            if let Some((expected_sha, name)) = remote_ref.stdout.trim_end().split_once('\t')
+                && name == reference && expected_sha != source_sha
+                && git_read(repo, &["merge-base", "--is-ancestor", expected_sha, source_sha]).is_ok()
+            {
+                return Ok(OpOutcome {
+                    force_push: Some(ForcePushTarget {
+                        source: reference.clone(),
+                        source_sha: source_sha.into(),
+                        remote: remote.into(),
+                        destination: reference,
+                        expected_sha: expected_sha.into(),
+                    }),
+                    ..OpOutcome::ok(None)
+                });
+            }
+        }
+    }
+    git_result(output).map(|_| OpOutcome::ok(None))
+}
+
 pub fn execute_op(
     repo: &str,
     op: GitOpRequest,
@@ -295,6 +376,7 @@ pub fn execute_op(
                 }),
             }
         }
+        GitOpRequest::FastForwardTag(drop) => fast_forward_tag(repo, &drop),
         GitOpRequest::FetchAll => {
             git_write(repo, &["fetch", "--all", "--prune", "--tags"])?;
             Ok(OpOutcome::ok(None))
@@ -305,6 +387,12 @@ pub fn execute_op(
         }
         GitOpRequest::Push => push(repo),
         GitOpRequest::ForcePush(target) => {
+            if target.source.starts_with("refs/tags/")
+                && git_read(repo, &["rev-parse", "--verify", "--end-of-options", &target.source])?.stdout.trim()
+                    != target.source_sha
+            {
+                return Err("The local tag changed. Retry Push Tag.".into());
+            }
             let lease = format!("--force-with-lease={}:{}", target.destination, target.expected_sha);
             let refspec = format!("{}:{}", target.source_sha, target.destination);
             git_write(repo, &["push", "--no-follow-tags", &lease, "--", &target.remote, &refspec])?;
@@ -474,11 +562,7 @@ pub fn execute_op(
             git_write(repo, &["tag", "--delete", "--", &name])?;
             Ok(OpOutcome::ok(None))
         }
-        GitOpRequest::PushTag { name, remote } => {
-            let refspec = format!("refs/tags/{name}:refs/tags/{name}");
-            git_write(repo, &["push", "--no-follow-tags", "--", &remote, &refspec])?;
-            Ok(OpOutcome::ok(None))
-        }
+        GitOpRequest::PushTag { name, remote } => push_tag(repo, &name, &remote),
         GitOpRequest::CherryPick(sha) => {
             let prev = current_head_sha(repo);
             git_write(repo, &["cherry-pick", &sha])?;
@@ -702,6 +786,48 @@ mod tests {
         assert_eq!(repo.git(&["branch", "--show-current"]), "topic");
         assert_eq!(repo.oid("HEAD"), next);
         assert_eq!(repo.oid("main"), next);
+    }
+
+    #[test]
+    fn moved_tags_keep_annotations_and_replace_remote_tags_only_with_a_valid_lease() {
+        let local = TestRepo::with_author();
+        let remote = TestRepo::new();
+        local.git(&["remote", "add", "origin", remote.path()]);
+        local.git(&["commit", "--allow-empty", "-m", "root"]);
+        local.git(&["tag", "light"]);
+        local.git(&["tag", "-a", "release", "-m", "release annotation"]);
+        let initial_commit = local.oid("HEAD");
+        local.git(&["commit", "--allow-empty", "-m", "next"]);
+        let next = local.oid("HEAD");
+        let graph = load_repo(local.path(), 50).unwrap();
+        let branch = graph.refs.iter().find(|reference| reference.is_head).unwrap();
+        for name in ["light", "release"] {
+            let reference = format!("refs/tags/{name}");
+            let old = local.oid(&reference);
+            let push = GitOpRequest::PushTag { name: name.into(), remote: "origin".into() };
+            assert!(local.run(push.clone()).force_push.is_none());
+            local.run(GitOpRequest::FastForwardTag(Box::new(BranchDrop {
+                repo: local.path().into(),
+                source: branch.clone(),
+                target_ref: graph.refs.iter().find(|r| r.full_name == reference).cloned(),
+                target_sha: initial_commit.clone(),
+            })));
+            assert_eq!(local.oid(&format!("{reference}^{{commit}}")), next);
+            assert_eq!(local.oid("HEAD"), next);
+            if name == "release" {
+                assert_eq!(local.git(&["cat-file", "-t", &reference]), "tag");
+                assert!(local.git(&["cat-file", "tag", &reference]).ends_with("release annotation"));
+            } else {
+                assert_eq!(local.oid(&reference), next);
+            }
+            assert_eq!(remote.oid(&reference), old);
+            let update = GitOpRequest::ForcePush(local.run(push).force_push.unwrap());
+            remote.git(&["update-ref", "-d", &reference]);
+            assert!(execute_op(local.path(), update.clone()).is_err());
+            remote.git(&["update-ref", &reference, &old]);
+            local.run(update);
+            assert_eq!(remote.oid(&reference), local.oid(&reference));
+        }
     }
 
     #[test]

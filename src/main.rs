@@ -1396,6 +1396,11 @@ mod tests {
         click_at(&mut rt, x + w / 2.0, y + h / 2.0);
         rt.frame(FRAME);
         assert!(requests.try_recv().is_err());
+        assert!(matches!(
+            rt.state.modal,
+            Some(ModalState::ConfirmGitAction(ref confirmation))
+                if confirmation.title == "Fast-forward local tag?"
+        ));
         assert!(rt.state.context_menu.is_none());
         assert!(rt.find("branch-drop-reset").is_none());
     }
