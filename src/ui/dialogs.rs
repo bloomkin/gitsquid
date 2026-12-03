@@ -2,7 +2,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use rune::{Color, Cx, El, FileDialogOptions, Icon, TextEdit, TextStyle, col, el, icon, row, text};
-use rune_kit::{Menu, MenuEntry, MenuItem, Placement, ScrollBar, popover};
+use rune_kit::{Menu, MenuEntry, MenuItem, Placement, ScrollBar, TextInput, popover};
 
 use crate::config::{initials_of, repo_display_name};
 use crate::git::{BranchDropAction, BranchDropRelation, GitOpRequest, PullMode, ResetMode};
@@ -11,7 +11,7 @@ use crate::state::{
 };
 
 use super::settings::{
-    action_btn, browse_field, ghost_btn, labeled_field, plain_input, raised_btn, segmented_bar,
+    action_btn, browse_field, close_button, ghost_btn, labeled_field, plain_input, raised_btn, segmented_bar,
     setting_toggle_row, wrap_input_box,
 };
 use super::theme::{
@@ -579,31 +579,22 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
 
 fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
     let Some(modal) = &s.modal else { return };
-    match modal {
+    use DialogInput::{First, Second};
+    let field = |slot: DialogInput, label, placeholder, mono| slot.field(s, label, placeholder, mono);
+    let shell = match modal {
         ModalState::ConfirmGitAction(action) => {
             ModalShell::new("dlg-confirm-git-action", action.title)
                 .width(440.0)
                 .lead_icon(&ICON_ALERT, theme.red)
                 .description(theme, &action.description)
                 .confirm(theme, action.label, false, AppState::confirm_git_action)
-                .build(theme, layer);
         }
         ModalState::SelectRepoProfile {
             repo_path,
             creating_new,
             selected_id,
             clone_url,
-        } => {
-            build_select_profile_modal(
-                s,
-                theme,
-                layer,
-                repo_path,
-                *creating_new,
-                selected_id.as_deref(),
-                clone_url.as_deref(),
-            );
-        }
+        } => select_profile_modal(s, theme, repo_path, *creating_new, selected_id.as_deref(), clone_url.as_deref()),
         ModalState::ConfirmRepoIdentity {
             repo_path,
             profile_id,
@@ -611,7 +602,6 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
         } => {
             let repo = repo_path.clone();
             let cancel_repo = repo_path.clone();
-            let cancel_repo2 = repo_path.clone();
             let id = profile_id.clone();
             let mut list = col().w_full().gap(4.0);
             for c in conflicts {
@@ -623,7 +613,6 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                 );
             }
             ModalShell::new("dlg-confirm-identity", "Apply profile to Git configuration?")
-                .width(460.0)
                 .lead_icon(&ICON_ALERT, theme.amber)
                 .on_close(move |s| s.open_profile_picker_for_repo(cancel_repo.clone()))
                 .description(
@@ -637,21 +626,9 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                         .color(theme.text_muted)
                         .wrap(),
                 )
-                .footer_right(dlg_cancel_btn(theme, "dlg-cancel", "Cancel", move |s| {
-                    s.open_profile_picker_for_repo(cancel_repo2.clone());
-                }))
-                .footer_right(dlg_primary_btn(
-                    theme,
-                    "dlg-confirm",
-                    "Apply profile",
-                    true,
-                    move |s| s.assign_repo_profile(&repo, &id, true),
-                ))
-                .build(theme, layer);
+                .confirm(theme, "Apply profile", true, move |s| s.assign_repo_profile(&repo, &id, true))
         }
-        ModalState::Settings => {
-            super::settings::build_modal(s, theme, layer);
-        }
+        ModalState::Settings => return super::settings::build_modal(s, theme, layer),
         ModalState::ForcePushConfirm(target) => {
             let tag = target.destination.starts_with("refs/tags/");
             let prefix = if tag { "refs/tags/" } else { "refs/heads/" };
@@ -670,14 +647,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                         "The remote rejected a normal push. Force pushing with lease can overwrite commits on the remote branch."
                     },
                 )
-                .child(inset_detail_box(
-                    theme,
-                    text(route)
-                        .font(mono_font(12.5, 500.0))
-                        .color(theme.text)
-                        .wrap(),
-                    theme.border,
-                ))
+                .child(modal_detail(theme, route, 500.0))
                 .confirm(
                     theme,
                     if tag { "Update tag" } else { "Force push" },
@@ -687,7 +657,6 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                         s.dispatch_op(GitOpRequest::ForcePush(target.clone()));
                     },
                 )
-                .build(theme, layer);
         }
         ModalState::SignatureDetails(signature) => {
             let (status, icon_ref, icon_col) = match signature.status.as_str() {
@@ -754,11 +723,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             {
                 shell = shell.child(inset_detail_box(theme, rows, theme.border));
             }
-            shell
-                .footer_right(dlg_cancel_btn(theme, "dlg-cancel", "Close", |s| {
-                    s.modal = None;
-                }))
-                .build(theme, layer);
+            shell.cancel(theme, "Close")
         }
         ModalState::RewriteMessageConfirm => {
             let branch = s
@@ -773,14 +738,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                     theme,
                     "Editing this commit message creates new commit IDs for this commit and its descendants on:",
                 )
-                .child(inset_detail_box(
-                    theme,
-                    text(branch)
-                        .font(mono_font(12.5, 500.0))
-                        .color(theme.text)
-                        .wrap(),
-                    theme.border,
-                ))
+                .child(modal_detail(theme, branch, 500.0))
                 .confirm(
                     theme,
                     "Rewrite history",
@@ -790,7 +748,6 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                         s.submit_message_edit(true);
                     },
                 )
-                .build(theme, layer);
         }
         ModalState::CreateBranch { start_point } => {
             let sp = start_point.clone();
@@ -798,177 +755,73 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             ModalShell::new("dlg-branch", "Create branch")
                 .width(440.0)
                 .lead_icon(&ICON_BRANCH, theme.ui_accent())
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .center_y()
-                        .child(
-                            text("Starting from")
-                                .font(ui_font(12.5, 400.0))
-                                .color(theme.text_muted),
-                        )
-                        .child(
-                            text(start_point)
-                                .font(mono_font(12.5, 500.0))
-                                .color(theme.text_dim)
-                                .shrink()
-                                .min_w(0.0)
-                                .truncate(),
-                        ),
-                )
-                .child(modal_text_field_submit(
+                .child(modal_reference(
                     theme,
-                    &s.dialog_input1,
-                    "Branch name",
-                    None,
-                    "feat/my-branch",
-                    false,
-                    |s: &mut AppState| &mut s.dialog_input1,
-                    move |s: &mut AppState, _| submit_create_branch(s, &sp),
+                    "Starting from",
+                    text(start_point).shrink().min_w(0.0).truncate(),
                 ))
                 .child(
-                    col()
-                        .w_full()
-                        .pt(10.0)
-                        .border_sides([1.0, 0.0, 0.0, 0.0], theme.border)
-                        .child(setting_toggle_row(
-                            theme,
-                            "dlg-branch-checkout",
-                            "Checkout after creating",
-                            None,
-                            s.dialog_flag,
-                            |s| s.dialog_flag = !s.dialog_flag,
-                        )),
+                    field(First, "Branch name", "feat/my-branch", false)
+                        .submit(move |s| submit_create_branch(s, &sp))
+                        .build(theme, None),
                 )
+                .child(modal_toggle(s, theme, "dlg-branch-checkout", "Checkout after creating"))
                 .confirm(
                     theme,
                     "Create branch",
                     true,
                     move |s| submit_create_branch(s, &sp2),
                 )
-                .build(theme, layer);
         }
         ModalState::CreateTag { target_sha } => {
             let t1 = target_sha.clone();
             let t2 = target_sha.clone();
             let short = &target_sha[..target_sha.len().min(7)];
-            let name_input = plain_input(&s.dialog_input1, "v1.0.0", "Tag name", true, |s| {
-                &mut s.dialog_input1
-            })
-            .build(&theme.kit)
-            .key("tag-name-input");
+            let name = field(First, "Tag name", "v1.0.0", true);
+            let name_input = name.input.build(&theme.kit).key("tag-name-input");
             ModalShell::new("dlg-tag", "Create tag")
                 .width(440.0)
                 .lead_icon(&ICON_TAG, theme.ui_accent())
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .center_y()
-                        .child(
-                            text("At commit")
-                                .font(ui_font(12.5, 400.0))
-                                .color(theme.text_muted),
-                        )
-                        .child(
-                            text(short)
-                                .font(mono_font(12.5, 500.0))
-                                .color(theme.text_dim),
-                        ),
-                )
+                .child(modal_reference(theme, "At commit", text(short)))
                 .child(labeled_field(
                     theme,
                     "Tag name",
                     None,
-                    wrap_input_box(theme, s.dialog_input1.focused, name_input),
+                    wrap_input_box(theme, name.focused, name_input),
                 ))
-                .child(modal_text_field_submit(
-                    theme,
-                    &s.dialog_input2,
-                    "Message",
-                    Some("Optional"),
-                    "Annotated tag message",
-                    false,
-                    |s: &mut AppState| &mut s.dialog_input2,
-                    move |s: &mut AppState, _| submit_create_tag(s, &t1),
-                ))
+                .child(
+                    field(Second, "Message", "Annotated tag message", false)
+                        .submit(move |s| submit_create_tag(s, &t1))
+                        .build(theme, Some("Optional")),
+                )
                 .confirm(
                     theme,
                     "Create tag",
                     true,
                     move |s| submit_create_tag(s, &t2),
                 )
-                .build(theme, layer);
         }
         ModalState::AddRemote => {
             ModalShell::new("dlg-remote", "Add remote")
-                .width(460.0)
                 .lead_icon(&ICON_REMOTE, theme.ui_accent())
-                .child(modal_text_field(
-                    theme,
-                    &s.dialog_input1,
-                    "Remote name",
-                    None,
-                    "upstream",
-                    false,
-                    |s: &mut AppState| &mut s.dialog_input1,
-                ))
-                .child(modal_text_field_submit(
-                    theme,
-                    &s.dialog_input2,
-                    "Repository URL",
-                    None,
-                    "git@github.com:org/repo.git",
-                    true,
-                    |s: &mut AppState| &mut s.dialog_input2,
-                    |s: &mut AppState, _| submit_add_remote(s),
-                ))
-                .confirm(
-                    theme,
-                    "Add remote",
-                    true,
-                    submit_add_remote,
+                .child(field(First, "Remote name", "upstream", false).build(theme, None))
+                .child(
+                    field(Second, "Repository URL", "git@github.com:org/repo.git", true)
+                        .submit(submit_add_remote)
+                        .build(theme, None),
                 )
-                .build(theme, layer);
+                .confirm(theme, "Add remote", true, submit_add_remote)
         }
         ModalState::AddWorktree => {
             ModalShell::new("dlg-wt", "Add worktree")
                 .width(480.0)
                 .lead_icon(&ICON_WORKTREE, theme.ui_accent())
-                .child(modal_folder_field(
-                    theme,
-                    &s.dialog_input1,
-                    "Worktree path",
-                    "../repo-worktree",
-                    "dlg-wt-browse",
-                    "Select Worktree Folder",
-                    |s: &mut AppState| &mut s.dialog_input1,
-                    |s, path| s.dialog_input1 = TextEdit::new(path),
+                .child(folder_field(
+                    s, theme, First, "Worktree path",
+                    "../repo-worktree", "dlg-wt-browse", "Select Worktree Folder",
                 ))
-                .child(modal_text_field(
-                    theme,
-                    &s.dialog_input2,
-                    "Branch",
-                    None,
-                    "feat/worktree-branch",
-                    false,
-                    |s: &mut AppState| &mut s.dialog_input2,
-                ))
-                .child(
-                    col()
-                        .w_full()
-                        .pt(10.0)
-                        .border_sides([1.0, 0.0, 0.0, 0.0], theme.border)
-                        .child(setting_toggle_row(
-                            theme,
-                            "dlg-wt-new-branch",
-                            "Create new branch (-b)",
-                            None,
-                            s.dialog_flag,
-                            |s| s.dialog_flag = !s.dialog_flag,
-                        )),
-                )
+                .child(field(Second, "Branch", "feat/worktree-branch", false).build(theme, None))
+                .child(modal_toggle(s, theme, "dlg-wt-new-branch", "Create new branch (-b)"))
                 .confirm(
                     theme,
                     "Add worktree",
@@ -987,60 +840,28 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                         }
                     },
                 )
-                .build(theme, layer);
         }
         ModalState::AddSubmodule => {
             ModalShell::new("dlg-sub", "Add submodule")
-                .width(460.0)
                 .lead_icon(&ICON_SUBMODULE, theme.ui_accent())
-                .child(modal_text_field(
-                    theme,
-                    &s.dialog_input1,
-                    "Repository URL",
-                    None,
-                    "https://github.com/org/lib.git",
-                    true,
-                    |s: &mut AppState| &mut s.dialog_input1,
-                ))
-                .child(modal_text_field_submit(
-                    theme,
-                    &s.dialog_input2,
-                    "Submodule path",
-                    None,
-                    "vendor/lib",
-                    true,
-                    |s: &mut AppState| &mut s.dialog_input2,
-                    |s: &mut AppState, _| submit_add_submodule(s),
-                ))
-                .confirm(
-                    theme,
-                    "Add submodule",
-                    true,
-                    submit_add_submodule,
+                .child(field(First, "Repository URL", "https://github.com/org/lib.git", true).build(theme, None))
+                .child(
+                    field(Second, "Submodule path", "vendor/lib", true)
+                        .submit(submit_add_submodule)
+                        .build(theme, None),
                 )
-                .build(theme, layer);
+                .confirm(theme, "Add submodule", true, submit_add_submodule)
         }
         ModalState::NewGroup => {
             ModalShell::new("dlg-new-grp", "New repository group")
                 .width(400.0)
                 .lead_icon(&ICON_LAYERS, theme.ui_accent())
-                .child(modal_text_field_submit(
-                    theme,
-                    &s.dialog_input1,
-                    "Group name",
-                    None,
-                    "Work, Personal, Client",
-                    false,
-                    |s: &mut AppState| &mut s.dialog_input1,
-                    |s: &mut AppState, _| submit_new_group(s),
-                ))
-                .confirm(
-                    theme,
-                    "Create group",
-                    true,
-                    submit_new_group,
+                .child(
+                    field(First, "Group name", "Work, Personal, Client", false)
+                        .submit(submit_new_group)
+                        .build(theme, None),
                 )
-                .build(theme, layer);
+                .confirm(theme, "Create group", true, submit_new_group)
         }
         ModalState::ResetConfirm { sha, short, branch_drop } => {
             let s1 = sha.clone();
@@ -1131,7 +952,6 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                         s.dispatch_op(op);
                     },
                 )
-                .build(theme, layer);
         }
         ModalState::DiscardConfirm { path, untracked } => {
             let p1 = path.clone();
@@ -1171,7 +991,6 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                     });
                 },
             )
-            .build(theme, layer);
         }
         ModalState::DiscardAllConfirm => {
             ModalShell::new("dlg-discard-all", "Discard all changes?")
@@ -1190,7 +1009,6 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                         s.dispatch_op(GitOpRequest::DiscardAll);
                     },
                 )
-                .build(theme, layer);
         }
         ModalState::RemoveWorktreeConfirm { path } => {
             let p1 = path.clone();
@@ -1198,28 +1016,8 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                 .width(440.0)
                 .lead_icon(&ICON_WORKTREE, theme.red)
                 .description(theme, "Remove this linked worktree directory from the repository:")
-                .child(inset_detail_box(
-                    theme,
-                    text(path)
-                        .font(mono_font(12.5, 400.0))
-                        .color(theme.text)
-                        .wrap(),
-                    theme.border,
-                ))
-                .child(
-                    col()
-                        .w_full()
-                        .pt(10.0)
-                        .border_sides([1.0, 0.0, 0.0, 0.0], theme.border)
-                        .child(setting_toggle_row(
-                            theme,
-                            "dlg-wt-force",
-                            "Force remove (--force)",
-                            None,
-                            s.dialog_flag,
-                            |s| s.dialog_flag = !s.dialog_flag,
-                        )),
-                )
+                .child(modal_detail(theme, path, 400.0))
+                .child(modal_toggle(s, theme, "dlg-wt-force", "Force remove (--force)"))
                 .confirm(
                     theme,
                     "Remove worktree",
@@ -1233,12 +1031,10 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                         });
                     },
                 )
-                .build(theme, layer);
         }
         ModalState::CloningRepo { .. } => {
             ModalShell::new("dlg-cloning", "Clone repository")
                 .child(text("Cloning repository…").font(ui_font(13.0, 500.0)).color(theme.text))
-                .build(theme, layer);
         }
 
 
@@ -1246,24 +1042,10 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             ModalShell::new("dlg-clone", "Clone repository")
                 .width(480.0)
                 .lead_icon(&ICON_FOLDER, theme.ui_accent())
-                .child(modal_text_field(
-                    theme,
-                    &s.dialog_input1,
-                    "Repository URL",
-                    None,
-                    "https://github.com/org/repo.git",
-                    true,
-                    |s: &mut AppState| &mut s.dialog_input1,
-                ))
-                .child(modal_folder_field(
-                    theme,
-                    &s.dialog_input2,
-                    "Destination folder",
-                    "/Users/you/Documents/GitHub/repo",
-                    "dlg-clone-browse",
-                    "Select Destination Folder",
-                    |s: &mut AppState| &mut s.dialog_input2,
-                    |s, path| s.dialog_input2 = TextEdit::new(path),
+                .child(field(First, "Repository URL", "https://github.com/org/repo.git", true).build(theme, None))
+                .child(folder_field(
+                    s, theme, Second, "Destination folder",
+                    "/Users/you/Documents/GitHub/repo", "dlg-clone-browse", "Select Destination Folder",
                 ))
                 .confirm(
                     theme,
@@ -1282,9 +1064,9 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                         }
                     },
                 )
-                .build(theme, layer);
         }
-    }
+    };
+    shell.build(theme, layer);
 }
 
 struct ModalShell {
@@ -1296,7 +1078,7 @@ struct ModalShell {
     body: Vec<El>,
     footer_left: Option<El>,
     footer_right: Vec<El>,
-    on_close: Rc<dyn Fn(&mut AppState)>,
+    on_close: Option<Rc<dyn Fn(&mut AppState)>>,
 }
 
 impl ModalShell {
@@ -1310,7 +1092,7 @@ impl ModalShell {
             body: Vec::new(),
             footer_left: None,
             footer_right: Vec::new(),
-            on_close: Rc::new(|s: &mut AppState| s.modal = None),
+            on_close: None,
         }
     }
 
@@ -1355,17 +1137,35 @@ impl ModalShell {
         positive: bool,
         on_press: impl Fn(&mut AppState) + 'static,
     ) -> Self {
-        self.footer_right(dlg_cancel_btn(theme, "dlg-cancel", "Cancel", |s| s.modal = None))
-            .footer_right(dlg_primary_btn(theme, "dlg-confirm", label, positive, on_press))
+        self.cancel(theme, "Cancel")
+            .footer_right(dlg_primary_btn(theme, label, positive, on_press))
+    }
+
+    fn cancel(self, theme: &'static Theme, label: &'static str) -> Self {
+        let dismiss = self.close_handler();
+        self.footer_right(
+            raised_btn(theme, "dlg-cancel", label, 12.5)
+                .role("button").label(label).focusable(true)
+                .h(30.0).px(12.0).on_press(dismiss),
+        )
     }
 
     fn on_close(mut self, f: impl Fn(&mut AppState) + 'static) -> Self {
-        self.on_close = Rc::new(f);
+        self.on_close = Some(Rc::new(f));
         self
     }
 
+    fn close_handler(&self) -> impl Fn(&mut AppState) + 'static + use<> {
+        let on_close = self.on_close.clone();
+        move |s| match &on_close {
+            Some(close) => close(s),
+            None => s.modal = None,
+        }
+    }
+
     fn build(self, theme: &'static Theme, layer: &mut Vec<El>) {
-        let close_cb = self.on_close.clone();
+        let close = self.close_handler();
+        let dismiss = self.close_handler();
         let mut header = row()
             .key(format!("{}-header", self.key))
             .w_full()
@@ -1391,18 +1191,8 @@ impl ModalShell {
                     .wrap(),
             )
             .child(
-                row()
-                    .key(format!("{}-close", self.key))
-                    .role("button")
-                    .label("Close dialog")
-                    .focusable(true)
-                    .size(26.0, 26.0)
-                    .radius(5.0)
-                    .hover(theme.text_emphasis.alpha(0.08))
-                    .press(theme.text_emphasis.alpha(0.14))
-                    .center()
-                    .on_press(move |s: &mut AppState| close_cb(s))
-                    .child(icon(&ICON_CLOSE, 12.5).color(theme.text_dim)),
+                close_button(theme, format!("{}-close", self.key), "Close dialog", 26.0, 12.5)
+                    .on_press(close),
             );
 
         let inner_body = col()
@@ -1437,7 +1227,6 @@ impl ModalShell {
             .child(row().grow(1.0))
             .children(self.footer_right);
 
-        let dismiss_cb = self.on_close;
         let sheet = col()
             .key(format!("{}-dialog", self.key))
             .role("dialog")
@@ -1458,7 +1247,7 @@ impl ModalShell {
             .kit
             .elevate(sheet, &theme.kit.elevation.overlay)
             .token_motion(theme.kit.motion.overlay)
-            .modal(true, move |s: &mut AppState| dismiss_cb(s))
+            .modal(true, dismiss)
             .modal_click_outside(true);
 
         push_modal_layers(layer, theme, format!("{}-scrim", self.key), format!("{}-layer", self.key), sheet);
@@ -1499,80 +1288,106 @@ fn inset_detail_box(theme: &'static Theme, content: El, border: Color) -> El {
         .child(content)
 }
 
-fn dlg_cancel_btn(
-    theme: &'static Theme,
-    key: &'static str,
-    label: &'static str,
-    on_press: impl Fn(&mut AppState) + 'static,
-) -> El {
-    raised_btn(theme, key, label, 12.5)
-        .role("button").label(label).focusable(true)
-        .h(30.0).px(12.0).on_press(on_press)
-}
-
 fn dlg_primary_btn(
     theme: &'static Theme,
-    key: &'static str,
     label: &'static str,
     positive: bool,
     on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
-    action_btn(theme, key, label, positive, 12.5)
+    action_btn(theme, "dlg-confirm", label, positive, 12.5)
         .role("button").label(label).focusable(true)
         .h(30.0).px(14.0).on_press(on_press)
 }
 
-fn modal_text_field(
-    theme: &'static Theme,
-    edit: &TextEdit,
-    label: &'static str,
-    hint: Option<&'static str>,
-    placeholder: &'static str,
-    mono: bool,
-    on_edit: impl for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + 'static,
-) -> El {
-    let input = plain_input(edit, placeholder, label, mono, on_edit).build(&theme.kit);
-    labeled_field(theme, label, hint, wrap_input_box(theme, edit.focused, input))
+fn modal_detail(theme: &'static Theme, content: impl Into<String>, weight: f32) -> El {
+    inset_detail_box(
+        theme,
+        text(content).font(mono_font(12.5, weight)).color(theme.text).wrap(),
+        theme.border,
+    )
 }
 
-fn modal_text_field_submit(
-    theme: &'static Theme,
-    edit: &TextEdit,
-    label: &'static str,
-    hint: Option<&'static str>,
-    placeholder: &'static str,
-    mono: bool,
-    on_edit: impl for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + 'static,
-    on_submit: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
-) -> El {
-    let input = plain_input(edit, placeholder, label, mono, on_edit)
-        .on_submit(on_submit)
-        .build(&theme.kit);
-    labeled_field(theme, label, hint, wrap_input_box(theme, edit.focused, input))
+fn modal_toggle(s: &AppState, theme: &'static Theme, key: &'static str, label: &'static str) -> El {
+    col()
+        .w_full()
+        .pt(10.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.border)
+        .child(setting_toggle_row(theme, key, label, None, s.dialog_flag, |s| {
+            s.dialog_flag = !s.dialog_flag;
+        }))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn modal_folder_field(
+fn modal_reference(theme: &Theme, label: &str, value: El) -> El {
+    row().w_full().gap(6.0).center_y()
+        .child(text(label).font(ui_font(12.5, 400.0)).color(theme.text_muted))
+        .child(value.font(mono_font(12.5, 500.0)).color(theme.text_dim))
+}
+
+#[derive(Clone, Copy)]
+enum DialogInput {
+    First,
+    Second,
+}
+
+impl DialogInput {
+    fn accessor(self) -> fn(&mut AppState) -> &mut TextEdit {
+        match self {
+            Self::First => |s| &mut s.dialog_input1,
+            Self::Second => |s| &mut s.dialog_input2,
+        }
+    }
+
+    fn field(self, s: &AppState, label: &'static str, placeholder: &'static str, mono: bool) -> DialogTextField {
+        let edit = match self {
+            Self::First => &s.dialog_input1,
+            Self::Second => &s.dialog_input2,
+        };
+        DialogTextField {
+            input: plain_input(edit, placeholder, label, mono, self.accessor()),
+            label,
+            focused: edit.focused,
+        }
+    }
+}
+
+struct DialogTextField {
+    input: TextInput,
+    label: &'static str,
+    focused: bool,
+}
+
+impl DialogTextField {
+    fn submit(mut self, action: impl Fn(&mut AppState) + 'static) -> Self {
+        self.input = self.input.on_submit(move |s, _| action(s));
+        self
+    }
+
+    fn build(self, theme: &'static Theme, hint: Option<&'static str>) -> El {
+        let input = self.input.build(&theme.kit);
+        labeled_field(theme, self.label, hint, wrap_input_box(theme, self.focused, input))
+    }
+}
+
+fn folder_field(
+    s: &AppState,
     theme: &'static Theme,
-    edit: &TextEdit,
+    slot: DialogInput,
     label: &'static str,
     placeholder: &'static str,
     browse_key: &'static str,
     browse_title: &'static str,
-    on_edit: impl for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + 'static,
-    on_picked: fn(&mut AppState, String),
 ) -> El {
-    let input = plain_input(edit, placeholder, label, true, on_edit).build(&theme.kit);
-    let input = wrap_input_box(theme, edit.focused, input);
-    let field_row = browse_field(theme, input, browse_key, "Browse folder", move |_, tx| {
+    let field = slot.field(s, label, placeholder, true);
+    let input = wrap_input_box(theme, field.focused, field.input.build(&theme.kit));
+    let input = browse_field(theme, input, browse_key, "Browse folder", move |_, tx| {
         let opts = FileDialogOptions { title: browse_title.into(), ..Default::default() };
         tx.open_folder(opts, move |s: &mut AppState, res, _| {
             if let Ok(Some(path)) = res {
-                on_picked(s, path.to_string_lossy().into_owned());
+                *slot.accessor()(s) = TextEdit::new(path.to_string_lossy().into_owned());
             }
         });
     });
-    labeled_field(theme, label, None, field_row)
+    labeled_field(theme, label, None, input)
 }
 
 fn submit_create_branch(s: &mut AppState, start_point: &str) {
@@ -1632,15 +1447,14 @@ fn submit_new_group(s: &mut AppState) {
     }
 }
 
-fn build_select_profile_modal(
+fn select_profile_modal(
     s: &AppState,
     theme: &'static Theme,
-    layer: &mut Vec<El>,
     repo_path: &str,
     creating_new: bool,
     selected_id: Option<&str>,
     clone_url: Option<&str>,
-) {
+) -> ModalShell {
     let name = repo_display_name(repo_path);
     let accent = theme.ui_accent();
     let (description, desc_color) = if clone_url.is_some() {
@@ -1666,6 +1480,7 @@ fn build_select_profile_modal(
         .width(500.0)
         .lead_icon(&ICON_USER, accent)
         .on_close(move |s: &mut AppState| s.modal = cloning.then_some(ModalState::CloneRepo))
+        .cancel(theme, "Cancel")
         .child(
             text(description)
                 .font(ui_font(12.5, 400.0))
@@ -1777,10 +1592,7 @@ fn build_select_profile_modal(
                             .font(ui_font(12.5, 500.0))
                             .color(theme.text),
                     ),
-            )
-            .footer_right(dlg_cancel_btn(theme, "dlg-cancel", "Cancel", move |s| {
-                s.modal = cloning.then_some(ModalState::CloneRepo);
-            }));
+            );
     } else {
         let rp = repo_path.to_string();
         let url = clone_url.map(str::to_string);
@@ -1798,31 +1610,26 @@ fn build_select_profile_modal(
                 },
             ));
         }
-        shell = shell
-            .footer_right(dlg_cancel_btn(theme, "dlg-cancel", "Cancel", move |s| {
-                s.modal = cloning.then_some(ModalState::CloneRepo);
-            }))
-            .footer_right(dlg_primary_btn(
-                theme,
-                "dlg-confirm",
-                if cloning {
-                    "Create and clone"
-                } else {
-                    "Create and assign"
-                },
-                super::settings::profile_editor_valid(s),
-                move |s| {
-                    if let Some(pid) = super::settings::save_profile_from_editor(s) {
-                        s.editing_profile_id = Some(pid.clone());
-                        if let Some(url) = &url {
-                            s.clone_with_profile(&rp, url, &pid);
-                        } else {
-                            s.assign_repo_profile(&rp, &pid, false);
-                        }
+        shell = shell.footer_right(dlg_primary_btn(
+            theme,
+            if cloning {
+                "Create and clone"
+            } else {
+                "Create and assign"
+            },
+            super::settings::profile_editor_valid(s),
+            move |s| {
+                if let Some(pid) = super::settings::save_profile_from_editor(s) {
+                    s.editing_profile_id = Some(pid.clone());
+                    if let Some(url) = &url {
+                        s.clone_with_profile(&rp, url, &pid);
+                    } else {
+                        s.assign_repo_profile(&rp, &pid, false);
                     }
-                },
-            ));
+                }
+            },
+        ));
     }
 
-    shell.build(theme, layer);
+    shell
 }

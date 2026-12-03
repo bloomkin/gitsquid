@@ -86,42 +86,12 @@ fn build_nav_rail(s: &AppState, theme: &'static Theme) -> El {
         .focus_group()
         .px(8.0)
         .gap(2.0)
-        .child(nav_item(
-            theme,
-            "set-tab-general",
-            &ICON_SLIDERS,
-            "General",
-            None,
-            s.settings_tab == SettingsTab::General,
+        .children([
             SettingsTab::General,
-        ))
-        .child(nav_item(
-            theme,
-            "set-tab-profiles",
-            &ICON_USER,
-            "Profiles",
-            Some(s.config.profiles.len()),
-            s.settings_tab == SettingsTab::Profiles,
             SettingsTab::Profiles,
-        ))
-        .child(nav_item(
-            theme,
-            "set-tab-groups",
-            &ICON_LAYERS,
-            "Repository groups",
-            Some(s.config.groups.len()),
-            s.settings_tab == SettingsTab::Groups,
             SettingsTab::Groups,
-        ))
-        .child(nav_item(
-            theme,
-            "set-tab-integrations",
-            &ICON_REMOTE,
-            "Integrations",
-            None,
-            s.settings_tab == SettingsTab::Integrations,
             SettingsTab::Integrations,
-        ));
+        ].into_iter().map(|tab| nav_item(s, theme, tab)));
 
     #[cfg(target_os = "macos")]
     let app_mark = {
@@ -174,15 +144,23 @@ fn build_nav_rail(s: &AppState, theme: &'static Theme) -> El {
         .child(footer)
 }
 
-fn nav_item(
-    theme: &'static Theme,
-    key: &'static str,
-    ic: &'static Icon,
-    label: &'static str,
-    count: Option<usize>,
-    active: bool,
-    tab: SettingsTab,
-) -> El {
+fn tab_details(tab: SettingsTab) -> (&'static str, &'static Icon, &'static str) {
+    match tab {
+        SettingsTab::General => ("set-tab-general", &ICON_SLIDERS, "General"),
+        SettingsTab::Profiles => ("set-tab-profiles", &ICON_USER, "Profiles"),
+        SettingsTab::Groups => ("set-tab-groups", &ICON_LAYERS, "Repository groups"),
+        SettingsTab::Integrations => ("set-tab-integrations", &ICON_REMOTE, "Integrations"),
+    }
+}
+
+fn nav_item(s: &AppState, theme: &'static Theme, tab: SettingsTab) -> El {
+    let (key, ic, label) = tab_details(tab);
+    let active = s.settings_tab == tab;
+    let count = match tab {
+        SettingsTab::Profiles => Some(s.config.profiles.len()),
+        SettingsTab::Groups => Some(s.config.groups.len()),
+        _ => None,
+    };
     let accent = theme.ui_accent();
     row()
         .key(key)
@@ -246,12 +224,7 @@ fn nav_item(
 }
 
 fn build_content_pane(s: &AppState, theme: &'static Theme) -> El {
-    let title = match s.settings_tab {
-        SettingsTab::General => "General",
-        SettingsTab::Profiles => "Profiles",
-        SettingsTab::Groups => "Repository groups",
-        SettingsTab::Integrations => "Integrations",
-    };
+    let (_, _, title) = tab_details(s.settings_tab);
 
     let header = row()
         .w_full()
@@ -269,18 +242,8 @@ fn build_content_pane(s: &AppState, theme: &'static Theme) -> El {
                 .grow(1.0),
         )
         .child(
-            row()
-                .key("settings-close")
-                .role("button")
-                .label("Close settings")
-                .focusable(true)
-                .size(28.0, 28.0)
-                .radius(5.0)
-                .hover(theme.text_emphasis.alpha(0.08))
-                .press(theme.text_emphasis.alpha(0.14))
-                .center()
-                .on_press(|s: &mut AppState| s.close_settings())
-                .child(icon(&ICON_CLOSE, 13.0).color(theme.text_dim)),
+            close_button(theme, "settings-close", "Close settings", 28.0, 13.0)
+                .on_press(AppState::close_settings),
         );
 
     let body = match s.settings_tab {
@@ -345,32 +308,18 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
         );
     }
 
-    let cur_max = s.config.settings.max_commits;
-    let max_control = segmented_bar(
-        theme,
-        vec![
-            seg_text_option(theme, "set-max-500", "500", cur_max == 500, |s| {
-                s.config.settings.max_commits = 500;
-                s.save_config();
-                s.request_load_active_repo();
-            }),
-            seg_text_option(theme, "set-max-1000", "1,000", cur_max == 1000, |s| {
-                s.config.settings.max_commits = 1000;
-                s.save_config();
-                s.request_load_active_repo();
-            }),
-            seg_text_option(theme, "set-max-2500", "2,500", cur_max == 2500, |s| {
-                s.config.settings.max_commits = 2500;
-                s.save_config();
-                s.request_load_active_repo();
-            }),
-            seg_text_option(theme, "set-max-5000", "5,000", cur_max == 5000, |s| {
-                s.config.settings.max_commits = 5000;
-                s.save_config();
-                s.request_load_active_repo();
-            }),
-        ],
-    );
+    let max_control = segmented_bar(theme, [
+        ("set-max-500", "500", 500),
+        ("set-max-1000", "1,000", 1000),
+        ("set-max-2500", "2,500", 2500),
+        ("set-max-5000", "5,000", 5000),
+    ].into_iter().map(|(key, label, count)| {
+        numeric_segment(theme, key, label, s.config.settings.max_commits == count, move |s| {
+            s.config.settings.max_commits = count;
+            s.save_config();
+            s.request_load_active_repo();
+        })
+    }).collect());
 
     let graph_section = col()
         .w_full()
@@ -385,20 +334,19 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
         .child(setting_row(
             theme,
             "Commit history batch size",
-            "Commits loaded initially and each time you extend the history.",
+            Some("Commits loaded initially and each time you extend the history."),
             max_control,
         ));
 
     let cur_fs = s.config.settings.font_size;
-    let fs_control = segmented_bar(
-        theme,
-        vec![
-            seg_font_option(theme, 12, cur_fs),
-            seg_font_option(theme, 13, cur_fs),
-            seg_font_option(theme, 14, cur_fs),
-            seg_font_option(theme, 15, cur_fs),
-        ],
-    );
+    let fs_control = segmented_bar(theme, (12u8..=15).map(|size| {
+        let font_size = f32::from(size);
+        numeric_segment(theme, format!("set-fs-{size}"), size.to_string(), cur_fs == font_size, move |s| {
+            s.config.settings.font_size = font_size;
+            s.diff_version += 1;
+            s.save_config();
+        })
+    }).collect());
 
     let diff_section = col()
         .w_full()
@@ -417,7 +365,7 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
                 .child(setting_row(
                     theme,
                     "Code font size",
-                    "Monospace size for diffs and file views.",
+                    Some("Monospace size for diffs and file views."),
                     fs_control,
                 ))
                 .child(build_diff_preview(theme, cur_fs)),
@@ -432,14 +380,7 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
         .child(graph_section)
         .child(diff_section);
 
-    rune::col()
-        .key("settings-general-scroll")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .scroll(rune::ScrollSpec::default())
-        .child(inner)
-        .scroll_bar(&theme.kit)
+    settings_scroll(theme, "settings-general-scroll", inner)
 }
 
 fn theme_swatch_card(theme: &'static Theme, id: ThemeId, active: bool) -> El {
@@ -453,9 +394,7 @@ fn theme_swatch_card(theme: &'static Theme, id: ThemeId, active: bool) -> El {
         .gap(3.0)
         .fill(p.titlebar)
         .center_y()
-        .child(row().size(3.0, 3.0).radius(1.5).fill(p.text_muted.alpha(0.5)))
-        .child(row().size(3.0, 3.0).radius(1.5).fill(p.text_muted.alpha(0.5)))
-        .child(row().size(3.0, 3.0).radius(1.5).fill(p.text_muted.alpha(0.5)))
+        .children((0..3).map(|_| row().size(3.0, 3.0).radius(1.5).fill(p.text_muted.alpha(0.5))))
         .child(row().w(3.0))
         .child(
             row()
@@ -508,14 +447,7 @@ fn theme_swatch_card(theme: &'static Theme, id: ThemeId, active: bool) -> El {
         .py(6.0)
         .gap(5.5)
         .child(graph_row(p.lane_color(0), 46.0, p.text.alpha(0.75)))
-        .child(
-            row()
-                .w_full()
-                .gap(5.0)
-                .center_y()
-                .child(row().size(4.5, 4.5).radius(2.25).fill(p.lane_color(1)))
-                .child(row().w(34.0).h(2.5).radius(1.25).fill(p.ui_accent())),
-        )
+        .child(graph_row(p.lane_color(1), 34.0, p.ui_accent()))
         .child(graph_row(p.lane_color(2), 40.0, p.text_muted.alpha(0.55)));
 
     let mini_inspector = col()
@@ -682,7 +614,7 @@ fn build_dock_icon_row(s: &AppState, theme: &'static Theme) -> El {
     setting_row(
         theme,
         "Dock icon",
-        "Choose the macOS Dock and app switcher icon.",
+        Some("Choose the macOS Dock and app switcher icon."),
         row()
             .role("radiogroup")
             .label_static("Dock icon")
@@ -795,34 +727,10 @@ pub(super) fn setting_toggle_row(
         .build(&theme.kit)
         .key(key);
 
-    let mut label_col = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .child(text(title).font(ui_font(13.0, 500.0)).color(theme.text));
-    if let Some(desc) = description {
-        label_col = label_col.child(
-            text(desc)
-                .font(ui_font(12.0, 400.0))
-                .color(theme.text_muted)
-                .wrap(),
-        );
-    }
-
-    row()
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .child(label_col)
-        .child(switch)
+    setting_row(theme, title, description, switch)
 }
 
-fn setting_row(
-    theme: &'static Theme,
-    title: &'static str,
-    description: &'static str,
-    control: El,
-) -> El {
+fn setting_row(theme: &Theme, title: &str, description: Option<&str>, control: El) -> El {
     row()
         .w_full()
         .gap(16.0)
@@ -833,12 +741,9 @@ fn setting_row(
                 .min_w(0.0)
                 .gap(2.0)
                 .child(text(title).font(ui_font(13.0, 500.0)).color(theme.text))
-                .child(
-                    text(description)
-                        .font(ui_font(12.0, 400.0))
-                        .color(theme.text_muted)
-                        .wrap(),
-                ),
+                .children(description.map(|desc| {
+                    text(desc).font(ui_font(12.0, 400.0)).color(theme.text_muted).wrap()
+                })),
         )
         .child(control)
 }
@@ -878,29 +783,17 @@ fn segment_label(theme: &Theme, label: impl Into<String>, active: bool, tabular:
         .color(if active { theme.text } else { theme.text_dim })
 }
 
-fn seg_text_option(
-    theme: &'static Theme,
-    key: &'static str,
-    label: &'static str,
+fn numeric_segment(
+    theme: &Theme,
+    key: impl Into<String>,
+    label: impl Into<String>,
     active: bool,
-    on_tap: fn(&mut AppState),
+    on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
     settings_segment(theme, key, active)
         .px(11.0)
-        .on_press(on_tap)
+        .on_press(on_press)
         .child(segment_label(theme, label, active, true))
-}
-
-fn seg_font_option(theme: &'static Theme, size: u8, cur_fs: f32) -> El {
-    let active = cur_fs == f32::from(size);
-    settings_segment(theme, format!("set-fs-{size}"), active)
-        .px(11.0)
-        .on_press(move |s: &mut AppState| {
-            s.config.settings.font_size = f32::from(size);
-            s.diff_version += 1;
-            s.save_config();
-        })
-        .child(segment_label(theme, size.to_string(), active, true))
 }
 
 fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
@@ -979,14 +872,7 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
                 .child(new_btn),
         )
         .child(
-            col()
-                .key("settings-profiles-scroll")
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .scroll(rune::ScrollSpec::default())
-                .child(list_items)
-                .scroll_bar(&theme.kit),
+            settings_scroll(theme, "settings-profiles-scroll", list_items),
         );
 
     let preview_name = if s.prof_name.text.trim().is_empty() {
@@ -1063,22 +949,17 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
                 ),
         );
 
-    let editor_scroll = col()
-        .key("settings-profile-editor-scroll")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .scroll(rune::ScrollSpec::default())
-        .child(
-            col()
-                .w_full()
-                .px(22.0)
-                .py(16.0)
-                .gap(12.0)
-                .child(identity_header)
-                .child(profile_editor_fields(s, theme, false)),
-        )
-        .scroll_bar(&theme.kit);
+    let editor_scroll = settings_scroll(
+        theme,
+        "settings-profile-editor-scroll",
+        col()
+            .w_full()
+            .px(22.0)
+            .py(16.0)
+            .gap(12.0)
+            .child(identity_header)
+            .child(profile_editor_fields(s, theme, false)),
+    );
 
     let footer = build_profile_footer(s, theme);
 
@@ -1308,7 +1189,6 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
         "~/.ssh/id_ed25519",
         "SSH key path",
         true,
-        None,
         |s: &mut AppState| &mut s.prof_ssh_key,
     );
 
@@ -1351,7 +1231,7 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
         .w_full()
         .gap(10.0)
         .children(fields.into_iter().map(|(label, placeholder, edit, mono, on_edit)| {
-            let input = styled_input(theme, edit, placeholder, label, mono, None, on_edit);
+            let input = styled_input(theme, edit, placeholder, label, mono, on_edit);
             labeled_field(theme, label, None, input)
         }))
         .child(
@@ -1449,13 +1329,9 @@ fn styled_input(
     placeholder: &'static str,
     label: &'static str,
     mono: bool,
-    key: Option<&'static str>,
     on_edit: impl for<'a> Fn(&'a mut AppState) -> &'a mut TextEdit + 'static,
 ) -> El {
-    let mut input = plain_input(edit, placeholder, label, mono, on_edit).build(&theme.kit);
-    if let Some(k) = key {
-        input = input.key(k);
-    }
+    let input = plain_input(edit, placeholder, label, mono, on_edit).build(&theme.kit);
     wrap_input_box(theme, edit.focused, input)
 }
 
@@ -1475,6 +1351,37 @@ pub(super) fn plain_input(
         .label(label)
         .text_style(style)
         .on_edit(on_edit)
+}
+
+fn settings_scroll(theme: &Theme, key: &'static str, content: El) -> El {
+    col()
+        .key(key)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .scroll(rune::ScrollSpec::default())
+        .child(content)
+        .scroll_bar(&theme.kit)
+}
+
+pub(super) fn close_button(
+    theme: &Theme,
+    key: impl Into<String>,
+    label: &'static str,
+    size: f32,
+    icon_size: f32,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .focusable(true)
+        .size(size, size)
+        .radius(5.0)
+        .hover(theme.text_emphasis.alpha(0.08))
+        .press(theme.text_emphasis.alpha(0.14))
+        .center()
+        .child(icon(&ICON_CLOSE, icon_size).color(theme.text_dim))
 }
 
 pub(super) fn browse_field(
@@ -1547,13 +1454,13 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
     let new_input = plain_input(
         &s.settings_new_group, "New group name", "New group name", false, |s| &mut s.settings_new_group,
     )
-        .on_submit(|s: &mut AppState, tx| create_group_inline(s, tx))
+        .on_submit(create_group_inline)
         .build(&theme.kit)
         .key("settings-new-group-input");
 
     let mut add_btn = primary_btn(theme, "set-grp-add", "Add group", can_add);
     if can_add {
-        add_btn = add_btn.on_press_tx(|s: &mut AppState, tx| create_group_inline(s, tx));
+        add_btn = add_btn.on_press_tx(create_group_inline);
     }
 
     let create_bar = row()
@@ -1753,14 +1660,7 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
         .child(create_bar)
         .child(list);
 
-    col()
-        .key("settings-groups-scroll")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .scroll(rune::ScrollSpec::default())
-        .child(inner)
-        .scroll_bar(&theme.kit)
+    settings_scroll(theme, "settings-groups-scroll", inner)
 }
 
 fn format_group_repos(repos: &[String]) -> String {
