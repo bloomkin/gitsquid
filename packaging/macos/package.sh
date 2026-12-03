@@ -29,7 +29,9 @@ fi
 mkdir -p "$sparkle_dir"
 archive="$sparkle_dir/Sparkle-$sparkle_version.tar.xz"
 if [[ ! -f "$archive" ]]; then
-    curl --fail --location --silent --show-error --retry 3         "https://github.com/sparkle-project/Sparkle/releases/download/$sparkle_version/Sparkle-$sparkle_version.tar.xz"         --output "$archive.partial"
+    curl --fail --location --silent --show-error --retry 3 \
+        "https://github.com/sparkle-project/Sparkle/releases/download/$sparkle_version/Sparkle-$sparkle_version.tar.xz" \
+        --output "$archive.partial"
     mv "$archive.partial" "$archive"
 fi
 printf '%s  %s\n' "$sparkle_sha256" "$archive" | shasum -a 256 --check
@@ -58,18 +60,15 @@ sparkle="$framework/Versions/Current"
 rm -rf "$framework/XPCServices" "$sparkle/XPCServices"
 
 sign_flags=(--force --sign "$sign_identity")
-if [[ "$sign_identity" != "-" ]]; then
-    sign_flags+=(--timestamp)
-fi
-# Ad hoc signatures have no team ID for the hardened runtime's library validation.
 app_flags=("${sign_flags[@]}")
 if [[ "$sign_identity" != "-" ]]; then
-    app_flags+=(--options runtime)
+    sign_flags+=(--timestamp)
+    # Ad hoc signatures have no team ID for the hardened runtime's library validation.
+    app_flags=("${sign_flags[@]}" --options runtime)
 fi
-codesign "${app_flags[@]}" "$sparkle/Autoupdate"
-codesign "${app_flags[@]}" "$sparkle/Updater.app"
-codesign "${app_flags[@]}" "$framework"
-codesign "${app_flags[@]}" "$app"
+for component in "$sparkle/Autoupdate" "$sparkle/Updater.app" "$framework" "$app"; do
+    codesign "${app_flags[@]}" "$component"
+done
 codesign --verify --deep --strict "$app"
 
 background_2x="$PWD/packaging/macos/background@2x.png"
