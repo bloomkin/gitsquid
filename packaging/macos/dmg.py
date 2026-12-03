@@ -4,7 +4,7 @@ files = [defines["app"]]
 symlinks = {"Applications": "/Applications"}
 icon = str(Path(defines["app"]) / "Contents/Resources/gitsquid.icns")
 background = defines["background"]
-format = "UDZO"
+format = "ULMO"
 show_pathbar = True
 show_status_bar = True
 # Leave the full 320-point background visible below the title and above both bars.
