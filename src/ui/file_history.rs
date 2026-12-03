@@ -1,0 +1,171 @@
+use std::rc::Rc;
+
+use rune::{Align, El, ScrollSpec, col, el, icon, row, text};
+use rune_kit::ScrollBar;
+
+use crate::config::initials_of;
+use crate::git::{BlameLine, DiffTarget};
+use crate::state::{AppState, FileHistoryState};
+
+use super::diff::build_file_content;
+use super::inspector::format_timestamp;
+use super::theme::{ICON_CLOSE, Theme, mono_font, ui_font};
+
+pub(super) fn build(s: &AppState, history: &FileHistoryState, theme: &'static Theme) -> El {
+    let header = row()
+        .w_full().h(48.0).px(16.0).gap(12.0).center_y().fill(theme.panel)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.border)
+        .child(text("File history").font(ui_font(14.0, 650.0)).color(theme.text))
+        .child(text(history.source.path()).font(mono_font(12.0, 400.0)).color(theme.text_dim)
+            .grow(1.0).min_w(0.0).truncate())
+        .child(
+            row().key("file-history-close").size(30.0, 28.0).radius(4.0).center()
+                .hover(theme.row_hover).label("Close file history")
+                .on_press(AppState::close_file_history)
+                .child(icon(&ICON_CLOSE, 14.0).color(theme.text_dim)),
+        );
+
+    col()
+        .key("file-history-dialog")
+        .role("dialog")
+        .label("File history and blame")
+        .w_full().h_full().min_h(0.0).radius(8.0).clip_rounded(8.0)
+        .fill(theme.canvas).border(1.0, theme.border_strong)
+        .child(header)
+        .child(
+            row().grow(1.0).w_full().min_h(0.0)
+                .child(revision_list(s, history, theme))
+                .child(snapshot_view(s, history, theme)),
+        )
+        .modal(false, AppState::close_file_history)
+}
+
+fn revision_list(s: &AppState, history: &FileHistoryState, theme: &'static Theme) -> El {
+    let mut list = col().w_full().py(5.0).px(5.0);
+    let source_label = match &history.source {
+        DiffTarget::WipUnstaged(_) => Some("Working tree"),
+        DiffTarget::WipStaged(_) => Some("Staged version"),
+        DiffTarget::StashFile { .. } => Some("Stashed version"),
+        DiffTarget::CommitFile { .. } => None,
+    };
+    if let Some(label) = source_label {
+        list = list.child(
+            revision_row(theme, "file-history-source", history.source.clone(), &history.selected)
+                .h(34.0)
+                .child(text(label).font(ui_font(12.0, 550.0)).color(theme.text)),
+        );
+    }
+
+    match &history.revisions {
+        Some(Ok(revisions)) if !revisions.is_empty() => {
+            for revision in revisions {
+                let commit = &revision.commit;
+                let target = DiffTarget::CommitFile { sha: commit.sha.clone(), path: revision.path.clone() };
+                list = list.child(
+                    revision_row(theme, format!("fhist-{}", commit.sha), target, &history.selected)
+                        .h(48.0)
+                        .child(author_avatar(s, theme, &commit.author_name, &commit.author_email, 24.0))
+                        .child(
+                            col().grow(1.0).min_w(0.0).gap(2.0)
+                                .child(text(&commit.subject).font(ui_font(12.0, 550.0)).color(theme.text).truncate())
+                                .child(text(format!("{} · {}", commit.author_name, date(commit.timestamp)))
+                                    .font(ui_font(11.0, 400.0)).color(theme.text_muted).truncate()),
+                        )
+                        .child(text(&commit.short_sha).font(mono_font(11.0, 400.0)).color(theme.text_dim)),
+                );
+            }
+        }
+        Some(Ok(_)) => list = list.child(status(theme, "No committed revisions")),
+        Some(Err(error)) => list = list.child(status(theme, error)),
+        None => list = list.child(status(theme, "Loading revisions…")),
+    }
+
+    col().key("history-scroll").w(310.0).min_w(200.0).shrink().h_full().min_h(0.0)
+        .fill(theme.panel).border_sides([0.0, 1.0, 0.0, 0.0], theme.border)
+        .scroll(ScrollSpec::default()).child(list).scroll_bar(&theme.kit)
+}
+
+fn revision_row(theme: &Theme, key: impl Into<String>, target: DiffTarget, selected: &DiffTarget) -> El {
+    row().key(key).w_full().px(9.0).gap(8.0).radius(4.0).center_y()
+        .fill(if selected == &target { theme.diff.selected } else { theme.panel })
+        .hover(if selected == &target { theme.diff.selected_hover } else { theme.row_hover })
+        .on_press(move |s: &mut AppState| s.select_file_history_revision(target.clone()))
+}
+
+fn snapshot_view(s: &AppState, history: &FileHistoryState, theme: &'static Theme) -> El {
+    let key = match &history.selected {
+        DiffTarget::CommitFile { sha, .. } => format!("history-snapshot-{sha}"),
+        _ => "history-snapshot-source".into(),
+    };
+    let mut pane = col().key(key).grow(1.0).min_w(0.0).h_full().min_h(0.0);
+    if history.selected.path() != history.source.path() {
+        pane = pane.child(status(theme, history.selected.path()));
+    }
+    match &history.snapshot {
+        Some(Ok(snapshot)) => {
+            let blame = match &snapshot.blame {
+                Ok(blame) => blame.clone(),
+                Err(error) => {
+                    pane = pane.child(status(theme, &format!("Blame unavailable · {error}")));
+                    Rc::from([])
+                }
+            };
+            if snapshot.content.len() == 0 {
+                pane.child(status(theme, "Empty file"))
+            } else {
+                pane.child(build_file_content(
+                    s, history.selected.path(), snapshot.content.clone(), Some(blame), theme,
+                ))
+            }
+        }
+        Some(Err(error)) => pane.child(status(theme, error)),
+        None => pane.child(status(theme, "Loading file…")),
+    }
+}
+
+pub(super) fn blame_gutter(s: &AppState, blame: &[BlameLine], index: usize, theme: &Theme) -> El {
+    let line = blame.get(index).filter(|line| line.line_no == index + 1);
+    let starts_group = line.filter(|line| {
+        index.checked_sub(1).and_then(|i| blame.get(i)).is_none_or(|previous| previous.sha != line.sha)
+    });
+    let edge = line.map_or(theme.border, |line| theme.author_tint(&line.email));
+    let mut gutter = row().w(310.0).self_stretch().sticky_left(0.0).px(7.0).gap(8.0)
+        .fill(theme.inset).border_sides([0.0, 2.0, 0.0, 0.0], edge)
+        .child(text((index + 1).to_string()).w(38.0).py(2.0).align(Align::End)
+            .font(mono_font(11.5, 400.0)).color(theme.text_muted));
+    if let Some(line) = starts_group {
+        let uncommitted = line.sha.bytes().all(|byte| byte == b'0');
+        let (author, email, subject, timestamp) = if uncommitted {
+            ("Working copy", "", "Uncommitted changes", 0)
+        } else {
+            (line.author.as_str(), line.email.as_str(), line.subject.as_str(), line.timestamp)
+        };
+        gutter = gutter.key(format!("blame-line-{}", index + 1))
+            .label(format!("{author} · {subject}"))
+            .child(author_avatar(s, theme, author, email, 15.0).mt(3.0))
+            .child(text(subject).grow(1.0).min_w(0.0).py(2.0).truncate()
+                .font(ui_font(11.5, 500.0)).color(theme.text_dim))
+            .child(text(date(timestamp)).py(2.0)
+                .font(mono_font(10.5, 400.0)).color(theme.text_muted));
+    }
+    gutter
+}
+
+fn author_avatar(s: &AppState, theme: &Theme, author: &str, email: &str, size: f32) -> El {
+    if let Some(image) = s.avatar_for_email(email).filter(|image| image.is_ready()) {
+        el().size(size, size).radius(3.0).pixels(image.pixels())
+    } else {
+        row().size(size, size).radius(3.0).center().fill(theme.author_tint(email))
+            .child(text(initials_of(author)).font(ui_font(size * 0.51, 700.0)).color(theme.text_emphasis))
+    }
+}
+
+fn status(theme: &Theme, message: &str) -> El {
+    text(message).w_full().px(12.0).py(8.0).wrap()
+        .font(ui_font(12.0, 400.0)).color(theme.text_muted)
+}
+
+fn date(timestamp: i64) -> String {
+    let full = format_timestamp(timestamp);
+    full.split_whitespace().next().unwrap_or(&full).to_owned()
+}

@@ -4,7 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::graph::compute_graph;
 use super::{
-    BlameLine, Commit, FileChange, FileStatus, RefInfo, RefKind, RemoteEntry, RepoData, StashEntry,
+    BlameLine, BlamedFile, Commit, DiffTarget, FileChange, FileRevision, FileStatus, RefInfo, RefKind,
+    RemoteEntry, RepoData, StashEntry,
     SubmoduleEntry, SubmoduleState, WorktreeEntry, git_read,
 };
 
@@ -728,11 +729,7 @@ pub fn load_file_content(repo: &str, path: &str, sha: Option<&str>) -> Result<St
         } else {
             format!("{s}:{path}")
         };
-        let bytes = super::git_read_prefix(repo, &["show", &spec], MAX_FILE_VIEW_BYTES + 4)?;
-        let mut text = String::from_utf8(bytes)
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-        text.truncate(text.floor_char_boundary(MAX_FILE_VIEW_BYTES));
-        Ok(text)
+        load_file_blob(repo, &spec)
     } else {
         let abs = Path::new(repo).join(path);
         let mut bytes = Vec::new();
@@ -744,63 +741,116 @@ pub fn load_file_content(repo: &str, path: &str, sha: Option<&str>) -> Result<St
     }
 }
 
-pub fn load_blame(repo: &str, path: &str, sha: Option<&str>) -> Result<Vec<BlameLine>, String> {
-    let mut args = vec!["blame", "--porcelain"];
-    let real_sha = sha.filter(|s| !s.starts_with("__"));
-    if let Some(s) = real_sha {
-        args.push(s);
-    }
-    args.push("--");
-    args.push(path);
-    let out = git_read(repo, &args)?;
-    let mut lines = Vec::new();
-    let mut authors: HashMap<String, String> = HashMap::new();
-    let mut cur_sha = String::new();
-    let mut cur_line = 0usize;
+fn load_file_blob(repo: &str, spec: &str) -> Result<String, String> {
+    let bytes = super::git_read_prefix(repo, &["show", spec], MAX_FILE_VIEW_BYTES + 4)?;
+    let mut text = String::from_utf8(bytes)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    text.truncate(text.floor_char_boundary(MAX_FILE_VIEW_BYTES));
+    Ok(text)
+}
 
-    for raw in out.stdout.lines() {
-        if let Some(author) = raw.strip_prefix("author ") {
-            if !cur_sha.is_empty() {
-                authors.insert(cur_sha.clone(), author.to_string());
-            }
-        } else if raw.starts_with('\t') {
-            let author = authors.get(&cur_sha).cloned().unwrap_or_default();
-            let short_sha: String = cur_sha.chars().take(6).collect();
-            lines.push(BlameLine {
-                sha: cur_sha.clone(),
-                short_sha,
-                author,
-                line_no: cur_line,
-            });
+pub fn load_blamed_file(repo: &str, target: &DiffTarget) -> Result<BlamedFile, String> {
+    let path = target.path();
+    let revision = match target {
+        DiffTarget::CommitFile { sha, .. } => Some(sha.as_str()),
+        DiffTarget::StashFile { selector, .. } => Some(selector.as_str()),
+        _ => None,
+    };
+    let content = match target {
+        DiffTarget::WipStaged(_) => load_file_blob(repo, &format!(":{path}")),
+        _ => load_file_content(repo, path, revision),
+    }?;
+    if content.contains('\0') {
+        return Err("Binary file preview unavailable.".into());
+    }
+    let count = content.lines().count();
+    let blame = if count == 0 {
+        Ok(Vec::new())
+    } else {
+        let range = format!("1,{count}");
+        let mut args = vec!["blame", "--porcelain", "-L", &range];
+        let result = if let Some(revision) = revision {
+            args.extend([revision, "--", path]);
+            git_read(repo, &args)
         } else {
-            let mut parts = raw.split_whitespace();
-            if let (Some(h), Some(_orig), Some(final_ln)) =
-                (parts.next(), parts.next(), parts.next())
-                && h.len() >= 40
-                && h.chars().all(|c| c.is_ascii_hexdigit())
-            {
-                cur_sha = h.to_string();
-                cur_line = final_ln.parse().unwrap_or(0);
+            args.extend(["--contents", "-", "--", path]);
+            super::git_write_stdin(repo, &args, content.as_bytes())
+        };
+        result.map(|out| parse_blame(&out.stdout))
+    };
+    Ok(BlamedFile { content, blame })
+}
+
+fn parse_blame(raw: &str) -> Vec<BlameLine> {
+    let mut lines = Vec::new();
+    let mut commits = HashMap::<&str, BlameLine>::new();
+    let mut current = None;
+    for line in raw.lines() {
+        if line.starts_with('\t') {
+            if let Some((sha, line_no)) = current.take() {
+                let mut blame = commits[sha].clone();
+                blame.line_no = line_no;
+                lines.push(blame);
+            }
+            continue;
+        }
+        let Some((field, value)) = line.split_once(' ') else { continue };
+        if field.len() >= 40 && field.bytes().all(|b| b.is_ascii_hexdigit()) {
+            current = value.split_whitespace().nth(1).and_then(|n| n.parse().ok()).map(|n| (field, n));
+            commits.entry(field).or_insert_with(|| BlameLine {
+                sha: field.into(), author: String::new(), email: String::new(),
+                timestamp: 0, subject: String::new(), line_no: 0,
+            });
+        } else if let Some((sha, _)) = current {
+            let blame = commits.get_mut(sha).expect("blame commit header");
+            match field {
+                "author" => blame.author = value.to_string(),
+                "author-mail" => blame.email = value.trim_matches(['<', '>']).to_string(),
+                "author-time" => blame.timestamp = value.parse().unwrap_or(0),
+                "summary" => blame.subject = value.to_string(),
+                _ => {}
             }
         }
     }
-    Ok(lines)
+    lines
 }
 
-pub fn load_file_history(repo: &str, path: &str, max: usize) -> Result<Vec<Commit>, String> {
+pub fn load_file_history(repo: &str, target: &DiffTarget, max: usize) -> Result<Vec<FileRevision>, String> {
+    let base = match target {
+        DiffTarget::CommitFile { sha, .. } => sha.clone(),
+        DiffTarget::StashFile { selector, .. } => format!("{selector}^1"),
+        _ => {
+            if git_read(repo, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+                return Ok(Vec::new());
+            }
+            "HEAD".into()
+        }
+    };
     let limit = format!("-n{max}");
-    let out = git_read(
-        repo,
-        &[
-            "log",
-            &limit,
-            "--follow",
-            "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%s%x1f%x1e",
-            "--",
-            path,
-        ],
-    )?;
-    Ok(parse_commit_records(&out.stdout))
+    let out = git_read(repo, &[
+        "--literal-pathspecs", "log", &limit, "--follow", "--name-status", "-z",
+        "--format=%x00%H%x1f%P%x1f%an%x1f%ae%x1f%ct%x1f%s%x1f%x00",
+        &base, "--", target.path(),
+    ])?;
+    let mut fields = out.stdout.split('\0').peekable();
+    let mut revisions = Vec::new();
+    let mut path = target.path();
+    while let Some(record) = fields.find(|field| !field.is_empty()) {
+        let Some(commit) = parse_commit_records(record).pop() else { break };
+        revisions.push(FileRevision { commit, path: path.into() });
+        let _ = fields.next(); // Separator between the commit and its name-status records.
+        while fields.peek().is_some_and(|field| !field.is_empty()) {
+            let status = fields.next().unwrap().trim_start_matches('\n');
+            let Some(name) = fields.next() else { break };
+            if status.starts_with(['R', 'C']) {
+                let Some(destination) = fields.next() else { break };
+                if destination == path {
+                    path = name;
+                }
+            }
+        }
+    }
+    Ok(revisions)
 }
 
 #[cfg(test)]

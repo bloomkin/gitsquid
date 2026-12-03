@@ -13,10 +13,10 @@ use crate::config::DiffViewMode;
 use crate::git::diff::{
     DiffFile, DiffLine, DiffLineKind, SplitRow, build_hunk_patch, for_each_split_row,
 };
-use crate::git::{DiffTarget, FileStatus, GitOpRequest};
-use crate::state::{AppState, BusyOp, CenterView, DiffPanelMode, DiffPanelState};
+use crate::git::{BlameLine, DiffTarget, FileStatus, GitOpRequest};
+use crate::state::{AppState, BusyOp, DiffPanelMode, DiffPanelState, FileViewContent};
 
-use super::inspector::{format_timestamp, status_glyph};
+use super::inspector::status_glyph;
 use super::theme::{
     ICON_CLOSE, ICON_HUNK, ICON_LIST, ICON_PILCROW, ICON_SPLIT, ICON_WRAP, Theme, mono_font,
     ui_font,
@@ -316,36 +316,19 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
         .children(wip_pill)
         .child(center_toggle);
 
-    let blame_history = (!is_untracked).then(|| {
+    let history = (!is_untracked).then(|| {
         segmented_group(
             theme,
-            [
-                seg_text_btn(theme, "diff-blame-btn", "Blame", d.blame_on, 10.0, |s| {
-                    if let CenterView::Diff(ref mut dp) = s.tab.center_view {
-                        dp.blame_on = !dp.blame_on;
-                        if dp.blame_on {
-                            dp.mode = DiffPanelMode::File;
-                        }
-                        dp.loading = true;
-                    }
-                    s.reload_active_diff();
-                }),
-                seg_text_btn(
-                    theme,
-                    "diff-history-btn",
-                    "History",
-                    d.mode == DiffPanelMode::History,
-                    10.0,
-                    |s| s.switch_diff_panel_mode(DiffPanelMode::History),
-                ),
-            ],
+            [seg_text_btn(
+                theme, "diff-history-btn", "History & Blame", false, 10.0, AppState::open_file_history,
+            )],
         )
     });
 
     let mut right_tools = row()
         .gap(8.0)
         .center_y()
-        .children(blame_history);
+        .children(history);
     if d.mode == DiffPanelMode::Diff {
         let diff_mode = s.config.settings.diff_mode;
         let wrap = s.config.settings.word_wrap_diff;
@@ -438,7 +421,6 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
     let body = match d.mode {
         DiffPanelMode::Diff => build_diff_body(s, d, theme),
         DiffPanelMode::File => build_file_body(s, d, theme),
-        DiffPanelMode::History => build_history_body(d, theme),
     };
 
     col()
@@ -572,7 +554,7 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
     let diff_mode = d.loaded_diff_mode;
     let wrap = s.config.settings.word_wrap_diff;
     let font_size = s.config.settings.font_size;
-    let code = CodeStyle::new(s, d, theme);
+    let code = CodeStyle::new(s, &d.path, theme);
 
     let count = presentation.layout(diff_mode).rows.len();
     let total_rows = count.max(1) as f32;
@@ -871,10 +853,10 @@ struct CodeStyle {
 }
 
 impl CodeStyle {
-    fn new(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> Self {
+    fn new(s: &AppState, path: &str, theme: &'static Theme) -> Self {
         Self {
             theme,
-            lang: lang_for_path(&d.path),
+            lang: lang_for_path(path),
             font_size: s.config.settings.font_size,
             wrap: s.config.settings.word_wrap_diff,
             key: format!("code-text-{}", s.diff_version),
@@ -1014,59 +996,50 @@ fn build_file_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
         );
     };
 
-    let count = content.len();
-    let blame_on = d.blame_on;
-    let font_size = s.config.settings.font_size;
-    let wrap = s.config.settings.word_wrap_diff;
-    let code = CodeStyle::new(s, d, theme);
+    build_file_content(s, &d.path, content.clone(), None, theme)
+}
 
+pub(super) fn build_file_content(
+    s: &AppState,
+    path: &str,
+    content: Rc<FileViewContent>,
+    blame: Option<Rc<[BlameLine]>>,
+    theme: &'static Theme,
+) -> El {
+    let count = content.len();
+    let wrap = s.config.settings.word_wrap_diff;
+    let code = CodeStyle::new(s, path, theme);
+    let history = blame.is_some();
     let vrows = code_selection(col().key("file-virtual-rows"))
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows_version((
             s.diff_version,
-            blame_on,
             wrap,
-            (font_size * 10.0) as i32,
+            (s.config.settings.font_size * 10.0) as i32,
             s.config.settings.theme,
+            history,
         ))
         .virtual_rows(
             count,
             21.0,
             |_: &AppState, i| Cow::Owned(format!("fln-{i}")),
             move |s: &AppState, i| {
-                let CenterView::Diff(d) = &s.tab.center_view else { return el().h(21.0) };
-                let Some(line_text) = d.file_content.as_ref().and_then(|file| file.line(i)) else { return el().h(21.0) };
-                let code_text = code.text(line_text, None, true);
-
-                let mut r = row().w_full().min_h(21.0);
-                if blame_on {
-                    let b_txt = d.blame
-                        .get(i)
-                        .map(|b| format!("{} {}", b.short_sha, b.author))
-                        .unwrap_or_default();
-                    r = r.child(
-                        row()
-                            .w(165.0)
-                            .px(6.0)
-                            .py(2.0)
-                            .fill(theme.panel)
-                            .border_sides([0.0, 1.0, 0.0, 0.0], theme.border)
-                            .child(
-                                text(b_txt)
-                                    .font(mono_font(10.5, 400.0))
-                                    .color(theme.text_muted)
-                                    .truncate(),
-                            ),
-                    );
-                }
-                r.child(line_number(theme, Some((i + 1) as u32), 44.0, 10.0))
-                .child(code_text.grow(1.0).min_w(0.0).self_stretch().px(10.0).py(2.0))
+                let Some(line_text) = content.line(i) else { return el().h(21.0) };
+                let gutter = if let Some(blame) = &blame {
+                    super::file_history::blame_gutter(s, blame, i, theme)
+                } else {
+                    line_number(theme, Some((i + 1) as u32), 44.0, 10.0)
+                };
+                row().w_full().min_h(21.0)
+                    .child(gutter)
+                    .child(code.text(line_text, None, true)
+                        .grow(1.0).min_w(0.0).self_stretch().px(10.0).py(2.0))
             },
         );
 
     let scroll = col()
-        .key("file-scroll")
+        .key(if history { "history-file-scroll" } else { "file-scroll" })
         .grow(1.0)
         .min_h(0.0)
         .w_full()
@@ -1077,75 +1050,4 @@ fn build_file_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
     } else {
         scroll.scroll_xy().scroll_bars_xy(&theme.kit)
     }
-}
-
-fn build_history_body(d: &DiffPanelState, theme: &'static Theme) -> El {
-    if d.loading && d.history.is_empty() {
-        return col().grow(1.0).w_full().center().child(
-            text("Loading file history...")
-                .font(ui_font(12.5, 500.0))
-                .color(theme.text_muted),
-        );
-    }
-    let mut list = col().w_full().py(4.0);
-    for c in &d.history {
-        let sha = c.sha.clone();
-        let path = d.path.clone();
-        list = list.child(
-            row()
-                .key(format!("fhist-{}", c.sha))
-                .w_full()
-                .h(30.0)
-                .px(12.0)
-                .gap(10.0)
-                .hover(theme.row_hover)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.border)
-                .center_y()
-                .on_press(move |s: &mut AppState| {
-                    s.select_commit(sha.clone());
-                    s.open_diff(
-                        DiffTarget::CommitFile {
-                            sha: sha.clone(),
-                            path: path.clone(),
-                        },
-                        path.clone(),
-                        Some(sha.clone()),
-                    );
-                })
-                .child(
-                    text(&c.short_sha)
-                        .font(mono_font(11.5, 600.0))
-                        .color(theme.cyan)
-                        .w(56.0),
-                )
-                .child(
-                    text(&c.subject)
-                        .font(ui_font(12.0, 500.0))
-                        .color(theme.text)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate(),
-                )
-                .child(
-                    text(&c.author_name)
-                        .font(ui_font(11.0, 400.0))
-                        .color(theme.text_dim)
-                        .max_w(130.0)
-                        .truncate(),
-                )
-                .child(
-                    text(format_timestamp(c.timestamp))
-                        .font(mono_font(10.5, 400.0))
-                        .color(theme.text_muted),
-                ),
-        );
-    }
-    col()
-        .key("history-scroll")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .scroll(ScrollSpec::default())
-        .child(list)
-        .scroll_bar(&theme.kit)
 }

@@ -166,9 +166,22 @@ pub struct RemoteEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlameLine {
     pub sha: String,
-    pub short_sha: String,
     pub author: String,
+    pub email: String,
+    pub timestamp: i64,
+    pub subject: String,
     pub line_no: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRevision {
+    pub commit: Commit,
+    pub path: String,
+}
+
+pub struct BlamedFile {
+    pub content: String,
+    pub blame: Result<Vec<BlameLine>, String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -360,26 +373,14 @@ fn git_write_stdin_env(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("failed to spawn git: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(stdin_bytes)
-            .map_err(|e| format!("write git stdin: {e}"))?;
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("wait git: {e}"))?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    if out.status.success() {
-        Ok(GitOutput { stdout })
-    } else {
-        let msg = if stderr.trim().is_empty() {
-            stdout.trim().to_string()
-        } else {
-            stderr.trim().to_string()
-        };
-        Err(msg)
-    }
+    let mut stdin = child.stdin.take().expect("piped git stdin");
+    let (out, written) = std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(stdin_bytes));
+        (child.wait_with_output(), writer.join().expect("write git stdin"))
+    });
+    let output = git_result(out.map_err(|e| format!("wait git: {e}"))?)?;
+    written.map_err(|e| format!("write git stdin: {e}"))?;
+    Ok(output)
 }
 
 fn run_cmd(mut cmd: Command) -> Result<GitOutput, String> {
@@ -469,8 +470,8 @@ pub enum GitJob {
 pub enum RepoRead {
     CommitFiles(String),
     Diff { target: DiffTarget, ignore_ws: bool, mode: DiffViewMode },
-    File { path: String, sha: Option<String>, with_blame: bool },
-    History(String),
+    File { path: String, sha: Option<String> },
+    FileHistory { target: DiffTarget, include_revisions: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -479,6 +480,15 @@ pub enum DiffTarget {
     WipStaged(String),
     CommitFile { sha: String, path: String },
     StashFile { selector: String, path: String },
+}
+
+impl DiffTarget {
+    pub fn path(&self) -> &str {
+        match self {
+            Self::WipUnstaged(path) | Self::WipStaged(path)
+            | Self::CommitFile { path, .. } | Self::StashFile { path, .. } => path,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -870,15 +880,15 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
                     let diff = diff::load_diff(&repo, &target, ignore_ws, mode);
                     request.deliver(handle, move |s| s.on_diff_loaded(epoch, target, mode, ignore_ws, diff));
                 }
-                RepoRead::File { path, sha, with_blame } => {
+                RepoRead::File { path, sha } => {
                     let content = repo::load_file_content(&repo, &path, sha.as_deref());
-                    if !request.current() { return; }
-                    let blame = with_blame.then(|| repo::load_blame(&repo, &path, sha.as_deref()).ok()).flatten();
-                    request.deliver(handle, move |s| s.on_file_view_loaded(epoch, path, content, blame));
+                    request.deliver(handle, move |s| s.on_file_view_loaded(epoch, path, content));
                 }
-                RepoRead::History(path) => {
-                    let history = repo::load_file_history(&repo, &path, 200);
-                    request.deliver(handle, move |s| s.on_file_history_loaded(epoch, path, history));
+                RepoRead::FileHistory { target, include_revisions } => {
+                    let revisions = include_revisions.then(|| repo::load_file_history(&repo, &target, 200));
+                    if !request.current() { return; }
+                    let snapshot = repo::load_blamed_file(&repo, &target);
+                    request.deliver(handle, move |s| s.on_file_history_loaded(epoch, target, revisions, snapshot));
                 }
             }
         }

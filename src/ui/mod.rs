@@ -1,5 +1,6 @@
 pub mod dialogs;
 pub mod diff;
+mod file_history;
 pub mod graph;
 pub mod inspector;
 pub mod settings;

@@ -22,7 +22,7 @@ use crate::ui::diff::DiffPresentation;
 use crate::git::identity;
 use crate::git::ops::OpOutcome;
 use crate::git::{
-    BlameLine, Commit, CommitMetadata, CommitSignature, DiffTarget, FileChange, GitJob,
+    BlameLine, BlamedFile, CommitMetadata, CommitSignature, DiffTarget, FileChange, FileRevision, GitJob,
     ForcePushTarget, GitOpRequest, PullMode, ReadSlot, RepoData, RepoRead, ResetMode, UndoAction,
 };
 
@@ -50,10 +50,9 @@ pub enum InspectorViewMode {
 pub enum DiffPanelMode {
     Diff,
     File,
-    History,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileViewContent {
     text: String,
     lines: Box<[std::ops::Range<usize>]>,
@@ -83,13 +82,24 @@ pub struct DiffPanelState {
     pub commit_sha: Option<String>,
     pub mode: DiffPanelMode,
     pub diff: Option<Rc<DiffPresentation>>,
-    pub file_content: Option<FileViewContent>,
-    pub blame_on: bool,
-    pub blame: Vec<BlameLine>,
-    pub history: Vec<Commit>,
+    pub file_content: Option<Rc<FileViewContent>>,
     pub loaded_diff_mode: DiffViewMode,
     pub loaded_ignore_ws: bool,
     pub loading: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileHistoryState {
+    pub source: DiffTarget,
+    pub selected: DiffTarget,
+    pub revisions: Option<Result<Vec<FileRevision>, String>>,
+    pub snapshot: Option<Result<FileHistorySnapshot, String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileHistorySnapshot {
+    pub content: Rc<FileViewContent>,
+    pub blame: Result<Rc<[BlameLine]>, String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -188,6 +198,7 @@ pub enum ModalState {
         conflicts: Vec<String>,
     },
     Settings,
+    FileHistory(Box<FileHistoryState>),
     SignatureDetails(CommitSignature),
     RewriteMessageConfirm,
     ForcePushConfirm(ForcePushTarget),
@@ -316,8 +327,6 @@ impl TabViewState {
         if let CenterView::Diff(d) = &mut self.center_view {
             d.diff = None;
             d.file_content = None;
-            d.blame = Vec::new();
-            d.history = Vec::new();
             d.loading = true;
         }
     }
@@ -488,6 +497,7 @@ pub struct AppState {
     pub commit_files_sha: Option<String>,
     inspector_read: ReadSlot,
     diff_read: ReadSlot,
+    file_history_read: ReadSlot,
     pub commit_metadata: Option<CommitMetadata>,
     pub copied_commit_id: Option<(String, f64)>,
     pub inspector_mode: InspectorViewMode,
@@ -590,6 +600,7 @@ impl AppState {
             commit_files_sha: None,
             inspector_read: ReadSlot::default(),
             diff_read: ReadSlot::default(),
+            file_history_read: ReadSlot::default(),
             commit_metadata: None,
             copied_commit_id: None,
             inspector_mode: InspectorViewMode::Path,
@@ -1162,6 +1173,7 @@ impl AppState {
     }
 
     pub fn request_load_active_repo(&mut self) {
+        self.close_file_history();
         self.history_loading = false;
         self.inspector_read.cancel();
         self.diff_read.cancel();
@@ -1505,9 +1517,6 @@ impl AppState {
             mode: DiffPanelMode::Diff,
             diff: None,
             file_content: None,
-            blame_on: false,
-            blame: Vec::new(),
-            history: Vec::new(),
             loaded_diff_mode: diff_mode,
             loaded_ignore_ws: ignore_ws,
             loading: true,
@@ -1530,14 +1539,58 @@ impl AppState {
                 RepoRead::Diff { target: d.target.clone(), ignore_ws: self.config.settings.ignore_whitespace, mode }
             }
             DiffPanelMode::File => RepoRead::File {
-                path: d.path.clone(), sha: d.commit_sha.clone(), with_blame: d.blame_on,
+                path: d.path.clone(), sha: d.commit_sha.clone(),
             },
-            DiffPanelMode::History => RepoRead::History(d.path.clone()),
         };
         if let (Some(repo), Some(worker)) = (self.active_repo_path(), &self.worker) {
             let _ = worker.send(GitJob::Read {
                 request: self.diff_read.replace(), repo: repo.into(), epoch: self.load_gen, kind,
             });
+        }
+    }
+
+    pub fn open_file_history(&mut self) {
+        let CenterView::Diff(d) = &self.tab.center_view else { return };
+        let source = d.target.clone();
+        self.modal = Some(ModalState::FileHistory(Box::new(FileHistoryState {
+            source: source.clone(),
+            selected: source,
+            revisions: None,
+            snapshot: None,
+        })));
+        self.request_file_history();
+    }
+
+    pub fn select_file_history_revision(&mut self, target: DiffTarget) {
+        let Some(ModalState::FileHistory(history)) = &mut self.modal else { return };
+        if history.selected == target {
+            return;
+        }
+        history.selected = target;
+        history.snapshot = None;
+        self.request_file_history();
+    }
+
+    fn request_file_history(&self) {
+        if let (Some(ModalState::FileHistory(history)), Some(repo), Some(worker)) =
+            (&self.modal, self.active_repo_path(), &self.worker)
+        {
+            let _ = worker.send(GitJob::Read {
+                request: self.file_history_read.replace(),
+                repo: repo.into(),
+                epoch: self.load_gen,
+                kind: RepoRead::FileHistory {
+                    target: history.selected.clone(),
+                    include_revisions: history.revisions.is_none(),
+                },
+            });
+        }
+    }
+
+    pub fn close_file_history(&mut self) {
+        if matches!(self.modal, Some(ModalState::FileHistory(_))) {
+            self.file_history_read.cancel();
+            self.modal = None;
         }
     }
 
@@ -1888,7 +1941,6 @@ impl AppState {
         epoch: u64,
         path: String,
         content: Result<String, String>,
-        blame: Option<Vec<BlameLine>>,
     ) {
         if epoch != self.load_gen {
             return;
@@ -1899,10 +1951,7 @@ impl AppState {
             d.loading = false;
             match content {
                 Ok(text) => {
-                    d.file_content = Some(FileViewContent::new(text));
-                    if let Some(b) = blame {
-                        d.blame = b;
-                    }
+                    d.file_content = Some(Rc::new(FileViewContent::new(text)));
                     self.diff_version += 1;
                 }
                 Err(e) => self.notify(e, true),
@@ -1913,20 +1962,21 @@ impl AppState {
     pub fn on_file_history_loaded(
         &mut self,
         epoch: u64,
-        path: String,
-        res: Result<Vec<Commit>, String>,
+        target: DiffTarget,
+        revisions: Option<Result<Vec<FileRevision>, String>>,
+        snapshot: Result<BlamedFile, String>,
     ) {
-        if epoch != self.load_gen {
-            return;
-        }
-        if let CenterView::Diff(ref mut d) = self.tab.center_view
-            && d.path == path
+        if epoch == self.load_gen
+            && let Some(ModalState::FileHistory(history)) = &mut self.modal
+            && history.selected == target
         {
-            d.loading = false;
-            match res {
-                Ok(commits) => d.history = commits,
-                Err(e) => self.notify(e, true),
+            if let Some(revisions) = revisions {
+                history.revisions = Some(revisions);
             }
+            history.snapshot = Some(snapshot.map(|file| FileHistorySnapshot {
+                content: Rc::new(FileViewContent::new(file.content)),
+                blame: file.blame.map(Rc::from),
+            }));
         }
     }
 

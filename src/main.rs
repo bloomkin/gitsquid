@@ -137,6 +137,13 @@ fn setup_waker(s: &mut AppState, waker: Waker) {
 }
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if matches!(s.modal, Some(ModalState::FileHistory(_))) {
+        if ev.key == Key::Escape {
+            s.close_file_history();
+            return true;
+        }
+        return false;
+    }
     if ev.key == Key::Escape {
         if s.context_menu.is_some() {
             s.close_context_menu();
@@ -621,9 +628,6 @@ index 1111111..2222222 100644
         mode: state::DiffPanelMode::Diff,
         diff: Some(ui::diff::DiffPresentation::new(diff)),
         file_content: None,
-        blame_on: false,
-        blame: Vec::new(),
-        history: Vec::new(),
         loaded_diff_mode: config::DiffViewMode::Unified,
         loaded_ignore_ws: false,
         loading: false,
@@ -707,9 +711,6 @@ fn scene_cwd(s: &mut AppState) {
                 mode: state::DiffPanelMode::Diff,
                 diff: loaded.map(ui::diff::DiffPresentation::new),
                 file_content: None,
-                blame_on: false,
-                blame: Vec::new(),
-                history: Vec::new(),
                 loaded_diff_mode: diff_mode,
                 loaded_ignore_ws: ignore_ws,
                 loading: false,
@@ -731,9 +732,6 @@ fn scene_cwd(s: &mut AppState) {
                 mode: state::DiffPanelMode::Diff,
                 diff: loaded.map(ui::diff::DiffPresentation::new),
                 file_content: None,
-                blame_on: false,
-                blame: Vec::new(),
-                history: Vec::new(),
                 loaded_diff_mode: diff_mode,
                 loaded_ignore_ws: ignore_ws,
                 loading: false,
@@ -867,6 +865,69 @@ mod tests {
     }
 
     #[test]
+    fn file_history_switches_blamed_revisions_without_leaving_the_original_diff() {
+        let repo = git::test_repo::TestRepo::with_author();
+        let root = std::path::Path::new(repo.path());
+        std::fs::write(root.join("before.txt"), "first line\nsecond line\n").unwrap();
+        repo.git(&["add", "before.txt"]);
+        repo.git(&["commit", "-m", "Original file"]);
+        let first = repo.oid("HEAD");
+        repo.git(&["mv", "before.txt", "after.txt"]);
+        repo.git(&["commit", "-m", "Rename file"]);
+
+        let staged = format!("first line\nsecond line\nstaged line {}\n", "long ".repeat(120));
+        std::fs::write(root.join("after.txt"), &staged).unwrap();
+        repo.git(&["add", "after.txt"]);
+        std::fs::write(root.join("after.txt"), "first line\nsecond line\nworking line\n").unwrap();
+        let target = DiffTarget::WipStaged("after.txt".into());
+        let revisions = git::repo::load_file_history(repo.path(), &target, 200).unwrap();
+        assert_eq!(revisions[1].path, "before.txt");
+        let snapshot = git::repo::load_blamed_file(repo.path(), &target).unwrap();
+        assert_eq!(snapshot.content, staged);
+        let blame = snapshot.blame.as_ref().unwrap();
+        assert_eq!(blame[0].subject, "Original file");
+        assert_eq!(blame[1].sha, first);
+        assert_eq!(blame[2].line_no, 3);
+
+        let mut state = AppState::default();
+        scene_diff(&mut state);
+        let CenterView::Diff(d) = &mut state.tab.center_view else { unreachable!() };
+        d.path = target.path().into();
+        d.target = target.clone();
+        let mut rt = runtime(state);
+        rt.on_key = Some(on_key);
+        rt.frame(FRAME);
+        click(&mut rt, "diff-history-btn");
+        rt.update(|s, _| {
+            s.on_file_history_loaded(s.load_gen, target.clone(), Some(Ok(revisions)), Ok(snapshot));
+        });
+        rt.frame(FRAME);
+        assert!(rt.find("file-history-dialog").is_some());
+        let revision = rt.presented(&format!("fhist-{first}")).unwrap().0;
+        let gutter = rt.presented("blame-line-1").unwrap().0;
+        let code = rt.presented(&code_key(&rt, "fln-0")).unwrap().0;
+        assert!(revision[0] + revision[2] <= gutter[0]);
+        assert!(gutter[0] + gutter[2] <= code[0]);
+        assert!(rt.find("blame-line-3").is_some());
+        rt.update(|_, tx| tx.scroll_to_x("history-file-scroll", 200.0));
+        rt.frame(FRAME);
+        assert_eq!(rt.presented("blame-line-1").unwrap().0[0], gutter[0]);
+        assert!(rt.presented(&code_key(&rt, "fln-0")).unwrap().0[0] < code[0]);
+
+        click(&mut rt, &format!("fhist-{first}"));
+        let old = DiffTarget::CommitFile { sha: first, path: "before.txt".into() };
+        let snapshot = git::repo::load_blamed_file(repo.path(), &old).unwrap();
+        rt.update(|s, _| s.on_file_history_loaded(s.load_gen, old.clone(), None, Ok(snapshot)));
+        rt.frame(FRAME);
+        assert!(matches!(&rt.state.modal, Some(ModalState::FileHistory(history)) if history.selected == old));
+        assert!(rt.find("blame-line-1").is_some());
+        assert!(rt.find("blame-line-3").is_none());
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.modal.is_none());
+        assert!(matches!(&rt.state.tab.center_view, CenterView::Diff(d) if d.target == target));
+    }
+
+    #[test]
     fn diff_wrap_toolbar_switches_between_scrolling_and_wrapping() {
         use config::DiffViewMode::{Inline, Split, Unified};
 
@@ -926,7 +987,7 @@ mod tests {
         rt.update(|s, _| {
             s.switch_diff_panel_mode(state::DiffPanelMode::File);
             let CenterView::Diff(d) = &s.tab.center_view else { unreachable!() };
-            s.on_file_view_loaded(s.load_gen, d.path.clone(), Ok(source.clone()), None);
+            s.on_file_view_loaded(s.load_gen, d.path.clone(), Ok(source.clone()));
         });
         rt.frame(FRAME);
         assert!(rt.selected_text().is_none());
@@ -972,7 +1033,7 @@ mod tests {
 
         rt.update(|s, _| {
             let CenterView::Diff(d) = &s.tab.center_view else { unreachable!() };
-            s.on_file_view_loaded(s.load_gen, d.path.clone(), Ok(source.replace("middle", "updated")), None);
+            s.on_file_view_loaded(s.load_gen, d.path.clone(), Ok(source.replace("middle", "updated")));
         });
         rt.frame(FRAME);
         assert!(rt.selected_text().is_none());
@@ -1904,8 +1965,6 @@ mod tests {
         ];
         click(&mut rt, "diff-tab-file");
         assert!(diff_controls.iter().all(|key| rt.find(key).is_none()));
-        click(&mut rt, "diff-history-btn");
-        assert!(diff_controls.iter().all(|key| rt.find(key).is_none()));
         click(&mut rt, "diff-tab-diff");
         assert!(diff_controls.iter().all(|key| rt.find(key).is_some()));
 
@@ -2136,9 +2195,6 @@ mod tests {
                 mode: state::DiffPanelMode::Diff,
                 diff: Some(ui::diff::DiffPresentation::new(synth_diff.clone())),
                 file_content: None,
-                blame_on: false,
-                blame: Vec::new(),
-                history: Vec::new(),
                 loaded_diff_mode: config::DiffViewMode::Unified,
                 loaded_ignore_ws: false,
                 loading: false,
@@ -2155,7 +2211,7 @@ mod tests {
             (cg_cx - tb_cx).abs() < 2.0,
             "diff-center-group should be centered in diff-toolbar (cg_rect={cg_rect:?}, tb_rect={tb_rect:?})"
         );
-        assert!(rt.find("diff-blame-btn").is_some());
+        assert!(rt.find("diff-history-btn").is_some());
         rt.update(|s, _| {
             if let Some(f) = s
                 .repo
@@ -2170,7 +2226,7 @@ mod tests {
             }
         });
         rt.frame(1.0);
-        assert!(rt.find("diff-blame-btn").is_none());
+        assert!(rt.find("diff-history-btn").is_none());
         let tb_rect2 = rt.presented("diff-toolbar").expect("diff-toolbar").0;
         let cg_rect2 = rt.presented("diff-center-group").expect("diff-center-group").0;
         let tb_cx2 = tb_rect2[0] + tb_rect2[2] * 0.5;
@@ -2239,7 +2295,6 @@ mod tests {
                 s.load_gen,
                 next_path.into(),
                 Ok(content),
-                None,
             );
         });
         rt.frame(FRAME);
@@ -2252,7 +2307,7 @@ mod tests {
             let path = "src/handlers/import.rs";
             s.open_diff(DiffTarget::WipUnstaged(path.into()), path.into(), None);
             s.switch_diff_panel_mode(state::DiffPanelMode::File);
-            s.on_file_view_loaded(s.load_gen, path.into(), Ok("line\n".repeat(200)), None);
+            s.on_file_view_loaded(s.load_gen, path.into(), Ok("line\n".repeat(200)));
         });
         rt.frame(FRAME);
         assert!(rt.find("fln-0").is_some());
