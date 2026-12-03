@@ -3,7 +3,7 @@ pub mod providers;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,7 @@ use rune::{AppHandle, Image, ImageCache, ImageLimits};
 
 use crate::git::RepoData;
 use crate::state::AppState;
+use crate::storage::write_atomic;
 
 pub fn normalize_email(email: &str) -> String {
     email.trim().to_lowercase()
@@ -68,21 +69,6 @@ fn read_image(path: &Path) -> Option<(Vec<u8>, bool)> {
     read_cache(path, MAX_IMAGE_BYTES).filter(|(bytes, _)| looks_like_image(bytes))
 }
 
-fn write_cache(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-    std::fs::create_dir_all(path.parent().expect("cache directory"))?;
-    let tmp = path.with_extension(format!(
-        "{}-{}.tmp",
-        std::process::id(),
-        NEXT_TEMP.fetch_add(1, Ordering::Relaxed),
-    ));
-    let result = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = std::fs::remove_file(tmp);
-    }
-    result
-}
-
 fn decode(cache: &ImageCache, bytes: Vec<u8>) -> Option<Image> {
     let image =
         cache.load_scaled_with_limits(bytes, 32.0, 2.0, ImageLimits::new().with_max_side(2048));
@@ -102,7 +88,7 @@ fn refresh_image(
     }
     let bytes = download_image(url)?;
     let image = decode(image_cache, bytes.clone())?;
-    let on_disk = path.is_some_and(|path| write_cache(path, &bytes).is_ok());
+    let on_disk = path.is_some_and(|path| write_atomic(path, &bytes).is_ok());
     Some((image, on_disk))
 }
 
@@ -122,7 +108,7 @@ pub fn resolve_avatar_bytes_sync(email: &str) -> Option<Vec<u8>> {
     }
     let bytes = download_image(&gravatar_url(&hash))?;
     if let Some(path) = path {
-        let _ = write_cache(&path, &bytes);
+        let _ = write_atomic(&path, &bytes);
     }
     Some(bytes)
 }

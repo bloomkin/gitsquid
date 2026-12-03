@@ -414,16 +414,8 @@ impl AppConfig {
     }
 
     pub fn save_to(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create config dir {}: {e}", parent.display()))?;
-        }
-        let json =
-            serde_json::to_string_pretty(self).map_err(|e| format!("serialize config: {e}"))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, &json).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))?;
-        Ok(())
+        let json = serde_json::to_vec_pretty(self).map_err(|e| format!("serialize config: {e}"))?;
+        crate::storage::write_atomic(path, &json).map_err(|e| format!("write {}: {e}", path.display()))
     }
 
     pub fn normalize(&mut self) {

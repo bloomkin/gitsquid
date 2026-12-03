@@ -15,7 +15,7 @@ use crate::state::AppState;
 
 use super::{
     AvatarJob, AvatarRequest, CachedProvider, MAX_AUTHORS, decode, hash_key, normalize_email,
-    read_cache, read_image, refresh_image, write_cache,
+    read_cache, read_image, refresh_image, write_atomic,
 };
 
 pub const GITHUB: &str = "github.com";
@@ -581,7 +581,7 @@ impl Resolver {
                     continue;
                 };
                 if on_disk && let Some(index) = &index {
-                    let _ = write_cache(&index.join(hash_key(email)), key.as_bytes());
+                    let _ = write_atomic(&index.join(hash_key(email)), key.as_bytes());
                 }
                 hits.insert(
                     email.clone(),
@@ -611,9 +611,8 @@ mod tests {
         use std::sync::{Arc, atomic::AtomicBool};
         use std::time::SystemTime;
 
-        let dir =
-            std::env::temp_dir().join(format!("gitsquid-avatar-cache-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
         let image_dir = dir.join("providers");
         let email = "author@example.org".to_owned();
         let sha = "1".repeat(40);
@@ -629,8 +628,8 @@ mod tests {
                     \x08\x02\x00\x00\x00\x90\x77\x53\xde\x00\x00\x00\x0cIDAT\x78\x9c\
                     \x63\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\xc9\xfe\x92\xef\x00\x00\
                     \x00\x00IEND\xae\x42\x60\x82";
-        write_cache(&image_dir.join(format!("{key}.png")), png).unwrap();
-        write_cache(&index, key.as_bytes()).unwrap();
+        write_atomic(&image_dir.join(format!("{key}.png")), png).unwrap();
+        write_atomic(&index, key.as_bytes()).unwrap();
         let cache = ImageCache::new(Arc::new(|| {}));
 
         let load = |lookup| {
@@ -646,7 +645,7 @@ mod tests {
                 force_refresh: false,
             };
             let mut shown = HashMap::new();
-            let hits = load_cached(&dir, &cache, &job, |batch| shown.extend(batch));
+            let hits = load_cached(dir, &cache, &job, |batch| shown.extend(batch));
             (shown, hits)
         };
 
@@ -670,7 +669,6 @@ mod tests {
             ..lookup
         });
         assert!(shown.is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -2,6 +2,7 @@ mod avatars;
 mod config;
 mod git;
 mod state;
+mod storage;
 mod ui;
 #[cfg(target_os = "macos")]
 mod updater;

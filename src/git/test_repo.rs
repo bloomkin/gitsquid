@@ -1,18 +1,12 @@
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
+use tempfile::TempDir;
 
-pub(crate) struct TestRepo(PathBuf);
+pub(crate) struct TestRepo(TempDir);
 
 impl TestRepo {
     pub(crate) fn new() -> Self {
-        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "gitsquid-test-{}-{}",
-            std::process::id(),
-            NEXT_ID.fetch_add(1, Ordering::Relaxed),
-        ));
-        std::fs::create_dir(&dir).unwrap();
-        let repo = Self(dir.canonicalize().unwrap());
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let repo = Self(tempfile::tempdir_in(root).unwrap());
         repo.git(&["init", "-q", "-b", "main"]);
         repo
     }
@@ -27,25 +21,19 @@ impl TestRepo {
     }
 
     pub(crate) fn path(&self) -> &str {
-        self.0.to_str().unwrap()
+        self.0.path().to_str().unwrap()
     }
 
     pub(crate) fn git(&self, args: &[&str]) -> String {
-        git_at(&self.0, args)
+        git_at(self.0.path(), args)
     }
 
     pub(crate) fn git_raw(&self, args: &[&str]) -> String {
-        run_git(&self.0, args)
+        run_git(self.0.path(), args)
     }
 
     pub(crate) fn oid(&self, revision: &str) -> String {
         self.git(&["rev-parse", revision])
-    }
-}
-
-impl Drop for TestRepo {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
