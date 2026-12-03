@@ -50,11 +50,6 @@ pub struct ProfileCheck {
 }
 
 impl ProfileCheck {
-    #[cfg(test)]
-    pub fn resolve(&self, repo: &str) -> Option<Result<Option<String>, String>> {
-        self.resolve_with_worktrees(repo, None)
-    }
-
     pub fn resolve_with_worktrees(&self, repo: &str, paths: Option<&[String]>) -> Option<Result<Option<String>, String>> {
         let _sync = self.current_revision.sync.lock().unwrap();
         if self.current_revision.get() != self.revision {
@@ -366,6 +361,9 @@ mod tests {
         let linked = Path::new(first.path()).join("linked tree");
         first.git(&["commit", "--allow-empty", "-q", "-m", "work"]);
         first.git(&["worktree", "add", "--detach", linked.to_str().unwrap()]);
+        assert_eq!(worktrees(first.path()).unwrap(), [first.path(), linked.to_str().unwrap()]);
+        let data = super::super::repo::load_repo(first.path(), 10).unwrap();
+        assert_eq!(data.worktrees.iter().map(|tree| tree.branch.as_deref()).collect::<Vec<_>>(), [Some("main"), None]);
         assert_eq!(
             git_at(&linked, &["log", "-1", "--format=%an <%ae> | %cn <%ce>"]),
             "Work \"User\" Jr <work@example.invalid> | Work \"User\" Jr <work@example.invalid>",
