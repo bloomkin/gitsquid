@@ -3,6 +3,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+profile="${1:-release}"
+if [[ $# -gt 1 || ( "$profile" != release && "$profile" != distribution ) ]]; then
+    echo "Usage: $0 [release|distribution]" >&2
+    exit 2
+fi
+
 if [[ "$(uname -s):$(uname -m)" != "Darwin:arm64" ]]; then
     echo "Packaging requires an Apple Silicon Mac." >&2
     exit 1
@@ -37,11 +43,11 @@ fi
 printf '%s  %s\n' "$sparkle_sha256" "$archive" | shasum -a 256 --check
 tar -xf "$archive" -C "$sparkle_dir"
 
-MACOSX_DEPLOYMENT_TARGET=12.0 CARGO_TARGET_DIR="$PWD/target" cargo build --locked --release
+MACOSX_DEPLOYMENT_TARGET=12.0 CARGO_TARGET_DIR="$PWD/target" cargo build --locked --profile "$profile"
 
 rm -rf "$app"
 mkdir -p "$app/Contents/"{MacOS,Resources,Frameworks}
-install -m 755 target/release/gitsquid "$app/Contents/MacOS/gitsquid"
+install -m 755 "target/$profile/gitsquid" "$app/Contents/MacOS/gitsquid"
 cp assets/icons/gitsquid-dark.icns "$app/Contents/Resources/gitsquid.icns"
 cp assets/fonts/Inter-OFL.txt "$app/Contents/Resources/"
 cp "$sparkle_dir/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"

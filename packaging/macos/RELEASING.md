@@ -26,6 +26,8 @@ On an Apple Silicon Mac with Rust, Apple's command-line tools, and [uv](https://
 packaging/macos/package.sh
 ```
 
+Local packaging uses the standard `release` profile, like `cargo run -r`. The tagged workflow selects the `distribution` profile with fat LTO.
+
 Open the DMG in `target/macos` to check the window layout and drag-install flow. Local builds are ad hoc signed. To test Sparkle, supply `SPARKLE_FEED_URL` and `SPARKLE_PUBLIC_KEY` to the packaging command and use a test feed signed with the matching private key.
 
 ## Cut a release

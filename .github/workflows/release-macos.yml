@@ -69,7 +69,7 @@ jobs:
           unset MACOS_CERTIFICATE_P12_BASE64 MACOS_CERTIFICATE_PASSWORD
           # Let dmgbuild and Cargo create normal-permission bundles.
           umask 022
-          packaging/macos/package.sh
+          packaging/macos/package.sh distribution
 
       - name: Notarize and validate the DMG
         shell: bash
