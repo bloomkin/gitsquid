@@ -11,6 +11,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "3.5", features = ["json", "platform-verifier"] }
 url = "2.5"
+ring = "0.17"
+hex = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

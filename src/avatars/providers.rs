@@ -8,7 +8,6 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use ureq::Agent;
-use ureq::tls::{RootCerts, TlsConfig};
 use url::Url;
 
 use crate::git::{RefKind, RepoData};
@@ -114,7 +113,7 @@ impl Lookup {
         };
         emails
             .iter()
-            .chain(shas.iter().filter_map(|sha| request.authors.get(sha)))
+            .chain(shas.iter().filter_map(|sha| request.email_for_commit(sha)))
     }
 }
 
@@ -139,6 +138,9 @@ pub fn lookups(repo: &RepoData, integrations: &BTreeMap<String, Option<String>>)
             &right.name,
         ))
     });
+    if remotes.is_empty() {
+        return Vec::new();
+    }
     let commits_by_sha: HashMap<_, _> = repo
         .commits
         .iter()
@@ -221,21 +223,6 @@ pub fn lookups(repo: &RepoData, integrations: &BTreeMap<String, Option<String>>)
         .collect()
 }
 
-fn api_agent() -> Agent {
-    Agent::new_with_config(
-        Agent::config_builder()
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_global(Some(Duration::from_secs(6)))
-            .tls_config(
-                TlsConfig::builder()
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
-            .build(),
-    )
-}
-
 enum ApiError {
     Status(u16),
     Unreachable,
@@ -260,29 +247,18 @@ fn send<T: DeserializeOwned>(
     agent: &Agent,
     url: &str,
     token: Option<&str>,
-    body: Option<Value>,
+    body: Option<&Value>,
 ) -> Result<T, ApiError> {
-    let req = agent
-        .get(url)
-        .header("User-Agent", "GitSquid")
-        .header("Accept", "application/json");
-    let authorization = token.map(|token| format!("Bearer {token}"));
-    let result = if let Some(body) = body {
-        let mut req = agent
-            .post(url)
-            .header("User-Agent", "GitSquid")
-            .header("Accept", "application/json");
-        if let Some(auth) = authorization.as_deref() {
-            req = req.header("Authorization", auth);
+    fn headers<B>(request: ureq::RequestBuilder<B>, token: Option<&str>) -> ureq::RequestBuilder<B> {
+        let request = request.header("Accept", "application/json");
+        match token {
+            Some(token) => request.header("Authorization", format!("Bearer {token}")),
+            None => request,
         }
-        req.send_json(body)
-    } else {
-        let req = if let Some(auth) = authorization.as_deref() {
-            req.header("Authorization", auth)
-        } else {
-            req
-        };
-        req.call()
+    }
+    let result = match body {
+        Some(body) => headers(agent.post(url), token).send_json(body),
+        None => headers(agent.get(url), token).call(),
     };
     let mut response = result.map_err(|err| match err {
         ureq::Error::StatusCode(code) => ApiError::Status(code),
@@ -299,6 +275,17 @@ fn send<T: DeserializeOwned>(
         .map_err(|_| ApiError::InvalidResponse)
 }
 
+fn fetch<T: DeserializeOwned>(
+    agent: &Agent, url: &str, token: Option<&str>, body: Option<&Value>, current: &impl Fn() -> bool,
+) -> Result<T, ApiError> {
+    match send(agent, url, token, body) {
+        Err(err) if token.is_some() && err.allows_anonymous_retry() && current() => {
+            send(agent, url, None, body)
+        }
+        result => result,
+    }
+}
+
 fn credential_service(host: &str) -> String {
     format!("io.github.timwedde.gitsquid.avatar-tokens.{host}")
 }
@@ -307,7 +294,7 @@ pub fn save_token(host: &str, token: &str) -> Result<String, String> {
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err("Enter a valid access token.".into());
     }
-    let agent = api_agent();
+    let agent = super::https_agent(0, 6);
     let account = if host == GITHUB {
         let data: Value = send(&agent, "https://api.github.com/user", Some(token), None)
             .map_err(ApiError::message)?;
@@ -317,7 +304,7 @@ pub fn save_token(host: &str, token: &str) -> Result<String, String> {
             &agent,
             &format!("https://{host}/api/graphql"),
             Some(token),
-            Some(json!({"query":"{ currentUser { username } }"})),
+            Some(&json!({"query":"{ currentUser { username } }"})),
         )
         .map_err(ApiError::message)?;
         data["data"]["currentUser"]["username"]
@@ -399,16 +386,9 @@ fn avatar_url(host: &str, value: &str) -> Option<Url> {
 }
 
 fn avatar_links(agent: &Agent, lookup: &Lookup, current: impl Fn() -> bool) -> Vec<(String, Url)> {
-    let credential = lookup
-        .account
-        .is_some()
-        .then(|| {
-            Credentials::system()
-                .read(&credential_service(&lookup.host))
-                .ok()
-                .flatten()
-        })
-        .flatten();
+    let credential = lookup.account.as_ref().and_then(|_| {
+        Credentials::system().read(&credential_service(&lookup.host)).ok().flatten()
+    });
     let token = credential
         .as_ref()
         .and_then(|value| std::str::from_utf8(value.secret()).ok());
@@ -425,14 +405,7 @@ fn avatar_links(agent: &Agent, lookup: &Lookup, current: impl Fn() -> bool) -> V
             if let Some(tip) = tip {
                 url.query_pairs_mut().append_pair("sha", tip);
             }
-            let commits: Result<Vec<GitHubCommit>, _> = send(agent, url.as_str(), token, None)
-                .or_else(|err| {
-                    if token.is_some() && err.allows_anonymous_retry() && current() {
-                        send(agent, url.as_str(), None, None)
-                    } else {
-                        Err(err)
-                    }
-                });
+            let commits = fetch::<Vec<GitHubCommit>>(agent, url.as_str(), token, None, &current);
             commits
                 .unwrap_or_default()
                 .into_iter()
@@ -450,15 +423,9 @@ fn avatar_links(agent: &Agent, lookup: &Lookup, current: impl Fn() -> bool) -> V
                     break;
                 }
                 let query = gitlab_query(&project, batch);
-                let result =
-                    send::<Value>(agent, &url, token, Some(query.clone())).or_else(|err| {
-                        if token.is_some() && err.allows_anonymous_retry() && current() {
-                            send(agent, &url, None, Some(query))
-                        } else {
-                            Err(err)
-                        }
-                    });
-                let Ok(result) = result else { break };
+                let Ok(result) = fetch::<Value>(agent, &url, token, Some(&query), &current) else {
+                    break;
+                };
                 let Some(repository) = result["data"]["project"]["repository"].as_object() else {
                     break;
                 };
@@ -551,7 +518,7 @@ pub(super) struct Resolver {
 impl Resolver {
     pub(super) fn new() -> Self {
         Self {
-            agent: api_agent(),
+            agent: super::https_agent(0, 6),
             cache: HashMap::new(),
             revision: 0,
         }
@@ -599,7 +566,7 @@ impl Resolver {
                 if !job.current() {
                     break;
                 }
-                let Some(email) = request.authors.get(sha) else {
+                let Some(email) = request.email_for_commit(sha) else {
                     continue;
                 };
                 let hit = hits.get(email);
@@ -672,7 +639,7 @@ mod tests {
                     repo: "/repo".into(),
                     revision: 0,
                     lookups: vec![lookup],
-                    authors: HashMap::from([(sha.clone(), email.clone())]),
+                    authors: HashMap::from([(sha.clone(), 0)]),
                     emails: vec![email.clone()],
                 }),
                 cancelled: Arc::new(AtomicBool::new(false)),
