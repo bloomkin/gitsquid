@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use rune::{
-    Color, Cursor, Drag, El, Icon, Phase, ScrollSpec, Transition, Tx, col, el, icon, row,
+    Color, Cursor, El, Icon, Phase, ScrollSpec, col, icon, row,
 };
 use rune_kit::ScrollBar;
 
@@ -558,58 +558,40 @@ fn section_resize_divider(
     active: bool,
 ) -> El {
     let index = id as usize;
-    el().key(format!("sec-div-{sec_key}"))
-        .w_full()
-        .h(1.0)
-        .min_h(1.0)
-        .fill(if active { theme.cyan } else { theme.border })
-        .paint_order(10)
-        .child(
-            el().key(format!("sec-div-{sec_key}-handle"))
-                .role("separator")
-                .label(format!("Resize {sec_key} section"))
-                .pin(Some(0.0), Some(-3.0), Some(0.0), Some(-3.0))
-                .cursor(Cursor::ResizeNs)
-                .fill(Color::TRANSPARENT)
-                .hover(theme.cyan.alpha(0.25))
-                .transition(Transition::none())
-                .on_drag(
-                    move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| match d.phase {
-                        Phase::Down => {
-                            s.dragging_divider = Some(ActiveDivider::Section(id));
-                            d.data = cur_h;
-                        }
-                        Phase::Move => {
-                            let next = (d.data + d.dy)
-                                .round()
-                                .clamp(MIN_SECTION_HEIGHT, MAX_SECTION_HEIGHT);
-                            if (next - s.section_heights[index].unwrap_or(cur_h)).abs() > 0.5 {
-                                s.section_heights[index] = Some(next);
-                                tx.instant();
-                            } else {
-                                tx.live_only();
-                            }
-                        }
-                        Phase::Up => {
-                            s.dragging_divider = None;
-                            if d.cancelled() {
-                                s.section_heights[index] =
-                                    s.config.sidebar_section_heights[index].map(|_| d.data);
-                            } else if s.section_heights[index]
-                                != s.config.sidebar_section_heights[index]
-                            {
-                                s.config.sidebar_section_heights[index] = s.section_heights[index];
-                                s.save_config();
-                            }
-                        }
-                    },
-                )
-                .on_double_press(move |s: &mut AppState| {
-                    s.section_heights[index] = None;
-                    s.config.sidebar_section_heights[index] = None;
+    super::resize_divider(
+        theme,
+        format!("sec-div-{sec_key}"),
+        format!("Resize {sec_key} section"),
+        active,
+        super::ResizeAxis::Vertical,
+        super::divider_drag(ActiveDivider::Section(id), move |s, d, tx| match d.phase {
+            Phase::Down => d.data = cur_h,
+            Phase::Move => {
+                let next = (d.data + d.dy)
+                    .round()
+                    .clamp(MIN_SECTION_HEIGHT, MAX_SECTION_HEIGHT);
+                if (next - s.section_heights[index].unwrap_or(cur_h)).abs() > 0.5 {
+                    s.section_heights[index] = Some(next);
+                    tx.instant();
+                } else {
+                    tx.live_only();
+                }
+            }
+            Phase::Up => {
+                if d.cancelled() {
+                    s.section_heights[index] = s.config.sidebar_section_heights[index].map(|_| d.data);
+                } else if s.section_heights[index] != s.config.sidebar_section_heights[index] {
+                    s.config.sidebar_section_heights[index] = s.section_heights[index];
                     s.save_config();
-                }),
-        )
+                }
+            }
+        }),
+        move |s: &mut AppState| {
+            s.section_heights[index] = None;
+            s.config.sidebar_section_heights[index] = None;
+            s.save_config();
+        },
+    )
 }
 
 fn build_collapsed_rail(theme: &'static Theme, s: &AppState) -> El {

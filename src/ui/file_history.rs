@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Align, Color, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, oklch, row};
+use rune::{Align, Color, El, Phase, ScrollSpec, col, el, icon, oklch, row};
 use rune_kit::ScrollBar;
 
 use crate::config::{default_file_history_pane_fractions, initials_of};
@@ -74,12 +74,13 @@ fn pane_widths(total: f32, fractions: [f32; 2]) -> [f32; 2] {
 fn pane_divider(s: &AppState, theme: &'static Theme, index: usize, key: &'static str, label: &'static str) -> El {
     let divider = ActiveDivider::FileHistory(index);
     super::resize_divider(
-        theme, key, label, s.dragging_divider == Some(divider),
-        move |s: &mut AppState, drag: &mut Drag, tx: &mut Tx| match drag.phase {
-            Phase::Down => {
-                s.dragging_divider = Some(divider);
-                drag.data = s.config.file_history_pane_fractions[index];
-            }
+        theme,
+        key,
+        label,
+        s.dragging_divider == Some(divider),
+        super::ResizeAxis::Horizontal,
+        super::divider_drag(divider, move |s, drag, tx| match drag.phase {
+            Phase::Down => drag.data = s.config.file_history_pane_fractions[index],
             Phase::Move => {
                 let total = s.file_history_width;
                 let mut start = s.config.file_history_pane_fractions;
@@ -92,14 +93,13 @@ fn pane_divider(s: &AppState, theme: &'static Theme, index: usize, key: &'static
                 tx.instant();
             }
             Phase::Up => {
-                s.dragging_divider = None;
                 if drag.cancelled() {
                     s.config.file_history_pane_fractions[index] = drag.data;
                 } else if s.config.file_history_pane_fractions[index] != drag.data {
                     s.save_config();
                 }
             }
-        },
+        }),
         move |s: &mut AppState| {
             s.config.file_history_pane_fractions[index] = default_file_history_pane_fractions()[index];
             s.save_config();

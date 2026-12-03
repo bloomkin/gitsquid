@@ -1,9 +1,10 @@
-use rune::{Color, Cursor, Drag, El, Key, Phase, ScrollSpec, Transition, col, row};
+use rune::{Color, Cursor, El, Key, Phase, ScrollSpec, Transition, col, row};
 use rune_kit::{ScrollBar, TextArea, TextInput};
 
 use crate::config::default_commit_message_height;
 use crate::git::Commit;
 use crate::state::{ActiveDivider, AppState, CommitMessageEdit};
+use crate::ui::divider_drag;
 use crate::ui::theme::{Theme, ui_font, ui_text};
 
 pub(super) fn build(s: &AppState, theme: &'static Theme, commit: &Commit) -> El {
@@ -108,25 +109,21 @@ pub(super) fn build(s: &AppState, theme: &'static Theme, commit: &Commit) -> El 
         .center()
         .cursor(Cursor::ResizeNs)
         .transition(Transition::none())
-        .on_drag(move |s: &mut AppState, d: &mut Drag, tx| match d.phase {
-            Phase::Down => {
-                s.dragging_divider = Some(ActiveDivider::CommitMessage);
-                d.data = height;
-            }
+        .on_drag(divider_drag(ActiveDivider::CommitMessage, move |s, d, tx| match d.phase {
+            Phase::Down => d.data = height,
             Phase::Move => {
                 s.config.settings.commit_message_height =
                     (d.data + d.dy).clamp(MIN_HEIGHT, MAX_HEIGHT);
                 tx.instant();
             }
             Phase::Up => {
-                s.dragging_divider = None;
                 if d.cancelled() {
                     s.config.settings.commit_message_height = d.data;
                 } else {
                     s.save_config();
                 }
             }
-        })
+        }))
         .on_double_press(|s: &mut AppState| {
             s.config.settings.commit_message_height = default_commit_message_height();
             s.save_config();

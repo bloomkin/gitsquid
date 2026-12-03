@@ -166,14 +166,15 @@ fn workspace_divider(s: &AppState, theme: &'static Theme, sidebar: bool) -> El {
         (ActiveDivider::Inspector, "inspector-divider", "Resize inspector", MIN_INSPECTOR_WIDTH, MAX_INSPECTOR_WIDTH)
     };
     resize_divider(
-        theme, key, label, s.dragging_divider == Some(divider),
-        move |s: &mut AppState, d: &mut Drag, tx: &mut Tx| {
+        theme,
+        key,
+        label,
+        s.dragging_divider == Some(divider),
+        ResizeAxis::Horizontal,
+        divider_drag(divider, move |s, d, tx| {
             let width = if sidebar { &mut s.sidebar_width } else { &mut s.inspector_width };
             match d.phase {
-                Phase::Down => {
-                    s.dragging_divider = Some(divider);
-                    d.data = *width;
-                }
+                Phase::Down => d.data = *width,
                 Phase::Move => {
                     let delta = if sidebar { d.dx } else { -d.dx };
                     let next = (d.data + delta).round().clamp(min, max);
@@ -185,7 +186,6 @@ fn workspace_divider(s: &AppState, theme: &'static Theme, sidebar: bool) -> El {
                     }
                 }
                 Phase::Up => {
-                    s.dragging_divider = None;
                     if d.cancelled() {
                         *width = d.data;
                     } else if sidebar && s.sidebar_width != s.config.sidebar_width {
@@ -194,7 +194,7 @@ fn workspace_divider(s: &AppState, theme: &'static Theme, sidebar: bool) -> El {
                     }
                 }
             }
-        },
+        }),
         move |s: &mut AppState| {
             if sidebar {
                 s.sidebar_width = default_sidebar_width();
@@ -207,31 +207,58 @@ fn workspace_divider(s: &AppState, theme: &'static Theme, sidebar: bool) -> El {
     )
 }
 
+enum ResizeAxis {
+    Horizontal,
+    Vertical,
+}
+
 fn resize_divider(
-    theme: &'static Theme,
-    key: &'static str,
-    label: &'static str,
+    theme: &Theme,
+    key: impl AsRef<str>,
+    label: impl Into<String>,
     active: bool,
+    axis: ResizeAxis,
     on_drag: impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static,
     on_reset: impl Fn(&mut AppState) + 'static,
 ) -> El {
-    el()
-        .key(key)
-        .w(1.0)
-        .min_w(1.0)
-        .h_full()
-        .fill(if active { theme.cyan } else { theme.border })
-        .paint_order(10)
-        .child(
-            el()
-                .key(format!("{key}-handle"))
-                .role("separator")
-                .label(label)
+    let key = key.as_ref();
+    let line = el().key(key);
+    let handle = el()
+        .key(format!("{key}-handle"))
+        .role("separator")
+        .label(label)
+        .fill(Color::TRANSPARENT)
+        .transition(Transition::none());
+    let (line, handle) = match axis {
+        ResizeAxis::Horizontal => (
+            line.w(1.0).min_w(1.0).h_full(),
+            handle
                 .pin(Some(-3.0), Some(0.0), Some(-3.0), Some(0.0))
-                .cursor(Cursor::ResizeEw)
-                .fill(Color::TRANSPARENT)
-                .transition(Transition::none())
-                .on_drag(on_drag)
-                .on_double_press(on_reset),
-        )
+                .cursor(Cursor::ResizeEw),
+        ),
+        ResizeAxis::Vertical => (
+            line.w_full().h(1.0).min_h(1.0),
+            handle
+                .pin(Some(0.0), Some(-3.0), Some(0.0), Some(-3.0))
+                .cursor(Cursor::ResizeNs)
+                .hover(theme.cyan.alpha(0.25)),
+        ),
+    };
+    line.fill(if active { theme.cyan } else { theme.border })
+        .paint_order(10)
+        .child(handle.on_drag(on_drag).on_double_press(on_reset))
+}
+
+fn divider_drag(
+    divider: ActiveDivider,
+    on_drag: impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static,
+) -> impl Fn(&mut AppState, &mut Drag, &mut Tx) {
+    move |s, drag, tx| {
+        match drag.phase {
+            Phase::Down => s.dragging_divider = Some(divider),
+            Phase::Move => {}
+            Phase::Up => s.dragging_divider = None,
+        }
+        on_drag(s, drag, tx);
+    }
 }
