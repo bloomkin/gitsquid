@@ -199,10 +199,10 @@ fn snapshot_view(s: &AppState, history: &FileHistoryState, blame_width: f32, the
 
 pub(super) fn blame_gutter(s: &AppState, blame: &[FileBlameLine], index: usize, width: f32, theme: &Theme) -> El {
     let attribution = blame.get(index).filter(|entry| entry.line.line_no == index + 1);
-    let line = attribution.map(|entry| &entry.line);
+    let line = attribution.map(|entry| &entry.line.commit);
     let starts_group = line.filter(|line| {
         index.checked_sub(1).and_then(|i| blame.get(i))
-            .is_none_or(|previous| previous.line.sha != line.sha)
+            .is_none_or(|previous| previous.line.commit.sha != line.sha)
     });
     let edge = attribution.map_or(theme.border, |entry| {
         // Golden-angle spacing spreads successive commits across the hue range.

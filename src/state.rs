@@ -2044,9 +2044,9 @@ impl AppState {
                 content: Rc::new(FileViewContent::new(file.content)),
                 blame: file.blame.map(|lines| {
                     lines.into_iter().map(|line| {
-                        let color_index = history.blame_colors.get(&line.sha).copied().unwrap_or_else(|| {
+                        let color_index = history.blame_colors.get(&line.commit.sha).copied().unwrap_or_else(|| {
                             let next = history.blame_colors.len();
-                            history.blame_colors.insert(line.sha.clone(), next);
+                            history.blame_colors.insert(line.commit.sha.clone(), next);
                             next
                         });
                         FileBlameLine { line, color_index }

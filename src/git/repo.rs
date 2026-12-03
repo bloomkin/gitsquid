@@ -1,10 +1,11 @@
+use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::graph::compute_graph;
 use super::{
-    BlameLine, BlamedFile, Commit, DiffTarget, FileChange, FileRevision, FileStatus, RefInfo, RefKind,
+    BlameCommit, BlameLine, BlamedFile, Commit, DiffTarget, FileChange, FileRevision, FileStatus, RefInfo, RefKind,
     RemoteEntry, RepoData, StashEntry,
     SubmoduleEntry, SubmoduleState, WorktreeEntry, git_read, take_fields,
 };
@@ -622,31 +623,28 @@ pub fn load_blamed_file(repo: &str, target: &DiffTarget) -> Result<BlamedFile, S
 
 fn parse_blame(raw: &str) -> Vec<BlameLine> {
     let mut lines = Vec::new();
-    let mut commits = HashMap::<&str, BlameLine>::new();
+    let mut commits = HashMap::<&str, Arc<BlameCommit>>::new();
     let mut current = None;
     for line in raw.lines() {
         if line.starts_with('\t') {
             if let Some((sha, line_no)) = current.take() {
-                let mut blame = commits[sha].clone();
-                blame.line_no = line_no;
-                lines.push(blame);
+                lines.push(BlameLine { line_no, commit: Arc::clone(&commits[sha]) });
             }
             continue;
         }
         let Some((field, value)) = line.split_once(' ') else { continue };
         if field.len() >= 40 && field.bytes().all(|b| b.is_ascii_hexdigit()) {
             current = value.split_whitespace().nth(1).and_then(|n| n.parse().ok()).map(|n| (field, n));
-            commits.entry(field).or_insert_with(|| BlameLine {
-                sha: field.into(), author: String::new(), email: String::new(),
-                timestamp: 0, subject: String::new(), line_no: 0,
-            });
+            commits.entry(field).or_insert_with(|| Arc::new(BlameCommit {
+                sha: field.into(), ..Default::default()
+            }));
         } else if let Some((sha, _)) = current {
             let blame = commits.get_mut(sha).expect("blame commit header");
             match field {
-                "author" => blame.author = value.to_string(),
-                "author-mail" => blame.email = value.trim_matches(['<', '>']).to_string(),
-                "author-time" => blame.timestamp = value.parse().unwrap_or(0),
-                "summary" => blame.subject = value.to_string(),
+                "author" => Arc::make_mut(blame).author = value.to_string(),
+                "author-mail" => Arc::make_mut(blame).email = value.trim_matches(['<', '>']).to_string(),
+                "author-time" => Arc::make_mut(blame).timestamp = value.parse().unwrap_or(0),
+                "summary" => Arc::make_mut(blame).subject = value.to_string(),
                 _ => {}
             }
         }

@@ -55,10 +55,10 @@ fn file_history_switches_blamed_revisions_without_leaving_the_original_diff() {
     let snapshot = git::repo::load_blamed_file(repo.path(), &target).unwrap();
     assert_eq!(snapshot.content, staged);
     let blame = snapshot.blame.as_ref().unwrap();
-    assert_eq!(blame[0].subject, "Original file");
-    assert_ne!(blame[1].sha, blame[0].sha);
-    assert_eq!(blame[1].email, blame[0].email);
-    assert_eq!(blame[2].sha, first);
+    assert_eq!(blame[0].commit.subject, "Original file");
+    assert_ne!(blame[1].commit.sha, blame[0].commit.sha);
+    assert_eq!(blame[1].commit.email, blame[0].commit.email);
+    assert_eq!(blame[2].commit.sha, first);
     assert_eq!(blame[3].line_no, 4);
 
     let mut state = AppState::default();

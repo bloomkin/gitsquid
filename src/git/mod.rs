@@ -160,12 +160,17 @@ pub struct RemoteEntry {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlameLine {
+    pub line_no: usize,
+    pub commit: Arc<BlameCommit>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlameCommit {
     pub sha: String,
     pub author: String,
     pub email: String,
     pub timestamp: i64,
     pub subject: String,
-    pub line_no: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
