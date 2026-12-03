@@ -1,15 +1,16 @@
 pub mod providers;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 
-use rune::{AppHandle, Image, ImageCache};
+use rune::{AppHandle, Image, ImageCache, ImageLimits};
 
 use crate::git::RepoData;
 use crate::state::AppState;
@@ -151,94 +152,85 @@ fn looks_like_image(bytes: &[u8]) -> bool {
         || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
 }
 
-pub fn spawn_avatar_worker(handle: AppHandle<AppState>) -> mpsc::Sender<Vec<String>> {
-    let (tx, rx) = mpsc::channel::<Vec<String>>();
-    std::thread::Builder::new()
-        .name("gitsquid-avatars".into())
-        .spawn(move || {
-            let dir = cache_dir();
-            if let Some(d) = &dir {
-                let _ = std::fs::create_dir_all(d);
-            }
-            while let Ok(batch) = rx.recv() {
-                let mut ready = Vec::new();
-                let mut last_update = std::time::Instant::now();
-                for email in batch {
-                    if let Some(bytes) = resolve_avatar_bytes(&email, dir.as_deref()) {
-                        ready.push((email, bytes));
-                    }
-                    if !ready.is_empty()
-                        && (ready.len() >= 8 || last_update.elapsed().as_millis() >= 40)
-                    {
-                        publish_avatars(&handle, std::mem::take(&mut ready));
-                        last_update = std::time::Instant::now();
-                    }
-                }
-                if !ready.is_empty() {
-                    publish_avatars(&handle, ready);
-                }
-            }
-        })
-        .expect("spawn avatar worker");
-    tx
+const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
+const AVATAR_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+const MAX_AUTHORS: usize = 128;
+
+fn read_cache(path: &Path, limit: u64) -> Option<(Vec<u8>, bool)> {
+    let file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if meta.len() > limit {
+        return None;
+    }
+    let fresh = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age < AVATAR_TTL);
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some((bytes, fresh))
 }
 
-fn publish_avatars(handle: &AppHandle<AppState>, batch: Vec<(String, Vec<u8>)>) {
-    handle.update_if(move |s, _| {
-        let mut changed = false;
-        for (email, bytes) in batch {
-            changed |= s.on_avatar_bytes(email, bytes);
-        }
-        changed
-    });
+fn read_image(path: &Path) -> Option<(Vec<u8>, bool)> {
+    read_cache(path, MAX_IMAGE_BYTES).filter(|(bytes, _)| looks_like_image(bytes))
+}
+
+fn write_cache(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(path.parent().expect("cache directory"))?;
+    let tmp = path.with_extension(format!(
+        "{}-{}.tmp",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed),
+    ));
+    let result = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
+fn decode(cache: &ImageCache, bytes: Vec<u8>) -> Option<Image> {
+    let image =
+        cache.load_scaled_with_limits(bytes, 32.0, 2.0, ImageLimits::new().with_max_side(2048));
+    image.wait().ok()?;
+    Some(image)
+}
+
+fn refresh_image(
+    image_cache: &ImageCache,
+    path: Option<&Path>,
+    url: &str,
+) -> Option<(Image, bool)> {
+    if let Some((bytes, true)) = path.and_then(read_image)
+        && let Some(image) = decode(image_cache, bytes)
+    {
+        return Some((image, true));
+    }
+    let bytes = download_image(url)?;
+    let image = decode(image_cache, bytes.clone())?;
+    let on_disk = path.is_some_and(|path| write_cache(path, &bytes).is_ok());
+    Some((image, on_disk))
+}
+
+fn gravatar_url(hash: &str) -> String {
+    format!("https://gravatar.com/avatar/{hash}?s=64&d=robohash")
 }
 
 pub fn resolve_avatar_bytes_sync(email: &str) -> Option<Vec<u8>> {
-    let norm = normalize_email(email);
-    if norm.is_empty() {
+    let email = normalize_email(email);
+    if email.is_empty() {
         return None;
     }
-    let dir = cache_dir();
-    if let Some(d) = &dir {
-        let _ = std::fs::create_dir_all(d);
-    }
-    resolve_avatar_bytes(&norm, dir.as_deref())
-}
-
-fn resolve_avatar_bytes(email: &str, dir: Option<&Path>) -> Option<Vec<u8>> {
-    let hash = gravatar_hash(email);
-    cached_image(email, dir, || {
-        download_image(&format!(
-            "https://gravatar.com/avatar/{hash}?s=64&d=robohash"
-        ))
-    })
-}
-
-fn cached_image(
-    key: &str,
-    dir: Option<&Path>,
-    fetch: impl FnOnce() -> Option<Vec<u8>>,
-) -> Option<Vec<u8>> {
-    let file = dir.map(|dir| dir.join(format!("{}.png", hash_key(key))));
-    if let Some(file) = &file
-        && let Ok(meta) = file.metadata()
-        && meta
-            .modified()
-            .ok()
-            .and_then(|time| time.elapsed().ok())
-            .is_some_and(|age| age < Duration::from_secs(7 * 24 * 3600))
-        && meta.len() <= 2 * 1024 * 1024
-        && let Ok(bytes) = std::fs::read(file)
-        && looks_like_image(&bytes)
-    {
+    let hash = gravatar_hash(&email);
+    let path = cache_dir().map(|dir| dir.join(format!("{hash}.png")));
+    if let Some((bytes, _)) = path.as_deref().and_then(read_image) {
         return Some(bytes);
     }
-    let bytes = fetch()?;
-    if let Some(file) = file {
-        let tmp = file.with_extension(format!("{}.tmp", std::process::id()));
-        if std::fs::write(&tmp, &bytes).is_ok() {
-            let _ = std::fs::rename(tmp, file);
-        }
+    let bytes = download_image(&gravatar_url(&hash))?;
+    if let Some(path) = path {
+        let _ = write_cache(&path, &bytes);
     }
     Some(bytes)
 }
@@ -267,70 +259,95 @@ fn download_image(url: &str) -> Option<Vec<u8>> {
     let bytes = response
         .body_mut()
         .with_config()
-        .limit(2 * 1024 * 1024)
+        .limit(MAX_IMAGE_BYTES)
         .read_to_vec()
         .ok()?;
     looks_like_image(&bytes).then_some(bytes)
 }
 
 #[derive(PartialEq, Eq)]
-struct ProviderRequest {
+struct AvatarRequest {
     repo: String,
     revision: u64,
     lookups: Vec<providers::Lookup>,
     authors: HashMap<String, String>,
+    emails: Vec<String>,
 }
 
-impl ProviderRequest {
+impl AvatarRequest {
     fn new(
         repo: &RepoData,
         integrations: &BTreeMap<String, Option<String>>,
         revision: u64,
-    ) -> Option<Self> {
-        let lookups = providers::lookups(repo, integrations);
-        if lookups.is_empty() {
-            return None;
+    ) -> Self {
+        let mut authors = HashMap::new();
+        let mut emails = Vec::new();
+        let mut seen = HashSet::new();
+        for commit in &repo.commits {
+            if commit.is_wip || commit.stash_index.is_some() {
+                continue;
+            }
+            let email = normalize_email(&commit.author_email);
+            if !email.is_empty() {
+                if seen.insert(email.clone()) {
+                    emails.push(email.clone());
+                }
+                authors.insert(commit.sha.clone(), email);
+            }
         }
-        let authors = repo
-            .commits
-            .iter()
-            .filter(|c| !c.is_wip && c.stash_index.is_none() && !c.author_email.trim().is_empty())
-            .map(|c| (c.sha.clone(), normalize_email(&c.author_email)))
-            .collect();
-        Some(Self {
+        Self {
             repo: repo.path.clone(),
             revision,
-            lookups,
+            lookups: providers::lookups(repo, integrations),
             authors,
-        })
+            emails,
+        }
+    }
+
+    fn same_scope(&self, other: &Self) -> bool {
+        self.repo == other.repo
+            && self.lookups.len() == other.lookups.len()
+            && self
+                .lookups
+                .iter()
+                .zip(&other.lookups)
+                .all(|(a, b)| a.same_project(b))
     }
 }
 
-struct ProviderJob {
-    request: Arc<ProviderRequest>,
+struct AvatarJob {
+    request: Arc<AvatarRequest>,
     cancelled: Arc<AtomicBool>,
+    force_refresh: bool,
+}
+
+impl AvatarJob {
+    fn current(&self) -> bool {
+        !self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn publish(&self, handle: &AppHandle<AppState>, batch: Vec<(String, Image)>) {
+        if batch.is_empty() || !self.current() {
+            return;
+        }
+        let cancelled = self.cancelled.clone();
+        handle
+            .update_if(move |s, _| !cancelled.load(Ordering::Acquire) && s.on_avatar_images(batch));
+    }
 }
 
 #[derive(Default)]
-pub struct ProviderAvatars {
-    worker: Option<mpsc::Sender<ProviderJob>>,
-    active: Option<(ProviderJob, Instant)>,
-    pub images: HashMap<String, Image>,
+pub struct AvatarLoader {
+    worker: Option<mpsc::Sender<AvatarJob>>,
+    active: Option<(AvatarJob, Instant)>,
     pub revision: u64,
 }
 
-impl ProviderAvatars {
-    pub fn has_lookup(&self) -> bool {
-        self.active.is_some()
-    }
-
-    pub fn clear(&mut self) -> bool {
+impl AvatarLoader {
+    pub fn cancel(&mut self) {
         if let Some((job, _)) = self.active.take() {
             job.cancelled.store(true, Ordering::Release);
         }
-        let changed = !self.images.is_empty();
-        self.images.clear();
-        changed
     }
 
     pub fn schedule(
@@ -340,74 +357,164 @@ impl ProviderAvatars {
         handle: &AppHandle<AppState>,
         image_cache: &Arc<ImageCache>,
     ) -> bool {
-        let Some(request) = ProviderRequest::new(repo, integrations, self.revision) else {
-            return self.clear();
-        };
-        if let Some((job, started)) = &self.active
-            && *job.request == request
-        {
-            if started.elapsed() < providers::CACHE_TTL {
-                return false;
-            }
+        let request = AvatarRequest::new(repo, integrations, self.revision);
+        if self.active.as_ref().is_some_and(|(job, started)| {
+            *job.request == request && started.elapsed() < providers::CACHE_TTL
+        }) {
+            return false;
         }
-        let changed = self.clear();
-        let job = ProviderJob {
+        let same_scope = self
+            .active
+            .as_ref()
+            .is_some_and(|(job, _)| job.request.same_scope(&request));
+        let force_refresh = self
+            .active
+            .as_ref()
+            .is_some_and(|(job, _)| job.request.revision != request.revision);
+        self.cancel();
+        let job = AvatarJob {
             request: Arc::new(request),
             cancelled: Arc::new(AtomicBool::new(false)),
+            force_refresh,
         };
         let queue = self
             .worker
-            .get_or_insert_with(|| spawn_provider_worker(handle.clone(), image_cache.clone()));
+            .get_or_insert_with(|| spawn_avatar_workers(handle.clone(), image_cache.clone()));
         if queue
-            .send(ProviderJob {
+            .send(AvatarJob {
                 request: job.request.clone(),
                 cancelled: job.cancelled.clone(),
+                force_refresh,
             })
             .is_ok()
         {
             self.active = Some((job, Instant::now()));
         }
-        changed
+        !same_scope
     }
 }
 
-fn spawn_provider_worker(
+#[derive(Clone, Copy)]
+struct CachedProvider {
+    source: usize,
+    fresh: bool,
+}
+
+#[derive(Default)]
+struct AvatarHits {
+    providers: HashMap<String, CachedProvider>,
+    fresh_gravatars: HashSet<String>,
+}
+
+fn spawn_avatar_workers(
     handle: AppHandle<AppState>,
     image_cache: Arc<ImageCache>,
-) -> mpsc::Sender<ProviderJob> {
-    let (tx, rx) = mpsc::channel::<ProviderJob>();
+) -> mpsc::Sender<AvatarJob> {
+    // Cache reads must stay responsive while a previous repository is waiting on HTTP.
+    let (disk_tx, disk_rx) = mpsc::channel::<AvatarJob>();
+    let (net_tx, net_rx) = mpsc::channel::<(AvatarJob, AvatarHits)>();
+    let dir = cache_dir();
+    let cache_handle = handle.clone();
+    let disk_dir = dir.clone();
+    let disk_images = image_cache.clone();
     std::thread::Builder::new()
-        .name("gitsquid-avatar-providers".into())
+        .name("gitsquid-avatar-cache".into())
         .spawn(move || {
-            let mut resolver = providers::Resolver::new(image_cache);
-            while let Ok(ProviderJob { request, cancelled }) = rx.recv() {
-                resolver.resolve(
-                    request.revision,
-                    &request.lookups,
-                    &request.authors,
-                    || !cancelled.load(Ordering::Acquire),
-                    |batch| {
-                        let cancelled = cancelled.clone();
-                        handle.update_if(move |s, _| {
-                            if cancelled.load(Ordering::Acquire) {
-                                return false;
-                            }
-                            s.on_provider_avatars(batch)
-                        });
-                    },
-                );
-                if !cancelled.load(Ordering::Acquire) {
-                    handle.update_if(move |s, _| {
-                        if !cancelled.load(Ordering::Acquire) {
-                            s.request_gravatar_fallbacks();
-                        }
-                        false
-                    });
+            while let Ok(job) = disk_rx.recv() {
+                if !job.current() {
+                    continue;
+                }
+                let hits = disk_dir.as_deref().map_or_else(AvatarHits::default, |dir| {
+                    load_cached_avatars(dir, &disk_images, &cache_handle, &job)
+                });
+                if job.current() && net_tx.send((job, hits)).is_err() {
+                    break;
                 }
             }
         })
-        .expect("spawn provider avatar worker");
-    tx
+        .expect("spawn avatar cache worker");
+    std::thread::Builder::new()
+        .name("gitsquid-avatar-refresh".into())
+        .spawn(move || {
+            let mut resolver = providers::Resolver::new();
+            while let Ok((job, mut hits)) = net_rx.recv() {
+                if !job.current() {
+                    continue;
+                }
+                resolver.refresh(
+                    dir.as_deref(),
+                    &image_cache,
+                    &handle,
+                    &job,
+                    &mut hits.providers,
+                );
+                refresh_gravatars(dir.as_deref(), &image_cache, &handle, &job, &hits);
+            }
+        })
+        .expect("spawn avatar refresh worker");
+    disk_tx
+}
+
+fn load_cached_avatars(
+    dir: &Path,
+    image_cache: &ImageCache,
+    handle: &AppHandle<AppState>,
+    job: &AvatarJob,
+) -> AvatarHits {
+    let providers =
+        providers::load_cached(dir, image_cache, job, |batch| job.publish(handle, batch));
+    let mut fresh_gravatars = HashSet::new();
+    let mut ready = Vec::new();
+    for email in job
+        .request
+        .emails
+        .iter()
+        .filter(|email| !providers.contains_key(*email))
+        .take(MAX_AUTHORS)
+        .take_while(|_| job.current())
+    {
+        if let Some((bytes, fresh)) = read_image(&dir.join(format!("{}.png", hash_key(email))))
+            && let Some(image) = decode(image_cache, bytes)
+        {
+            if fresh {
+                fresh_gravatars.insert(email.clone());
+            }
+            ready.push((email.clone(), image));
+            if ready.len() >= 8 {
+                job.publish(handle, std::mem::take(&mut ready));
+            }
+        }
+    }
+    job.publish(handle, ready);
+    AvatarHits {
+        providers,
+        fresh_gravatars,
+    }
+}
+
+fn refresh_gravatars(
+    dir: Option<&Path>,
+    image_cache: &ImageCache,
+    handle: &AppHandle<AppState>,
+    job: &AvatarJob,
+    hits: &AvatarHits,
+) {
+    for email in job
+        .request
+        .emails
+        .iter()
+        .filter(|email| !hits.providers.contains_key(*email))
+        .take(MAX_AUTHORS)
+        .filter(|email| !hits.fresh_gravatars.contains(*email))
+        .take_while(|_| job.current())
+    {
+        let hash = hash_key(email);
+        let path = dir.map(|dir| dir.join(format!("{hash}.png")));
+        if let Some((image, _)) = refresh_image(image_cache, path.as_deref(), &gravatar_url(&hash))
+        {
+            job.publish(handle, vec![(email.clone(), image)]);
+        }
+    }
 }
 
 /// Generates a crisp 32x32 geometric pixel-art avatar for deterministic headless scenes.

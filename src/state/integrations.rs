@@ -230,7 +230,7 @@ impl AppState {
             self.config.avatar_integrations.remove(&host);
         }
         self.save_config();
-        self.provider_avatars.revision += 1;
+        self.avatar_loader.revision += 1;
         self.request_missing_avatars();
     }
 }

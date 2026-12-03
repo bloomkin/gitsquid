@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rune::{AppHandle, Image, ImageCache, Live, PointerPress, ScrollPos, TextEdit, Tx};
 
-use crate::avatars::{ProviderAvatars, normalize_email};
+use crate::avatars::{AvatarLoader, normalize_email};
 pub use integrations::{IntegrationEditor, IntegrationRemoval};
 
 use crate::config::{
@@ -540,11 +540,9 @@ pub struct AppState {
 
     pub image_cache: Arc<ImageCache>,
     pub avatar_handle: Option<AppHandle<AppState>>,
-    avatar_worker: Option<mpsc::Sender<Vec<String>>>,
     pub avatars: HashMap<String, Image>,
-    pub avatar_requested: HashSet<String>,
     pub avatar_version: u64,
-    provider_avatars: ProviderAvatars,
+    avatar_loader: AvatarLoader,
 
     pub tab_cache: HashMap<String, CachedTabState>,
     pub tab_drag: Option<TabDragState>,
@@ -633,11 +631,9 @@ impl AppState {
             diff_version: 1,
             image_cache: Arc::new(ImageCache::new(Arc::new(|| {}))),
             avatar_handle: None,
-            avatar_worker: None,
             avatars: HashMap::new(),
-            avatar_requested: HashSet::new(),
             avatar_version: 1,
-            provider_avatars: ProviderAvatars::default(),
+            avatar_loader: AvatarLoader::default(),
             tab_cache: HashMap::new(),
             tab_drag: None,
             tab_rects: Mutex::new(Vec::new()),
@@ -688,72 +684,40 @@ impl AppState {
         if key.is_empty() {
             return None;
         }
-        self.provider_avatars.images.get(&key)
-            .or_else(|| self.avatars.get(&key))
+        self.avatars.get(&key)
     }
 
     pub fn request_missing_avatars(&mut self) {
         let (Some(repo), Some(handle)) = (&self.repo, &self.avatar_handle) else {
             return;
         };
-        if !repo.sidebar_loaded {
-            return;
-        }
-        if self.provider_avatars.schedule(
+        if self.avatar_loader.schedule(
             repo,
             &self.config.avatar_integrations,
             handle,
             &self.image_cache,
         ) {
+            self.clear_avatar_images();
+        }
+    }
+
+    fn clear_avatar_images(&mut self) {
+        if !self.avatars.is_empty() {
+            self.avatars.clear();
             self.avatar_version += 1;
         }
-        if !self.provider_avatars.has_lookup() {
-            self.request_gravatar_fallbacks();
-        }
     }
 
-    pub fn request_gravatar_fallbacks(&mut self) {
-        let (Some(repo), Some(handle)) = (&self.repo, &self.avatar_handle) else {
-            return;
-        };
-        let mut batch = Vec::new();
-        for commit in &repo.commits {
-            if commit.is_wip || commit.stash_index.is_some() {
-                continue;
-            }
-            let email = normalize_email(&commit.author_email);
-            if !email.is_empty()
-                && !self.provider_avatars.images.contains_key(&email)
-                && self.avatar_requested.insert(email.clone())
-            {
-                batch.push(email);
+    pub fn on_avatar_images(&mut self, batch: Vec<(String, Image)>) -> bool {
+        let mut changed = false;
+        for (email, image) in batch {
+            if self.avatars.get(&email).is_none_or(|old| old.id() != image.id()) {
+                self.avatars.insert(email, image);
+                changed = true;
             }
         }
-        if !batch.is_empty() {
-            let worker = self
-                .avatar_worker
-                .get_or_insert_with(|| crate::avatars::spawn_avatar_worker(handle.clone()));
-            let _ = worker.send(batch);
-        }
-    }
-
-    pub fn on_provider_avatars(&mut self, batch: Vec<(String, Image)>) -> bool {
-        if batch.is_empty() {
-            return false;
-        }
-        self.provider_avatars.images.extend(batch);
-        self.avatar_version += 1;
-        true
-    }
-
-    pub fn on_avatar_bytes(&mut self, email: String, bytes: Vec<u8>) -> bool {
-        if self.avatars.len() >= 128 && !self.avatars.contains_key(&email) {
-            return false;
-        }
-        let img = self.image_cache.load_scaled(bytes, 32.0, 2.0);
-        self.avatars.insert(email, img);
-        self.avatar_version += 1;
-        true
+        self.avatar_version += u64::from(changed);
+        changed
     }
 
     pub fn notify(&mut self, text: impl Into<String>, is_error: bool) {
@@ -1262,9 +1226,8 @@ impl AppState {
     }
 
     fn clear_active_inspector(&mut self) {
-        if self.provider_avatars.clear() {
-            self.avatar_version += 1;
-        }
+        self.avatar_loader.cancel();
+        self.clear_avatar_images();
         self.inspector_read.cancel();
         self.diff_read.cancel();
         self.inspector_files.clear();
@@ -1781,7 +1744,6 @@ impl AppState {
     pub fn on_repo_sidebar_loaded(&mut self, epoch: u64, sidebar: crate::git::repo::RepoSidebar) {
         if epoch == self.load_gen && let Some(repo) = &mut self.repo {
             sidebar.apply(repo);
-            self.request_missing_avatars();
         }
     }
 

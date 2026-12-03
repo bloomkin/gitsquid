@@ -769,6 +769,7 @@ fn publish_repo(
  ) -> Option<WatchedRepo> {
     let result = repo::load_repo_graph(repo, max_commits);
     let fingerprint = result.as_ref().ok().map(|data| data.change_fingerprint);
+    let has_remotes = result.as_ref().is_ok_and(|data| !data.remotes.is_empty());
     handle.update(move |s, _| {
         s.on_repo_loaded(epoch, result);
         if fingerprint.is_some() {
@@ -782,7 +783,7 @@ fn publish_repo(
         max_commits,
         epoch,
         fingerprint,
-        has_remotes: false,
+        has_remotes,
         worktrees: Vec::new(),
         last_fetch: std::time::Instant::now(),
     })
@@ -790,7 +791,6 @@ fn publish_repo(
 
 fn publish_sidebar(handle: &AppHandle<AppState>, watch: &mut WatchedRepo) {
     let sidebar = repo::RepoSidebar::load(&watch.repo);
-    watch.has_remotes = !sidebar.remotes.is_empty();
     watch.worktrees = sidebar.worktree_paths().map(crate::config::canonical_repo_path).collect();
     let epoch = watch.epoch;
     handle.update(move |s, _| s.on_repo_sidebar_loaded(epoch, sidebar));

@@ -24,10 +24,12 @@ pub(super) fn load_repo_graph(repo: &str, max_commits: usize) -> Result<RepoData
     let (mut data, mut commits) = std::thread::scope(|scope| {
         let refs = scope.spawn(|| read_refs(repo, REF_DETAILS));
         let stashes = scope.spawn(|| load_stashes(repo));
+        let remotes = scope.spawn(|| load_remotes(repo));
         let status = read_status(repo)?;
         let mut data = RepoData { path: repo.into(), ..Default::default() };
         load_status_into(&status, &mut data);
         data.stashes = stashes.join().unwrap();
+        data.remotes = remotes.join().unwrap();
         let mut commits = load_commits(repo, max_commits.saturating_add(1), data.head_sha.is_some(), &data.stashes)?;
         data.has_more_commits = commits.len() > max_commits;
         commits.truncate(max_commits);
@@ -241,7 +243,6 @@ fn load_status_into(status: &str, data: &mut RepoData) {
 }
 
 pub(crate) struct RepoSidebar {
-    pub remotes: Vec<RemoteEntry>,
     worktrees: Vec<WorktreeEntry>,
     submodules: Vec<SubmoduleEntry>,
 }
@@ -249,10 +250,9 @@ pub(crate) struct RepoSidebar {
 impl RepoSidebar {
     pub(super) fn load(repo: &str) -> Self {
         std::thread::scope(|scope| {
-            let remotes = scope.spawn(|| load_remotes(repo));
             let worktrees = scope.spawn(|| load_worktrees(repo));
             let submodules = load_submodules(repo);
-            Self { remotes: remotes.join().unwrap(), worktrees: worktrees.join().unwrap(), submodules }
+            Self { worktrees: worktrees.join().unwrap(), submodules }
         })
     }
 
@@ -261,7 +261,6 @@ impl RepoSidebar {
     }
 
     pub(crate) fn apply(self, data: &mut RepoData) {
-        data.remotes = self.remotes;
         data.worktrees = self.worktrees;
         data.submodules = self.submodules;
         data.sidebar_loaded = true;
