@@ -106,11 +106,40 @@ jobs:
           gh api --method POST "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
             -f tag_name="$GITHUB_REF_NAME" --jq .body > "$RUNNER_TEMP/release-notes.md"
 
+      - name: Download the previous stable release
+        id: previous
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          previous="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -sr --arg current "$GITHUB_REF_NAME" '
+              def version: ltrimstr("v") | split(".") | map(tonumber);
+              [.[][] | select(.draft == false and .prerelease == false)
+                | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+                | select((.tag_name | version) < ($current | version))]
+              | max_by(.tag_name | version)
+              | .tag_name as $tag
+              | .assets[]?
+              | select(.name == "GitSquid-\($tag | ltrimstr("v"))-arm64.dmg" and .state == "uploaded")
+              | [$tag, .name] | @tsv')"
+          if [[ -z "$previous" ]]; then
+            echo "No previous stable release DMG found. Publishing the full update."
+            exit 0
+          fi
+          IFS=$'\t' read -r previous_tag previous_asset <<< "$previous"
+          previous_dir="$(mktemp -d "$RUNNER_TEMP/gitsquid-previous.XXXXXX")"
+          gh release download "$previous_tag" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$previous_asset" --dir "$previous_dir"
+          printf 'dmg=%s\n' "$previous_dir/$previous_asset" >> "$GITHUB_OUTPUT"
+
       - name: Generate the signed appcast
         id: appcast
         shell: bash
         env:
           DMG: ${{ steps.package.outputs.dmg }}
+          PREVIOUS_DMG: ${{ steps.previous.outputs.dmg }}
           SPARKLE_BIN: ${{ steps.package.outputs.sparkle_bin }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
@@ -120,10 +149,11 @@ jobs:
           cp "$DMG" "$dmg"
           cp "$RUNNER_TEMP/release-notes.md" "${dmg%.dmg}.md"
           packaging/macos/sign-appcast.sh "$SPARKLE_BIN" "$dmg" \
-            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
+            "${GITHUB_REF_NAME#v}" "$PREVIOUS_DMG"
           printf 'dmg=%s\nfeed=%s\n' "$dmg" "$release_dir/appcast.xml" >> "$GITHUB_OUTPUT"
 
-      - name: Publish the DMG and appcast together
+      - name: Publish the release assets together
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -141,5 +171,7 @@ jobs:
             gh release create "$tag" --verify-tag --draft --title "GitSquid ${tag#v}" \
               --notes-file "$RUNNER_TEMP/release-notes.md"
           fi
-          gh release upload "$tag" "$DMG" "$APPCAST" --clobber
+          shopt -s nullglob
+          assets=("$DMG" "$APPCAST" "$(dirname "$APPCAST")/"*.delta)
+          gh release upload "$tag" "${assets[@]}" --clobber
           gh release edit "$tag" --draft=false --latest

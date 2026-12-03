@@ -37,4 +37,6 @@ git tag v0.2.0
 git push origin v0.2.0
 ```
 
-Actions signs and notarizes the DMG, generates a signed appcast, and publishes both assets together. GitSquid shows an **Update available** toolbar button for scheduled discoveries and also offers **Check for Updates…** in the application menu. Users choose when to install and relaunch.
+Actions signs and notarizes the DMG and generates a signed appcast. When the previous stable release has a DMG, Sparkle can generate one delta from that exact archive. Actions applies the delta and verifies the patched app's signature before publishing it with the appcast and full DMG. The full DMG also serves updates from older versions and cases where Sparkle skips the delta.
+
+GitSquid shows an **Update available** toolbar button for scheduled discoveries and also offers **Check for Updates…** in the application menu. Users choose when to install and relaunch.
