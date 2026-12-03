@@ -368,10 +368,6 @@ fn changed_file_row(theme: &'static Theme, file: &FileChange, selected: bool, pl
         .pr(12.0)
         .gap(6.0)
         .fill(if selected { theme.row_selected } else { Color::TRANSPARENT })
-        .border_sides(
-            [0.0, 0.0, 0.0, if selected && theme.selection_edge.a > 0.0 { 1.5 } else { 0.0 }],
-            theme.selection_edge,
-        )
         .hover(if selected { theme.row_selected } else { theme.row_hover })
         .center_y()
         .child(row().w(18.0).center().child(sized_status_glyph(theme, file.status, 1.2)))
@@ -521,11 +517,10 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
         else { None };
     let cta_loading = busy_label.is_some();
     let can_commit = s.tab.commit_amend || has_staged;
-    let busy_border = theme.commit.ready_border.unwrap_or(theme.green);
     let (cta_label, cta_bg, cta_border, cta_fg, cta_hover, cta_action): (
         String, Color, Option<Color>, Color, Option<Color>, Option<fn(&mut AppState)>,
     ) = if let Some(label) = busy_label {
-        (label.into(), theme.commit.busy_bg, Some(busy_border), theme.on_commit, None, None)
+        (label.into(), theme.commit.busy_bg, Some(theme.green), theme.on_commit, None, None)
     } else if can_commit {
         let count = repo.staged.len();
         let label = if s.tab.commit_amend { "Amend previous commit".into() } else {
@@ -533,7 +528,7 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
         };
         let ready = summary_ok && !any_busy;
         let (bg, border, fg) = if summary_ok {
-            (theme.commit_cta, theme.commit.ready_border, theme.on_commit)
+            (theme.commit_cta, None, theme.on_commit)
         } else {
             (theme.commit.waiting_bg, Some(theme.commit.waiting_border), theme.commit.waiting_text)
         };

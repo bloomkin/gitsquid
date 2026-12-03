@@ -8,7 +8,7 @@ use rune_kit::syntax::{Syntax, SyntaxTheme};
 use rune_kit::{Kit, PaletteSeed, Spinner, StateColors, SwitchLook};
 
 use crate::config::ThemeId;
-use palettes::Colors;
+use palettes::ThemeSpec;
 
 /// Converts a 0xRRGGBB sRGB integer to linear Rune color.
 fn rgb(hex: u32) -> Color {
@@ -40,13 +40,13 @@ pub struct Theme {
     pub control_border: Color,
     pub row_hover: Color,
     pub row_selected: Color,
-    pub selection_edge: Color,
     pub branch_active_bg: Color,
     pub branch_active_fg: Color,
     pub text: Color,
     pub text_dim: Color,
     pub text_muted: Color,
     pub text_emphasis: Color,
+    pub text_disabled: Color,
     pub cyan: Color,
     pub cyan_bg: Color,
     pub remote_bg: Color,
@@ -55,12 +55,15 @@ pub struct Theme {
     pub tag_fg: Color,
     pub stash_fg: Color,
     pub accent: Color,
+    pub ui_accent: Color,
     pub green: Color,
     pub commit_cta: Color,
     pub commit_cta_hover: Color,
     pub on_commit: Color,
     pub amber: Color,
     pub red: Color,
+    pub danger_cta: Color,
+    pub danger_cta_hover: Color,
     pub on_danger: Color,
     pub blue: Color,
     pub graph: GraphColors,
@@ -113,7 +116,6 @@ pub struct DiffColors {
 
 pub struct CommitColors {
     pub busy_bg: Color,
-    pub ready_border: Option<Color>,
     pub waiting_bg: Color,
     pub waiting_border: Color,
     pub waiting_text: Color,
@@ -136,127 +138,123 @@ impl Theme {
     }
 
     fn new(id: ThemeId) -> Self {
-        let c = Colors::for_theme(id);
-        let [
-            crust,
-            mantle,
-            base,
-            surface,
-            border,
-            border_strong,
-            text,
-            dim,
-            muted,
-        ] = [
-            c.crust,
-            c.mantle,
-            c.base,
-            c.surface,
-            c.border,
-            c.border_strong,
-            c.text,
-            c.subtext,
-            c.muted,
-        ]
-        .map(rgb);
-        let [accent, cyan, blue, green, yellow, red, orange, pink] = [
-            c.accent, c.cyan, c.blue, c.green, c.yellow, c.red, c.orange, c.pink,
-        ]
-        .map(rgb);
-        let original = id == ThemeId::Original;
-        // The Original theme has explicit colors for roles that the other palettes derive.
-        let color = |themed, original_hex| if original { rgb(original_hex) } else { themed };
-        let dark = text.luminance() > base.luminance();
-        let fill = |hue, bg, ratio, strength| tinted_fill(hue, bg, ratio, dark, strength);
-        let row_selected = fill(accent, base, 1.46, 0.40);
-        let selected_hover = fill(accent, base, 1.58, 0.44);
-        let text_bg = limiting_surface([surface, row_selected, selected_hover], dark);
-        let adjust = |ink, bg, min, max| bound_contrast(ink, bg, dark, min, max);
-        let main_text = if original {
-            text
-        } else {
-            adjust(text, base, 7.0, 13.0)
+        let spec = ThemeSpec::for_theme(id);
+        let inset = rgb(spec.surfaces.inset);
+        let titlebar = rgb(spec.surfaces.titlebar);
+        let tab_active = rgb(spec.surfaces.tab_active);
+        let tab_hover = rgb(spec.surfaces.tab_hover);
+        let toolbar = rgb(spec.surfaces.toolbar);
+        let panel = rgb(spec.surfaces.panel);
+        let canvas = rgb(spec.surfaces.canvas);
+        let elevated = rgb(spec.surfaces.elevated);
+        let minimap = rgb(spec.surfaces.minimap);
+
+        let border = rgb(spec.borders.subtle);
+        let border_strong = rgb(spec.borders.strong);
+        let control_border = rgb(spec.borders.control);
+        let focus = rgb(spec.borders.focus);
+
+        let text = rgb(spec.text.primary);
+        let dim = rgb(spec.text.dim);
+        let muted = rgb(spec.text.muted);
+        let text_emphasis = rgb(spec.text.emphasis);
+        let text_disabled = rgb(spec.text.disabled);
+        let dark = text.luminance() > canvas.luminance();
+
+        let accent = rgb(spec.selection.accent);
+        let ui_accent = rgb(spec.selection.ui_accent);
+        let cyan = rgb(spec.semantic.cyan);
+        let blue = rgb(spec.semantic.blue);
+        let green = rgb(spec.semantic.green);
+        let amber = rgb(spec.semantic.amber);
+        let red = rgb(spec.semantic.red);
+
+        let branch_active_bg = rgb(spec.refs.branch_active_bg);
+        let remote_bg = rgb(spec.refs.remote_bg);
+        let remote_border = rgb(spec.refs.remote_border);
+        let tag_bg = rgb(spec.refs.tag_bg);
+
+        let stage = PatchColors {
+            bg: rgb(spec.stage.bg),
+            border: rgb(spec.stage.border),
+            hover: rgb(spec.stage.hover),
+            spinner: rgb(spec.stage.spinner),
         };
-        let dim = color(adjust(dim, text_bg, 5.2, 7.0), c.subtext);
-        let muted = color(adjust(muted, text_bg, 4.65, 5.2), c.muted);
-        let accent_ink = color(adjust(accent, text_bg, 4.65, 7.0), c.accent);
-        let focus = color(adjust(accent, text_bg, 3.25, 4.5), c.accent);
-        let control_border = color(
-            adjust(
-                border_strong,
-                limiting_surface([surface, mantle], dark),
-                3.05,
-                3.25,
-            ),
-            c.border_strong,
-        );
-        let status = |hue| {
-            let bg = fill(hue, base, 1.17, 0.55);
-            let edge_bg = limiting_surface([bg, surface, row_selected], dark);
-            StateColors {
-                fg: adjust(hue, limiting_surface([bg, text_bg], dark), 4.65, 7.0),
-                bg,
-                border: adjust(hue, edge_bg, 3.15, 3.5),
-                icon: adjust(hue, edge_bg, 3.25, 5.0),
-            }
+        let unstage = PatchColors {
+            bg: rgb(spec.unstage.bg),
+            border: rgb(spec.unstage.border),
+            hover: rgb(spec.unstage.hover),
+            spinner: rgb(spec.unstage.spinner),
         };
-        let success = status(green);
-        let warning = status(yellow);
-        let danger = status(red);
-        let info = status(blue);
-        let head_bg = fill(cyan, base, 1.60, 0.60);
-        let head_mark = color(adjust(cyan, head_bg, 3.35, 4.25), c.cyan);
-        let stash_bg = fill(accent, base, 1.23, 0.55);
-        let add_bg = color(fill(green, base, 1.14, 0.62), 0x193326);
-        let del_bg = color(fill(red, base, 1.14, 0.62), 0x391c22);
-        let add_word = color(fill(green, base, 1.32, 0.70), 0x285a3f);
-        let del_word = color(fill(red, base, 1.32, 0.70), 0x662733);
+
         let mut kit = Kit::from_palette(PaletteSeed {
-            bg: if original { mantle } else { base },
-            fg: main_text,
-            accent: accent_ink,
+            bg: rgb(spec.surfaces.kit_seed_bg),
+            fg: text,
+            accent,
         });
-        kit.c.page = base;
-        kit.c.bg_base = crust;
-        kit.c.bg_deep = color(crust, 0x181c24);
-        kit.c.layer_01 = mantle;
-        kit.c.layer_02 = surface;
-        kit.c.layer_03 = color(border, 0x2f3646);
+        kit.c.page = canvas;
+        kit.c.bg_base = inset;
+        kit.c.bg_deep = titlebar;
+        kit.c.layer_01 = panel;
+        kit.c.layer_02 = elevated;
+        kit.c.layer_03 = rgb(spec.surfaces.layer_03);
+        kit.c.layer_04 = if dark { elevated } else { border };
         kit.c.border_muted = border;
         kit.c.border_base = border;
         kit.c.border_strong = border_strong;
         kit.c.border_focus = focus;
+        kit.c.border_weak = control_border;
+        kit.c.border_hover = control_border;
         kit.c.text_muted = dim;
         kit.c.text_faint = muted;
-        kit.c.surface_float = surface;
-        kit.c.surface_raised = surface;
-        if original {
-            kit.c.hover = Color::WHITE.alpha(0.07);
-            kit.c.pressed = Color::WHITE.alpha(0.13);
-            kit.c.success.fg = green;
-            kit.c.warning.fg = yellow;
-            kit.c.danger.fg = red;
+        kit.c.icon_base = text;
+        kit.c.icon_muted = dim;
+        kit.c.icon_faint = muted;
+        kit.c.surface_float = elevated;
+        kit.c.surface_raised = elevated;
+        kit.c.hover = if dark {
+            Color::WHITE.alpha(0.07)
         } else {
-            kit.c.success = success;
-            kit.c.warning = warning;
-            kit.c.danger = danger;
-            kit.c.info = info;
-            kit.c.icon_base = main_text;
-            kit.c.icon_muted = dim;
-            kit.c.icon_faint = muted;
-            kit.c.border_weak = control_border;
-            kit.c.border_hover = control_border;
-            kit.c.submit_fg = on_fill(accent_ink);
-            kit.c.submit_icon = kit.c.submit_fg;
-        }
+            Color::BLACK.alpha(0.05)
+        };
+        kit.c.pressed = if dark {
+            Color::WHITE.alpha(0.13)
+        } else {
+            Color::BLACK.alpha(0.10)
+        };
+        kit.c.success = StateColors {
+            fg: green,
+            bg: branch_active_bg,
+            border: stage.border,
+            icon: green,
+        };
+        kit.c.warning = StateColors {
+            fg: amber,
+            bg: tag_bg,
+            border: amber,
+            icon: amber,
+        };
+        kit.c.danger = StateColors {
+            fg: red,
+            bg: unstage.bg,
+            border: unstage.border,
+            icon: red,
+        };
+        kit.c.info = StateColors {
+            fg: blue,
+            bg: remote_bg,
+            border: remote_border,
+            icon: blue,
+        };
+        kit.c.submit_fg = on_fill(accent);
+        kit.c.submit_icon = kit.c.submit_fg;
+        kit.c.bg_accent = ui_accent;
+        kit.c.knob_on = on_fill(ui_accent);
+        kit.c.knob = if dark { text } else { Color::WHITE };
         kit.radius.xs = 3.0;
         kit.radius.sm = 4.0;
         kit.radius.md = 6.0;
         kit.radius.lg = 8.0;
-        kit.c.bg_accent = if original { cyan } else { accent_ink };
-        kit.c.knob_on = on_fill(kit.c.bg_accent);
-        kit.c.layer_04 = if dark { surface } else { border };
-        kit.c.knob = if dark { main_text } else { Color::WHITE };
         kit.metrics.switch_look = Some(SwitchLook {
             track_border: 1.0,
             track_border_off: control_border,
@@ -264,163 +262,124 @@ impl Theme {
             ..SwitchLook::flat(&kit)
         });
 
-        let commit_cta = color(
-            fill(green, mantle, if dark { 2.45 } else { 1.55 }, 0.72),
-            0x238636,
-        );
-        let commit_hover = color(
-            fill(green, mantle, if dark { 2.68 } else { 1.73 }, 0.76),
-            0x2ea043,
-        );
-        let commit_border = (!original).then(|| {
-            adjust(
-                green,
-                limiting_surface([mantle, commit_hover], dark),
-                3.2,
-                3.2,
-            )
-        });
-        let on_commit = color(
-            adjust(
-                main_text,
-                limiting_surface([commit_cta, commit_hover], dark),
-                4.7,
-                7.0,
-            ),
-            0xffffff,
-        );
-        let selection_edge = if original { Color::TRANSPARENT } else { focus };
-        let selection_border = adjust(accent, row_selected, 3.2, 4.0);
-        let cyan_text = adjust(cyan, text_bg, 4.65, 7.0);
-        let patch = |role: StateColors, bg, border, hover, spinner| PatchColors {
-            bg: color(role.bg, bg),
-            border: color(role.border, border),
-            hover: color(role.bg.mix(role.border, 0.12), hover),
-            spinner: color(role.fg, spinner),
-        };
-        let syntax = SyntaxTheme::from_kit(&kit);
-        let syntax = if original {
-            syntax
-        } else {
-            readable_syntax(
-                syntax,
-                limiting_surface([base, add_word, del_word], dark),
-                dark,
-            )
-        };
-        let lanes = if original {
-            [
-                0x1cc7d0, 0x2b82ff, 0x2ecc71, 0x9b5de5, 0xff8b00, 0xec4899, 0xeab308, 0x14b8a6,
-            ]
-            .map(rgb)
-        } else {
-            [cyan, blue, green, accent, orange, pink, yellow, red]
-                .map(|color| adjust(color, base, 4.0, 6.2))
-        };
+        let add_mark = rgb(spec.diff.add_mark).alpha(spec.diff.add_mark_alpha);
+        let del_mark = rgb(spec.diff.del_mark).alpha(spec.diff.del_mark_alpha);
+        let mut syntax = SyntaxTheme::from_kit(&kit);
+        if let Some(syn) = spec.syntax {
+            use Syntax::*;
+            for (kind, hex) in [
+                (Keyword, syn.keyword),
+                (String, syn.string),
+                (Number, syn.number),
+                (Comment, syn.comment),
+                (Type, syn.type_),
+                (Function, syn.function),
+                (Property, syn.property),
+                (Punctuation, syn.punctuation),
+                (Operator, syn.operator),
+                (Variable, syn.variable),
+                (Parameter, syn.variable),
+                (Attribute, syn.attribute),
+                (Regex, syn.regex),
+                (Heading, syn.heading),
+                (Link, syn.link),
+            ] {
+                syntax = syntax.with(kind, rgb(hex));
+            }
+            syntax = syntax
+                .with(Inserted, rgb(spec.diff.add_mark))
+                .with(Deleted, rgb(spec.diff.del_mark));
+        }
+
         Self {
             kit,
-            panel: mantle,
-            canvas: base,
-            inset: crust,
-            elevated: surface,
+            titlebar,
+            tab_active,
+            tab_hover,
+            toolbar,
+            panel,
+            canvas,
+            inset,
+            elevated,
             border,
             border_strong,
             control_border,
-            text: main_text,
+            row_hover: rgb(spec.selection.row_hover),
+            row_selected: rgb(spec.selection.row_selected),
+            branch_active_bg,
+            branch_active_fg: rgb(spec.refs.branch_active_fg),
+            text,
             text_dim: dim,
             text_muted: muted,
-            commit_cta,
-            on_commit,
-            titlebar: color(crust, 0x181c24),
-            tab_active: color(surface, 0x262b36),
-            tab_hover: color(mantle, 0x202530),
-            toolbar: color(mantle, 0x212631),
-            row_hover: color(fill(accent, base, 1.13, 0.16), 0x212733),
-            row_selected: color(row_selected, 0x1f3a4d),
-            selection_edge,
-            branch_active_bg: color(success.bg, 0x1b3329),
-            branch_active_fg: color(success.fg, 0x4ade80),
-            text_emphasis: color(main_text, 0xffffff),
-            cyan: color(cyan_text, c.cyan),
-            cyan_bg: color(head_bg, 0x1a5c6c),
-            remote_bg: color(info.bg, 0x213440),
-            remote_fg: color(info.fg, 0x9cd0e0),
-            tag_bg: color(warning.bg, 0x422d12),
-            tag_fg: color(warning.fg, 0xfbbf24),
-            stash_fg: color(adjust(accent, stash_bg, 4.65, 7.0), 0xc084fc),
-            accent: accent_ink,
-            green: color(success.fg, c.green),
-            commit_cta_hover: commit_hover,
-            amber: color(warning.fg, c.yellow),
-            red: color(danger.fg, c.red),
-            on_danger: color(on_fill(danger.fg), 0xffffff),
-            blue: color(info.fg, c.blue),
+            text_emphasis,
+            text_disabled,
+            cyan,
+            cyan_bg: rgb(spec.refs.head_bg),
+            remote_bg,
+            remote_fg: rgb(spec.refs.remote_fg),
+            tag_bg,
+            tag_fg: rgb(spec.refs.tag_fg),
+            stash_fg: rgb(spec.refs.stash_fg),
+            accent,
+            ui_accent,
+            green,
+            commit_cta: rgb(spec.commit.cta),
+            commit_cta_hover: rgb(spec.commit.cta_hover),
+            on_commit: rgb(spec.commit.on_commit),
+            amber,
+            red,
+            danger_cta: rgb(spec.semantic.danger_cta),
+            danger_cta_hover: rgb(spec.semantic.danger_cta_hover),
+            on_danger: rgb(spec.semantic.on_danger),
+            blue,
             graph: GraphColors {
-                search_bg: color(row_selected, 0x3a5a8c),
-                search_border: color(selection_border, 0x4f74ad),
-                search_icon: color(text, 0xdbeafe),
-                search_field: color(crust, 0x2a436b),
-                search_focus: color(focus, 0x7cb3ff),
-                search_field_border: color(selection_border, 0x4c6fa6),
-                message_selected: color(row_selected, 0x1e324a),
-                message_text: color(dim, 0xcbd5e1),
-                message_body: color(muted, 0x6d7787),
-                wip_input: color(crust, 0x1b2430),
-                wip_chip: color(text, 0xdce2ec),
-                head_border: color(adjust(cyan, head_bg, 3.2, 3.6), 0x2890a4),
-                head_mark,
-                head_text: color(adjust(main_text, head_bg, 4.65, 8.0), 0xffffff),
-                ribbon_opacity: if original {
-                    [0.08, 0.28]
-                } else {
-                    [0.045, 0.16]
-                },
-                ref_text: color(text, 0xdce2ec),
-                remote_border: color(info.bg, 0x335364),
-                overflow_badge: color(surface, 0x2b323e),
+                search_bg: rgb(spec.search.bg),
+                search_border: rgb(spec.search.border),
+                search_icon: rgb(spec.search.icon),
+                search_field: rgb(spec.search.field),
+                search_focus: rgb(spec.search.focus),
+                search_field_border: rgb(spec.search.field_border),
+                message_selected: rgb(spec.selection.message_selected),
+                message_text: rgb(spec.text.message),
+                message_body: rgb(spec.text.message_body),
+                wip_input: rgb(spec.graph.wip_input),
+                wip_chip: rgb(spec.text.wip_chip),
+                head_border: rgb(spec.refs.head_border),
+                head_mark: rgb(spec.refs.head_mark),
+                head_text: rgb(spec.refs.head_text),
+                ribbon_opacity: spec.graph.ribbon_opacity,
+                ref_text: rgb(spec.text.ref_text),
+                remote_border,
+                overflow_badge: rgb(spec.refs.overflow_badge),
             },
             diff: DiffColors {
-                control: color(mantle, 0x1b1f29),
-                selected: color(row_selected, 0x283c5c),
-                selected_hover: color(selected_hover, 0x314a70),
-                selected_border: color(selection_border, 0x3f5e8c),
-                header_text: color(dim, 0xcbd5e1),
-                minimap: color(crust, 0x161920),
-                minimap_delete: color(danger.fg, 0xe05252),
+                control: rgb(spec.diff.control),
+                selected: rgb(spec.selection.diff_selected),
+                selected_hover: rgb(spec.selection.diff_selected_hover),
+                selected_border: rgb(spec.selection.diff_selected_border),
+                header_text: rgb(spec.diff.header_text),
+                minimap,
+                minimap_delete: rgb(spec.diff.minimap_delete),
                 syntax,
-                add_mark: if original {
-                    green.alpha(0.85)
-                } else {
-                    adjust(green, add_bg, 4.65, 6.0)
-                },
-                del_mark: if original {
-                    red.alpha(0.85)
-                } else {
-                    adjust(red, del_bg, 4.65, 6.0)
-                },
-                add_bg,
-                add_word,
-                del_bg,
-                del_word,
+                add_mark,
+                del_mark,
+                add_bg: rgb(spec.diff.add_bg),
+                add_word: rgb(spec.diff.add_word),
+                del_bg: rgb(spec.diff.del_bg),
+                del_word: rgb(spec.diff.del_word),
             },
             commit: CommitColors {
-                busy_bg: color(commit_cta, 0x1f6f3b),
-                ready_border: commit_border,
-                waiting_bg: color(success.bg, 0x1f3a29),
-                waiting_border: color(success.border, 0x2d5a3d),
-                waiting_text: color(muted, 0x7ca98a),
-                waiting_hover: color(fill(green, base, 1.30, 0.60), 0x264833),
+                busy_bg: rgb(spec.commit.busy_bg),
+                waiting_bg: rgb(spec.commit.waiting_bg),
+                waiting_border: rgb(spec.commit.waiting_border),
+                waiting_text: rgb(spec.commit.waiting_text),
+                waiting_hover: rgb(spec.commit.waiting_hover),
             },
-            stage: patch(success, 0x283e32, 0x48a854, 0x324f3f, c.green),
-            unstage: patch(danger, 0x442a2e, 0xd94b4b, 0x56353a, c.red),
-            patch_text: color(main_text, 0xdce2eb),
-            authors: if original {
-                [0x1e4d40, 0x1f3b5c, 0x4a295c, 0x52341b, 0x1c4a5c, 0x4c243b].map(rgb)
-            } else {
-                [lanes[0], lanes[1], lanes[3], lanes[4], lanes[2], lanes[5]]
-                    .map(|lane| fill(lane, base, 1.20, 0.60))
-            },
-            lanes,
+            stage,
+            unstage,
+            patch_text: rgb(spec.text.patch),
+            authors: spec.graph.authors.map(rgb),
+            lanes: spec.graph.lanes.map(rgb),
         }
     }
 
@@ -429,11 +388,7 @@ impl Theme {
     }
 
     pub fn ui_accent(&self) -> Color {
-        if self.selection_edge.a > 0.0 {
-            self.accent
-        } else {
-            self.cyan
-        }
+        self.ui_accent
     }
 
     pub fn contrast_ink(bg: Color) -> Color {
@@ -534,80 +489,6 @@ fn on_fill(bg: Color) -> Color {
     }
 }
 
-// Tone adjustments mix in linear light so the desired luminance is exact. Mixing with
-// black or white keeps the source hue instead of pulling status colors toward the text hue.
-fn at_luminance(color: Color, target: f32) -> Color {
-    let source = color.luminance();
-    let target = target.clamp(0.0, 1.0);
-    if target < source {
-        color.mix(Color::BLACK, 1.0 - target / source)
-    } else if target > source {
-        color.mix(Color::WHITE, (target - source) / (1.0 - source))
-    } else {
-        color
-    }
-}
-
-fn contrast_luminance(bg: Color, ratio: f32, brighter: bool) -> f32 {
-    let base = bg.luminance() + 0.05;
-    if brighter {
-        base * ratio - 0.05
-    } else {
-        base / ratio - 0.05
-    }
-}
-
-fn bound_contrast(ink: Color, bg: Color, brighter: bool, min: f32, max: f32) -> Color {
-    let min_l = contrast_luminance(bg, min, brighter);
-    let max_l = contrast_luminance(bg, max, brighter);
-    at_luminance(
-        ink,
-        ink.luminance().clamp(min_l.min(max_l), min_l.max(max_l)),
-    )
-}
-
-fn tinted_fill(hue: Color, bg: Color, ratio: f32, brighter: bool, strength: f32) -> Color {
-    let target = contrast_luminance(bg, ratio, brighter);
-    at_luminance(bg, target).mix(at_luminance(hue, target), strength)
-}
-
-fn limiting_surface<const N: usize>(surfaces: [Color; N], dark: bool) -> Color {
-    let ink = if dark { Color::WHITE } else { Color::BLACK };
-    surfaces
-        .into_iter()
-        .min_by(|a, b| contrast(ink, *a).total_cmp(&contrast(ink, *b)))
-        .expect("at least one surface")
-}
-
-fn readable_syntax(mut syntax: SyntaxTheme, bg: Color, dark: bool) -> SyntaxTheme {
-    use Syntax::*;
-    for kind in [
-        Keyword,
-        String,
-        Number,
-        Comment,
-        Type,
-        Function,
-        Property,
-        Punctuation,
-        Inserted,
-        Deleted,
-        Parameter,
-        Heading,
-        Link,
-        Operator,
-        Regex,
-        Attribute,
-        Variable,
-    ] {
-        syntax = syntax.with(
-            kind,
-            bound_contrast(syntax.color(kind), bg, dark, 4.65, 8.5),
-        );
-    }
-    syntax
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,37 +500,59 @@ mod tests {
             .filter(|id| *id != ThemeId::Original)
         {
             let theme = Theme::get(id);
-            let check = |ink, fill, min| {
+            let check = |label: &str, ink, fill, min| {
                 let ratio = contrast(ink, fill);
-                assert!(ratio >= min, "{id:?}: {ratio:.2} is below {min:.2}");
+                assert!(ratio >= min, "{id:?} {label}: {ratio:.2} is below {min:.2}");
             };
-            for fill in [theme.commit_cta, theme.commit_cta_hover] {
-                check(theme.on_commit, fill, 4.5);
-                assert!(
-                    contrast(fill, theme.panel) < 3.0,
-                    "{id:?}: commit fill is too strong"
-                );
+            check("text/canvas", theme.text, theme.canvas, 7.0);
+            check("text/panel", theme.text, theme.panel, 7.0);
+            check("text_dim/panel", theme.text_dim, theme.panel, 5.0);
+            check("text_muted/panel", theme.text_muted, theme.panel, 4.5);
+            check("text_muted/elevated", theme.text_muted, theme.elevated, 4.5);
+            check("text_muted/row_selected", theme.text_muted, theme.row_selected, 4.5);
+            check("text_disabled/toolbar", theme.text_disabled, theme.toolbar, 3.0);
+            check("control_border/panel", theme.control_border, theme.panel, 3.0);
+            check("control_border/elevated", theme.control_border, theme.elevated, 3.0);
+            check("head_text/cyan_bg", theme.graph.head_text, theme.cyan_bg, 4.5);
+            check("head_mark/cyan_bg", theme.graph.head_mark, theme.cyan_bg, 3.0);
+            check("branch_active", theme.branch_active_fg, theme.branch_active_bg, 4.5);
+            check("remote", theme.remote_fg, theme.remote_bg, 4.5);
+            check("tag", theme.tag_fg, theme.tag_bg, 4.5);
+            check("commit_cta", theme.on_commit, theme.commit_cta, 4.5);
+            check("commit_cta_hover", theme.on_commit, theme.commit_cta_hover, 4.5);
+            check("commit_waiting", theme.commit.waiting_text, theme.commit.waiting_bg, 4.5);
+            check("danger_cta", theme.on_danger, theme.danger_cta, 4.5);
+            check("danger_cta_hover", theme.on_danger, theme.danger_cta_hover, 4.5);
+            check("add_mark/add_bg", theme.diff.add_mark, theme.diff.add_bg, 4.5);
+            check("del_mark/del_bg", theme.diff.del_mark, theme.diff.del_bg, 4.5);
+
+            for (idx, lane) in theme.lanes.into_iter().enumerate() {
+                check(&format!("lane[{idx}]/canvas"), lane, theme.canvas, 4.5);
             }
-            check(theme.commit.ready_border.unwrap(), theme.panel, 3.0);
-            check(theme.graph.head_text, theme.cyan_bg, 4.5);
-            check(theme.graph.head_mark, theme.cyan_bg, 3.0);
-            check(theme.selection_edge, theme.row_selected, 3.0);
-            check(theme.control_border, theme.elevated, 3.0);
-            check(theme.text_muted, theme.elevated, 4.5);
-            for lane in theme.lanes {
-                assert!(
-                    (3.9..=6.3).contains(&contrast(lane, theme.canvas)),
-                    "{id:?}: graph lane contrast"
-                );
+            for (idx, author) in theme.authors.into_iter().enumerate() {
+                check(&format!("author[{idx}]"), theme.text_emphasis, author, 4.5);
             }
-            for fill in [theme.diff.add_word, theme.diff.del_word] {
+            for (bg_name, fill) in [
+                ("add_word", theme.diff.add_word),
+                ("del_word", theme.diff.del_word),
+                ("canvas", theme.canvas),
+            ] {
                 for kind in [
-                    Syntax::String,
-                    Syntax::Comment,
                     Syntax::Keyword,
+                    Syntax::String,
+                    Syntax::Number,
+                    Syntax::Comment,
+                    Syntax::Type,
+                    Syntax::Function,
+                    Syntax::Property,
                     Syntax::Variable,
                 ] {
-                    check(theme.diff.syntax.color(kind), fill, 4.5);
+                    check(
+                        &format!("syntax.{kind:?}/{bg_name}"),
+                        theme.diff.syntax.color(kind),
+                        fill,
+                        4.5,
+                    );
                 }
             }
         }

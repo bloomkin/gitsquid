@@ -456,13 +456,7 @@ fn segmented_group(theme: &'static Theme, items: impl IntoIterator<Item = El>) -
 }
 
 fn diff_segment(theme: &Theme, key: &'static str, active: bool) -> El {
-    let edge = if active && theme.selection_edge.a > 0.0 {
-        1.5
-    } else {
-        0.0
-    };
     super::segmented_choice(key, active, theme.diff.selected)
-        .border_sides([0.0, 0.0, edge, 0.0], theme.selection_edge)
         .hover(if active {
             theme.diff.selected_hover
         } else {

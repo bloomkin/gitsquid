@@ -323,12 +323,15 @@ fn fixture_state(with_wip: bool, bind_profile: bool) -> AppState {
         },
     ];
 
-    let config = AppConfig {
+    let mut config = AppConfig {
         profiles,
         repo_profiles,
         groups,
         ..AppConfig::default()
     };
+    if let Some(theme) = theme_from_env() {
+        config.settings.theme = theme;
+    }
 
     let c_top = "8f3fa5f6ffcd67b1";
     let c_2 = "ae2dc55f38f4354f";
@@ -746,6 +749,9 @@ fn theme_from_env() -> Option<config::ThemeId> {
         "frappe" => config::ThemeId::CatppuccinFrappe,
         "macchiato" => config::ThemeId::CatppuccinMacchiato,
         "mocha" => config::ThemeId::CatppuccinMocha,
+        "abyssal" | "abyssal-ink" => config::ThemeId::AbyssalInk,
+        "carbon" | "carbon-studio" => config::ThemeId::CarbonStudio,
+        "drafting" | "drafting-paper" | "paper" => config::ThemeId::DraftingPaper,
         _ => config::ThemeId::Original,
     })
 }

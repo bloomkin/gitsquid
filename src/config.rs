@@ -151,19 +151,28 @@ pub enum ThemeId {
     CatppuccinMocha,
     #[default]
     Original,
+    AbyssalInk,
+    CarbonStudio,
+    DraftingPaper,
 }
 
 impl ThemeId {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::CatppuccinLatte,
         Self::CatppuccinFrappe,
         Self::CatppuccinMacchiato,
         Self::CatppuccinMocha,
         Self::Original,
+        Self::AbyssalInk,
+        Self::CarbonStudio,
+        Self::DraftingPaper,
     ];
 
-    pub const DISPLAY_ORDER: [Self; 5] = [
+    pub const DISPLAY_ORDER: [Self; 8] = [
         Self::Original,
+        Self::AbyssalInk,
+        Self::CarbonStudio,
+        Self::DraftingPaper,
         Self::CatppuccinMocha,
         Self::CatppuccinMacchiato,
         Self::CatppuccinFrappe,
@@ -181,12 +190,15 @@ impl ThemeId {
             Self::CatppuccinMacchiato => "Catppuccin Macchiato",
             Self::CatppuccinMocha => "Catppuccin Mocha",
             Self::Original => "Original",
+            Self::AbyssalInk => "Abyssal Ink",
+            Self::CarbonStudio => "Carbon Studio",
+            Self::DraftingPaper => "Drafting Paper",
         }
     }
 
     pub fn color_scheme(self) -> rune::ColorScheme {
         match self {
-            Self::CatppuccinLatte => rune::ColorScheme::Light,
+            Self::CatppuccinLatte | Self::DraftingPaper => rune::ColorScheme::Light,
             _ => rune::ColorScheme::Dark,
         }
     }

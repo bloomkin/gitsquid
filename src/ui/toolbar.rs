@@ -39,7 +39,7 @@ fn toolbar_btn(
     let fg = if loading {
         theme.cyan
     } else if !enabled {
-        theme.text_muted.alpha(0.45)
+        theme.text_disabled
     } else if active {
         theme.cyan
     } else {
@@ -48,7 +48,7 @@ fn toolbar_btn(
     let lbl_fg = if lit {
         theme.cyan
     } else if !enabled {
-        theme.text_muted.alpha(0.45)
+        theme.text_disabled
     } else {
         theme.text_dim
     };

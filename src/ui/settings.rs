@@ -303,20 +303,13 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
         .role("radiogroup")
         .label("Theme")
         .gap(10.0)
-        .child(
+        .children(ThemeId::DISPLAY_ORDER.chunks(3).map(|chunk| {
             row().w_full().gap(10.0).children(
-                ThemeId::DISPLAY_ORDER[..3]
+                chunk
                     .iter()
                     .map(|&id| theme_swatch_card(theme, id, s.config.settings.theme == id)),
-            ),
-        )
-        .child(
-            row().w_full().gap(10.0).children(
-                ThemeId::DISPLAY_ORDER[3..]
-                    .iter()
-                    .map(|&id| theme_swatch_card(theme, id, s.config.settings.theme == id)),
-            ),
-        );
+            )
+        }));
 
     let mut appearance = col()
         .w_full()
@@ -470,7 +463,7 @@ fn theme_swatch_card(theme: &'static Theme, id: ThemeId, active: bool) -> El {
                 .radius(2.0)
                 .fill(p.tab_active)
                 .center_y()
-                .child(row().size(2.5, 2.5).radius(1.25).fill(p.cyan))
+                .child(row().size(2.5, 2.5).radius(1.25).fill(p.ui_accent()))
                 .child(row().grow(1.0).h(2.0).radius(1.0).fill(p.text.alpha(0.65))),
         );
 
@@ -518,7 +511,7 @@ fn theme_swatch_card(theme: &'static Theme, id: ThemeId, active: bool) -> El {
                 .gap(5.0)
                 .center_y()
                 .child(row().size(4.5, 4.5).radius(2.25).fill(p.lane_color(1)))
-                .child(row().w(34.0).h(2.5).radius(1.25).fill(p.cyan)),
+                .child(row().w(34.0).h(2.5).radius(1.25).fill(p.ui_accent())),
         )
         .child(graph_row(p.lane_color(2), 40.0, p.text_muted.alpha(0.55)));
 
@@ -1792,7 +1785,7 @@ pub(super) fn action_btn(
     let (fill, hover, foreground) = if positive {
         (theme.commit_cta, theme.commit_cta_hover, theme.on_commit)
     } else {
-        (theme.red, theme.red.alpha(0.85), theme.on_danger)
+        (theme.danger_cta, theme.danger_cta_hover, theme.on_danger)
     };
     row().key(key).radius(4.0).fill(fill).hover(hover).center()
         .child(text(label).font(ui_font(font_size, 600.0)).color(foreground))
