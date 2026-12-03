@@ -43,6 +43,7 @@ rm -rf "$app"
 mkdir -p "$app/Contents/"{MacOS,Resources,Frameworks}
 install -m 755 target/release/gitsquid "$app/Contents/MacOS/gitsquid"
 cp assets/icons/gitsquid-dark.icns "$app/Contents/Resources/gitsquid.icns"
+cp assets/fonts/Inter-OFL.txt "$app/Contents/Resources/"
 cp "$sparkle_dir/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 plist="$app/Contents/Info.plist"
 cp packaging/macos/Info.plist "$plist"

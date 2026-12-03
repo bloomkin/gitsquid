@@ -19,6 +19,8 @@ fn main() {
     disable_text_input_autofill();
 
     let spec = AppSpec {
+        fonts: &[include_bytes!("../assets/fonts/InterVariable-Text.ttf")],
+        families: ("Inter Variable", "ui-monospace"),
         scenes: scenes::SCENES,
         setup: Some(setup_waker),
         on_key: Some(on_key),

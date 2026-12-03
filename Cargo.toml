@@ -7,7 +7,6 @@ license = "MIT"
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "1d1c8db42576e1d352aab1a1ff7fa18e7a9795d1", default-features = false, features = [
     "accessibility",
-    "embedded-fonts",
     "hunspell",
     "metal-backend",
     "native-file-dialog",
