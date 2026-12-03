@@ -1324,7 +1324,6 @@ mod tests {
             assert!(rt.presented("graph-drop-commit-highlight").is_none());
             assert!(rt.presented("graph-drop-ref-highlight").is_none());
             rt.pointer_move(a, b);
-            rt.frame(FRAME);
             rt.pointer_up(a, b);
             rt.frame(FRAME);
             assert!(rt.state.graph_branch_drag.is_none());
@@ -1360,6 +1359,77 @@ mod tests {
             Some(ModalState::ResetConfirm { branch_drop: Some(ref reset), .. }) if reset == &drop
         ));
         assert!(requests.try_recv().is_err());
+    }
+
+    #[test]
+    fn dragging_other_graph_refs_onto_the_checked_out_branch() {
+        let mut rt = runtime(fixture_state(false, true));
+        rt.on_key = Some(on_key);
+        rt.frame(FRAME);
+
+        for (key, name) in [
+            ("branch-ref-refs/heads/master", "master"),
+            ("branch-ref-refs/remotes/origin/staging", "origin/staging"),
+            ("graph-listed-refs/tags/v1.4.0", "v1.4.0"),
+        ] {
+            if name == "v1.4.0" {
+                let (x, y) = rt.find("graph-ref-more-ab1b7f9c3d656651").unwrap();
+                rt.pointer_move(x, y);
+                rt.frame(0.3);
+                rt.frame(FRAME);
+            }
+            let (x, y) = rt.find(key).unwrap();
+            let (a, b) = rt.find("branch-ref-refs/heads/staging").unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_move(a, b);
+            rt.frame(FRAME);
+            assert!(rt.presented("graph-branch-drag-label").is_some());
+            assert!(rt.presented("graph-drop-ref-highlight").is_some());
+            rt.pointer_up(a, b);
+            rt.frame(FRAME);
+            assert!(matches!(
+                rt.state.context_menu.as_ref().map(|menu| &menu.target),
+                Some(ContextTarget::BranchDrop { drop, .. })
+                    if drop.source.name == "staging" && drop.target_label() == name
+            ));
+            press(&mut rt, Key::Escape);
+        }
+    }
+
+    #[test]
+    fn dragging_a_head_label_from_its_expanded_ref_list() {
+        let mut state = fixture_state(false, true);
+        let repo = state.repo.as_mut().unwrap();
+        let remote = repo.refs.iter_mut().find(|r| r.full_name == "refs/remotes/origin/staging").unwrap();
+        remote.target_sha.clone_from(repo.head_sha.as_ref().unwrap());
+        let tag = repo.refs.iter_mut().find(|r| r.kind == RefKind::Tag).unwrap();
+        tag.target_sha.clone_from(repo.head_sha.as_ref().unwrap());
+        repo.graph = compute_graph(&repo.commits, &repo.refs, repo.commits[0].timestamp);
+        let mut rt = runtime(state);
+        rt.frame(FRAME);
+
+        let (x, y) = rt.find("branch-ref-refs/heads/staging").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.3);
+        rt.frame(FRAME);
+        let (x, y) = rt.find("graph-listed-refs/heads/staging").unwrap();
+        let (a, b) = rt.find("graph-folded-refs/remotes/origin/master").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(FRAME);
+        rt.pointer_down(x, y);
+        rt.frame(FRAME);
+        rt.pointer_move(a, b);
+        rt.frame(FRAME);
+        assert!(rt.presented("graph-branch-drag-label").is_some());
+        assert!(rt.presented("graph-drop-ref-highlight").is_some());
+        rt.pointer_up(a, b);
+        rt.frame(FRAME);
+        assert!(matches!(
+            rt.state.context_menu.as_ref().map(|menu| &menu.target),
+            Some(ContextTarget::BranchDrop { drop, .. })
+                if drop.source.name == "staging" && drop.target_label() == "origin/master"
+        ));
     }
 
     #[test]

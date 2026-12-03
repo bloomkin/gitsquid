@@ -3,13 +3,13 @@ use std::time::Duration;
 
 use rune::{
     Align, Color, Cursor, Cx, Drag, El, GrowthSpec, Image, Key, KeyEvent, LineCap, Live, Path, Phase,
-    Pick, Picked, PointerPress, ScrollSpec, Shape, Side, TextEdit,
+    PointerPress, ScrollSpec, Shape, Side, TextEdit,
     Tx, canvas, col, el, icon, row, text,
 };
 use rune_kit::{Placement, ScrollBar, TextInput, popover};
 
 use crate::git::graph::{GraphNodeKind, GraphRow};
-use crate::git::{BranchDrop, Commit, FileStatus, GitOpRequest, RefInfo, RefKind, RepoData, ResetMode};
+use crate::git::{BranchDrop, Commit, FileStatus, GitOpRequest, RefInfo, RefKind, ResetMode};
 use crate::state::{
     AppState, CenterView, ContextMenuState, ContextTarget, GraphBranchDrag, GraphDropTarget, ModalState,
 };
@@ -86,73 +86,102 @@ fn ref_label_text(reference: &RefInfo, color: Color) -> El {
         .min_w(0.0)
 }
 
-fn branch_drop_hit<'a>(
-    repo: &'a RepoData,
-    source: &RefInfo,
-    hits: &[Picked],
-) -> Option<(GraphDropTarget, Option<&'a RefInfo>)> {
-    let (key, sha, reference) = hits.iter().filter_map(Picked::key).find_map(|key| {
-        if let Some(sha) = key.strip_prefix("gr-") {
-            return Some((None, sha, None));
+fn observe_branch_drop_target(el: El, sha: &str, label_key: Option<&str>) -> El {
+    let target = GraphDropTarget {
+        sha: sha.to_owned(),
+        label_key: label_key.map(str::to_owned),
+    };
+    el.on_pointer_move_local(move |s: &mut AppState, _, tx| {
+        if let Some(drag) = &mut s.graph_branch_drag
+            && drag.source.target_sha != target.sha
+            && (drag.source.is_head || s.repo.as_ref()
+                .is_some_and(|repo| repo.head_sha.as_deref() == Some(target.sha.as_str())
+                    && repo.head_branch.is_some()))
+            && drag.pointer_target.as_ref().is_none_or(|previous| {
+                previous.label_key.is_none()
+                    || target.label_key.as_deref().is_some_and(|key| key.starts_with("graph-folded-"))
+            })
+        {
+            drag.pointer_target = Some(target.clone());
         }
-        let name = ["branch-ref-", "graph-listed-", "graph-folded-"].into_iter()
-            .find_map(|prefix| key.strip_prefix(prefix))?;
-        let reference = repo.refs.iter().find(|reference| reference.full_name == name)?;
-        Some((Some(key), reference.target_sha.as_str(), Some(reference)))
-    })?;
-    let commit = repo.commit_by_sha(sha)?;
-    if source.target_sha == sha || commit.is_wip || commit.stash_index.is_some() {
-        return None;
-    }
-    Some((GraphDropTarget { sha: sha.to_owned(), label_key: key.map(str::to_owned) }, reference))
+        tx.live_only();
+    })
 }
 
 fn with_branch_drag(pill: El, reference: &RefInfo) -> El {
-    if reference.kind != RefKind::LocalBranch || !reference.is_head {
-        return pill;
-    }
     let source = reference.clone();
     pill.cursor(Cursor::Grab).on_drag(move |s: &mut AppState, drag: &mut Drag, tx: &mut Tx| {
         let [x, y] = drag.window_point();
         match drag.phase {
+            Phase::Down if !s.is_op_busy() => {
+                s.graph_branch_drag = Some(GraphBranchDrag {
+                    source: source.clone(),
+                    size: [drag.w, drag.h],
+                    position: Live::new([x - drag.start_x, y - drag.start_y]),
+                    started: false,
+                    pointer_target: None,
+                    target: None,
+                });
+            }
             Phase::Move => {
-                if s.graph_branch_drag.is_none() && (s.is_op_busy() || drag.dx.hypot(drag.dy) < 5.0) {
+                let Some(preview) = &mut s.graph_branch_drag else {
+                    tx.live_only();
+                    return;
+                };
+                // Rune dispatches pointer observers under the cursor before the captured
+                // drag handler. No observer means the pointer moved off the graph.
+                let target = preview.pointer_target.take();
+                if !preview.started && drag.dx.hypot(drag.dy) < 5.0 {
                     tx.live_only();
                     return;
                 }
-                let position = [x - drag.start_x, y - drag.start_y];
-                let preview = s.graph_branch_drag.get_or_insert_with(|| GraphBranchDrag {
-                    source: source.clone(),
-                    size: [drag.w, drag.h],
-                    position: Live::new(position),
-                    target: None,
-                });
-                preview.position.set(position);
-                // Pointer capture keeps ordinary hover on the source while the pill is held.
-                tx.elements_at_with(x, y, Pick::new().interactive(true), |s: &mut AppState, hits, _| {
-                    let Some(preview) = &mut s.graph_branch_drag else { return };
-                    preview.target = s.repo.as_ref()
-                        .and_then(|repo| branch_drop_hit(repo, &preview.source, &hits))
-                        .map(|(target, _)| target);
-                });
+                preview.position.set([x - drag.start_x, y - drag.start_y]);
+                if preview.started && preview.target == target {
+                    tx.live_only();
+                } else {
+                    preview.started = true;
+                    preview.target = target;
+                }
             }
-            Phase::Up if s.graph_branch_drag.take().is_some() => {
-                if drag.cancelled() {
-                    s.graph_ref_hover = None;
+            Phase::Up if let Some(preview) = s.graph_branch_drag.take() => {
+                if !preview.started {
                     return;
                 }
-                let source = source.clone();
-                tx.elements_at_with(x, y, Pick::new().interactive(true), move |s: &mut AppState, hits, _| {
-                    if let Some(repo) = &s.repo
-                        && let Some((target, reference)) = branch_drop_hit(repo, &source, &hits)
-                    {
-                        s.open_branch_drop(BranchDrop {
-                            repo: repo.path.clone(), source, target_sha: target.sha, target_ref: reference.cloned(),
-                        }, PointerPress { x, y });
+                if !drag.cancelled()
+                    && let Some(repo) = &s.repo
+                    && let Some(target) = preview.pointer_target.or_else(|| {
+                        preview.target.filter(|target| match &target.label_key {
+                            Some(key) => tx.is_hovered(key),
+                            None => tx.is_hovered(&format!("gr-{}", target.sha)),
+                        })
+                    })
+                    && let Some(commit) = repo.commit_by_sha(&target.sha)
+                    && !commit.is_wip && commit.stash_index.is_none()
+                {
+                    let drop = if preview.source.is_head {
+                        let target_ref = target.label_key.as_deref().and_then(|key| {
+                            let name = ["branch-ref-", "graph-listed-", "graph-folded-"].into_iter()
+                                .find_map(|prefix| key.strip_prefix(prefix))?;
+                            repo.refs.iter().find(|reference| reference.full_name == name).cloned()
+                        });
+                        Some(BranchDrop {
+                            repo: repo.path.clone(), source: preview.source,
+                            target_sha: target.sha, target_ref,
+                        })
                     } else {
-                        s.graph_ref_hover = None;
+                        repo.refs.iter().find(|reference| {
+                            reference.is_head && reference.target_sha == target.sha
+                        }).map(|head| BranchDrop {
+                            repo: repo.path.clone(), source: head.clone(),
+                            target_sha: preview.source.target_sha.clone(), target_ref: Some(preview.source),
+                        })
+                    };
+                    if let Some(drop) = drop {
+                        s.open_branch_drop(drop, PointerPress { x, y });
+                        return;
                     }
-                });
+                }
+                s.graph_ref_hover = None;
             }
             _ => tx.live_only(),
         }
@@ -170,27 +199,40 @@ fn drop_highlight(theme: &Theme, key: &'static str, label: bool) -> El {
         .a11y_hidden()
 }
 
-fn with_drop_label_highlight(label: El, theme: &Theme, key: &str, drop_label: Option<&str>) -> El {
-    label.children((drop_label == Some(key)).then(|| drop_highlight(theme, "graph-drop-ref-highlight", true)))
+fn with_drop_label(label: El, theme: &Theme, sha: &str, key: &str, drop_label: Option<&str>) -> El {
+    observe_branch_drop_target(label, sha, Some(key)).children((drop_label == Some(key)).then(|| drop_highlight(theme, "graph-drop-ref-highlight", true)))
+}
+
+fn with_ref_activation(label: El, reference: &RefInfo) -> El {
+    if reference.is_head || reference.kind == RefKind::Tag {
+        return label;
+    }
+    let name = reference.full_name.clone();
+    label.on_double_press(move |s: &mut AppState| activate_branch_ref(s, &name))
 }
 
 pub(super) fn build_drag_label(s: &AppState, theme: &'static Theme) -> Option<El> {
-    let drag = s.graph_branch_drag.as_ref()?;
-    let fg = theme.graph.head_text;
+    let drag = s.graph_branch_drag.as_ref().filter(|drag| drag.started)?;
+    let (bg, fg, glyph) = match drag.source.kind {
+        RefKind::LocalBranch if drag.source.is_head => (theme.cyan_bg, theme.graph.head_text, &ICON_LAPTOP),
+        RefKind::LocalBranch => (theme.remote_bg, theme.graph.ref_text, &ICON_LAPTOP),
+        RefKind::RemoteBranch => (theme.remote_bg, theme.graph.ref_text, &ICON_REMOTE),
+        RefKind::Tag => (theme.tag_bg, theme.tag_fg, &ICON_TAG),
+    };
     Some(
         row().key("graph-branch-drag-label")
             .absolute(0.0, 0.0)
             .live_offset(&drag.position)
-            .size(drag.size[0], drag.size[1])
+            .size(drag.size[0].max(if drag.source.is_head { 82.0 } else { 64.0 }), drag.size[1].max(REF_LABEL_H))
             .px(7.0).gap(5.0).center_y().radius(3.5)
-            .fill(theme.cyan_bg)
-            .border(1.0, theme.graph.head_border)
+            .fill(bg)
+            .border(1.0, theme.ui_accent())
             .transition(rune::Transition::none())
             .inert()
             .a11y_hidden()
-            .child(icon(&ICON_CHECK, REF_ICON_SIZE).color(theme.graph.head_mark))
+            .children(drag.source.is_head.then(|| icon(&ICON_CHECK, REF_ICON_SIZE).color(theme.graph.head_mark)))
             .child(ref_label_text(&drag.source, fg).truncate())
-            .child(icon(&ICON_LAPTOP, REF_ICON_SIZE).color(fg)),
+            .child(icon(glyph, REF_ICON_SIZE).color(fg)),
     )
 }
 
@@ -227,6 +269,10 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
         };
         let commit = sha.to_owned();
         let key = format!("graph-listed-{}", reference.full_name);
+        let select_commit = move |s: &mut AppState, tx: &mut Tx| {
+            tx.blur();
+            s.select_commit(commit.clone());
+        };
         let mut item = row()
             .key(&key)
             .w_full()
@@ -237,10 +283,7 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
             .center_y()
             .fill(if is_primary { theme.cyan_bg } else { theme.remote_bg })
             .hover(if is_primary { theme.cyan_bg } else { theme.row_selected })
-            .on_press_tx(move |s: &mut AppState, tx| {
-                tx.blur();
-                s.select_commit(commit.clone());
-            });
+            .on_press_tx(select_commit.clone());
         if reference.is_head {
             item = item.child(icon(&ICON_CHECK, REF_ICON_SIZE).color(theme.graph.head_mark));
         }
@@ -255,15 +298,14 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
                 .center()
                 .label(remote.remote.as_deref().unwrap_or(&remote.name))
                 .hit()
+                .on_press_tx(select_commit)
                 .child(icon(&ICON_REMOTE, REF_ICON_SIZE).color(fg));
-            let remote_icon = with_drop_label_highlight(remote_icon, theme, &key, drop_label);
-            item = item.child(super::with_ref_context_menu(remote_icon, remote, true));
+            let remote_icon = with_drop_label(remote_icon, theme, sha, &key, drop_label);
+            let remote_icon = with_ref_activation(remote_icon, reference);
+            item = item.child(super::with_ref_context_menu(with_branch_drag(remote_icon, remote), remote, true));
         }
-        if reference.kind != RefKind::Tag && !reference.is_head {
-            let name = reference.full_name.clone();
-            item = item.on_double_press(move |s: &mut AppState| activate_branch_ref(s, &name));
-        }
-        let item = with_drop_label_highlight(item, theme, &key, drop_label);
+        let item = with_drop_label(item, theme, sha, &key, drop_label);
+        let item = with_ref_activation(item, reference);
         super::with_ref_context_menu(with_branch_drag(item, reference), reference, true)
     };
     let primary_item = build_item(primary);
@@ -620,7 +662,7 @@ fn build_graph_row(
         });
 
     if is_real_commit {
-        row_el = row_el.on_secondary_press(move |s: &mut AppState, p, _| {
+        row_el = observe_branch_drop_target(row_el, &c.sha, None).on_secondary_press(move |s: &mut AppState, p, _| {
             s.context_menu = Some(ContextMenuState {
                 point: p,
                 target: ContextTarget::Commit {
@@ -939,17 +981,13 @@ fn build_branch_cell(
         let key = format!("graph-folded-{}", remote.full_name);
         let remote_icon = row().key(&key).hit()
             .child(icon(&ICON_REMOTE, REF_ICON_SIZE).color(pill_fg));
-        pill = pill.child(with_drop_label_highlight(remote_icon, theme, &key, drop_label));
+        let remote_icon = with_drop_label(remote_icon, theme, sha, &key, drop_label);
+        let remote_icon = with_ref_activation(remote_icon, primary);
+        pill = pill.child(with_branch_drag(remote_icon, remote));
     }
 
-    if primary.kind != RefKind::Tag && !primary.is_head {
-        let reference = primary.full_name.clone();
-        pill = pill
-            .cursor(Cursor::Pointer)
-            .on_double_press(move |s: &mut AppState| activate_branch_ref(s, &reference));
-    }
-
-    let pill = with_drop_label_highlight(pill, theme, &key, drop_label);
+    let pill = with_drop_label(pill, theme, sha, &key, drop_label);
+    let pill = with_ref_activation(pill, primary);
     let mut group = row().key(ref_group_key(sha)).h(REF_LABEL_H).gap(3.0).center_y()
         .child(with_branch_drag(pill, primary));
     if extra > 0 {
@@ -973,7 +1011,10 @@ fn build_branch_cell(
             .on_hover_change(move |s: &mut AppState, inside, tx| {
                 if inside {
                     if s.context_menu.is_none() && s.modal.is_none() && s.popover.is_none()
-                        && s.graph_branch_drag.as_ref().is_none_or(|drag| s.graph_ref_hover.as_ref() != Some(&drag.source.target_sha))
+                        && s.graph_branch_drag.as_ref().is_none_or(|drag| {
+                            drag.source.target_sha != sha
+                                && s.graph_ref_hover.as_ref() != Some(&drag.source.target_sha)
+                        })
                     {
                         s.graph_ref_hover = Some(sha.clone());
                     }

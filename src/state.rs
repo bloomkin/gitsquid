@@ -181,6 +181,8 @@ pub struct GraphBranchDrag {
     pub source: RefInfo,
     pub size: [f32; 2],
     pub position: Live<[f32; 2]>,
+    pub started: bool,
+    pub pointer_target: Option<GraphDropTarget>,
     pub target: Option<GraphDropTarget>,
 }
 
