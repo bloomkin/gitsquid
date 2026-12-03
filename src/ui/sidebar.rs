@@ -7,7 +7,7 @@ use rune::{
 use rune_kit::ScrollBar;
 
 use crate::config::{SidebarSections, repo_display_name};
-use crate::git::{GitOpRequest, RefInfo, SubmoduleState};
+use crate::git::{GitOpRequest, RefInfo, RepoData, SubmoduleState};
 use crate::state::{
     ActiveDivider, AppState, ContextMenuState, ContextTarget, MAX_SECTION_HEIGHT,
     MIN_SECTION_HEIGHT, ModalState, SidebarSectionId,
@@ -19,12 +19,160 @@ use super::theme::{
     Theme, ui_text,
 };
 
-struct SidebarSection {
+use SidebarSectionId::{Local, Remote, Stashes, Submodules, Tags, Worktrees};
+
+type AddAction = (&'static str, fn(&mut AppState));
+
+struct SectionSpec {
     id: SidebarSectionId,
     key: &'static str,
+    title: &'static str,
+    icon: &'static Icon,
+    rail_key: &'static str,
+    rail_label: &'static str,
+    add: Option<AddAction>,
+}
+
+const SECTIONS: &[SectionSpec] = &[
+    SectionSpec {
+        id: Local,
+        key: "local",
+        title: "LOCAL",
+        icon: &ICON_LAPTOP,
+        rail_key: "rail-local",
+        rail_label: "Local branches",
+        add: None,
+    },
+    SectionSpec {
+        id: Remote,
+        key: "remote",
+        title: "REMOTE",
+        icon: &ICON_REMOTE,
+        rail_key: "rail-remote",
+        rail_label: "Remotes",
+        add: Some(("add-remote-btn", |s| {
+            s.dialog_input1 = rune::TextEdit::default();
+            s.dialog_input2 = rune::TextEdit::default();
+            s.modal = Some(ModalState::AddRemote);
+        })),
+    },
+    SectionSpec {
+        id: Stashes,
+        key: "stashes",
+        title: "STASHES",
+        icon: &ICON_STASH,
+        rail_key: "rail-stash",
+        rail_label: "Stashes",
+        add: None,
+    },
+    SectionSpec {
+        id: Tags,
+        key: "tags",
+        title: "TAGS",
+        icon: &ICON_TAG,
+        rail_key: "rail-tag",
+        rail_label: "Tags",
+        add: None,
+    },
+    SectionSpec {
+        id: Worktrees,
+        key: "worktrees",
+        title: "WORKTREES",
+        icon: &ICON_WORKTREE,
+        rail_key: "rail-wt",
+        rail_label: "Worktrees",
+        add: Some(("add-wt-btn", |s| {
+            s.dialog_input1 = rune::TextEdit::default();
+            s.dialog_input2 = rune::TextEdit::default();
+            s.dialog_flag = true;
+            s.modal = Some(ModalState::AddWorktree);
+        })),
+    },
+    SectionSpec {
+        id: Submodules,
+        key: "submodules",
+        title: "SUBMODULES",
+        icon: &ICON_SUBMODULE,
+        rail_key: "rail-sub",
+        rail_label: "Submodules",
+        add: Some(("add-sub-btn", |s| {
+            s.dialog_input1 = rune::TextEdit::default();
+            s.dialog_input2 = rune::TextEdit::default();
+            s.modal = Some(ModalState::AddSubmodule);
+        })),
+    },
+];
+
+impl SidebarSectionId {
+    fn expanded(self, sections: &SidebarSections) -> bool {
+        match self {
+            Local => sections.local,
+            Remote => sections.remote,
+            Stashes => sections.stashes,
+            Tags => sections.tags,
+            Worktrees => sections.worktrees,
+            Submodules => sections.submodules,
+        }
+    }
+
+    fn set_expanded(self, s: &mut AppState, expanded: bool) {
+        let sections = &mut s.config.sidebar_sections;
+        match self {
+            Local => sections.local = expanded,
+            Remote => sections.remote = expanded,
+            Stashes => sections.stashes = expanded,
+            Tags => sections.tags = expanded,
+            Worktrees => sections.worktrees = expanded,
+            Submodules => sections.submodules = expanded,
+        }
+        s.save_config();
+    }
+
+    fn count(self, repo: &RepoData) -> usize {
+        match self {
+            Local => repo.local_branches().count(),
+            Remote => repo.remotes.len(),
+            Stashes => repo.stashes.len(),
+            Tags => repo.tags().count(),
+            Worktrees => repo.worktrees.len(),
+            Submodules => repo.submodules.len(),
+        }
+    }
+}
+
+struct SidebarSection {
+    spec: &'static SectionSpec,
     expanded: bool,
-    header: El,
+    count: usize,
     items: Vec<El>,
+}
+
+impl SidebarSection {
+    fn build(
+        spec: &'static SectionSpec,
+        s: &AppState,
+        repo: &RepoData,
+        theme: &'static Theme,
+    ) -> Option<Self> {
+        let id = spec.id;
+        let expanded = id.expanded(&s.config.sidebar_sections);
+        let (count, items) = if expanded {
+            match id {
+                Local => local_items(s, repo, theme),
+                Remote => (id.count(repo), remote_items(s, repo, theme)),
+                Stashes => (id.count(repo), stash_items(repo, theme)),
+                Tags => (id.count(repo), tag_items(repo, theme)),
+                Worktrees => (id.count(repo), worktree_items(repo, theme)),
+                Submodules => (id.count(repo), submodule_items(repo, theme)),
+            }
+        } else {
+            (id.count(repo), Vec::new())
+        };
+        if matches!(id, Stashes | Tags) && count == 0 {
+            return None;
+        }
+        Some(Self { spec, expanded, count, items })
+    }
 }
 
 #[derive(Default)]
@@ -130,294 +278,10 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 .child(icon(&ICON_SIDEBAR, 13.5).color(theme.text_dim)),
         );
 
-    let open = s.config.sidebar_sections;
-    let mut sections: Vec<SidebarSection> = Vec::new();
-    let mut push_section =
-        |id, key, icon, title, count, field: fn(&mut SidebarSections) -> &mut bool, add, items| {
-            let expanded = *field(&mut { open });
-            sections.push(SidebarSection {
-                id,
-                key,
-                expanded,
-                header: section_header(theme, key, icon, title, count, expanded, add, field),
-                items,
-            });
-        };
-
-    // 1. LOCAL BRANCHES
-    let mut local_items = Vec::new();
-    let local_count = if open.local {
-        let mut tree = BranchFolder::default();
-        let mut count = 0;
-        for reference in repo.local_branches() {
-            tree.insert(reference);
-            count += 1;
-        }
-        render_branch_tree(
-            theme,
-            "local",
-            &tree,
-            0,
-            &s.collapsed_folders,
-            true,
-            &mut local_items,
-        );
-        count
-    } else {
-        repo.local_branches().count()
-    };
-    push_section(
-        SidebarSectionId::Local,
-        "local",
-        &ICON_LAPTOP,
-        "LOCAL",
-        local_count,
-        |open| &mut open.local,
-        None,
-        local_items,
-    );
-
-    // 2. REMOTE BRANCHES
-    let mut remote_items = Vec::new();
-    if open.remote {
-        let remote_root = |name| {
-            let key = format!("remote-root:{name}");
-            let tree = (!s.collapsed_folders.contains(&key)).then(BranchFolder::default);
-            (key, tree)
-        };
-        let mut by_remote: BTreeMap<_, _> = repo
-            .remotes
-            .iter()
-            .map(|remote| (remote.name.as_str(), remote_root(remote.name.as_str())))
-            .collect();
-        for reference in repo.remote_branches() {
-            let remote = reference.remote.as_deref().unwrap_or("origin");
-            if let Some(tree) = &mut by_remote
-                .entry(remote)
-                .or_insert_with(|| remote_root(remote))
-                .1
-            {
-                tree.insert(reference);
-            }
-        }
-        for (rem_name, (rem_key, tree)) in by_remote {
-            let expanded = tree.is_some();
-            let rem_ctx = rem_name.to_string();
-            remote_items.push(
-                sidebar_row(theme, format!("rem-{rem_name}"), 14.0)
-                    .on_press(move |s: &mut AppState| {
-                        toggle_folder(&mut s.collapsed_folders, &rem_key)
-                    })
-                    .on_secondary_press(move |s: &mut AppState, p, _| {
-                        s.context_menu = Some(ContextMenuState {
-                            point: p,
-                            target: ContextTarget::RemoteRoot(rem_ctx.clone()),
-                        });
-                    })
-                    .child(disclosure(theme, expanded, 10.5))
-                    .child(icon(&ICON_REMOTE, 13.5).color(theme.remote_fg))
-                    .child(entry_name(rem_name, theme.text, 500.0)),
-            );
-            if let Some(tree) = tree {
-                render_branch_tree(
-                    theme,
-                    &format!("rem:{rem_name}"),
-                    &tree,
-                    1,
-                    &s.collapsed_folders,
-                    false,
-                    &mut remote_items,
-                );
-            }
-        }
-    }
-    push_section(
-        SidebarSectionId::Remote,
-        "remote",
-        &ICON_REMOTE,
-        "REMOTE",
-        repo.remotes.len(),
-        |open| &mut open.remote,
-        Some(("add-remote-btn", |s: &mut AppState| {
-            s.dialog_input1 = rune::TextEdit::default();
-            s.dialog_input2 = rune::TextEdit::default();
-            s.modal = Some(ModalState::AddRemote);
-        })),
-        remote_items,
-    );
-
-    // 3. STASHES (shown when repository has stashes)
-    if !repo.stashes.is_empty() {
-        let mut stash_items = Vec::new();
-        if open.stashes {
-            for st in &repo.stashes {
-                let sel_ctx = st.selector.clone();
-                let sha_ctx = st.sha.clone();
-                let graph_sha = format!("__stash_{}", st.index);
-                let title = st.display_title();
-                let label = if title.is_empty() { "Stash" } else { title };
-                stash_items.push(
-                    jump_to_commit(
-                        sidebar_row(theme, format!("stash-row-{}", st.index), 18.0),
-                        graph_sha,
-                    )
-                    .on_secondary_press(move |s: &mut AppState, p, _| {
-                        s.context_menu = Some(ContextMenuState {
-                            point: p,
-                            target: ContextTarget::Stash {
-                                selector: sel_ctx.clone(),
-                                sha: sha_ctx.clone(),
-                            },
-                        });
-                    })
-                    .child(icon(&ICON_STASH, 13.5).color(theme.stash_fg))
-                    .child(entry_name(label, theme.text_dim, 400.0))
-                    .child(ui_text(&st.selector, 11.5, 400.0, theme.text_muted)),
-                );
-            }
-        }
-        push_section(
-            SidebarSectionId::Stashes,
-            "stashes",
-            &ICON_STASH,
-            "STASHES",
-            repo.stashes.len(),
-            |open| &mut open.stashes,
-            None,
-            stash_items,
-        );
-    }
-
-    // 4. TAGS (shown when repository has tags)
-    let tag_count = repo.tags().count();
-    if tag_count > 0 {
-        let mut tag_items = Vec::new();
-        if open.tags {
-            for t in repo.tags() {
-                let sha = t.target_sha.clone();
-                tag_items.push(super::with_ref_context_menu(
-                    jump_to_commit(sidebar_row(theme, format!("tag-{}", t.name), 18.0), sha)
-                        .child(icon(&ICON_TAG, 13.5).color(theme.tag_fg))
-                        .child(entry_name(t.name.as_str(), theme.text_dim, 400.0)),
-                    t,
-                    false,
-                ));
-            }
-        }
-        push_section(
-            SidebarSectionId::Tags,
-            "tags",
-            &ICON_TAG,
-            "TAGS",
-            tag_count,
-            |open| &mut open.tags,
-            None,
-            tag_items,
-        );
-    }
-
-    // 5. WORKTREES
-    let mut wt_items = Vec::new();
-    if open.worktrees {
-        for wt in &repo.worktrees {
-            let dir_name = repo_display_name(&wt.path);
-            let branch_lbl = wt.branch.as_deref().unwrap_or("detached");
-            let open_path = wt.path.clone();
-            let ctx_path = wt.path.clone();
-            let is_main = wt.is_main;
-            wt_items.push(
-                sidebar_row(theme, format!("wt-{}", wt.path), 18.0)
-                    .on_double_press(move |s: &mut AppState| {
-                        s.add_and_open_repo(&open_path);
-                    })
-                    .on_secondary_press(move |s: &mut AppState, p, _| {
-                        s.context_menu = Some(ContextMenuState {
-                            point: p,
-                            target: ContextTarget::Worktree {
-                                path: ctx_path.clone(),
-                                is_main,
-                            },
-                        });
-                    })
-                    .child(icon(&ICON_WORKTREE, 13.5).color(if is_main {
-                        theme.green
-                    } else {
-                        theme.cyan
-                    }))
-                    .child(entry_name(dir_name, theme.text, 500.0))
-                    .child(
-                        ui_text(branch_lbl, 11.5, 400.0, theme.text_muted)
-                            .max_w(85.0)
-                            .truncate(),
-                    ),
-            );
-        }
-    }
-    push_section(
-        SidebarSectionId::Worktrees,
-        "worktrees",
-        &ICON_WORKTREE,
-        "WORKTREES",
-        repo.worktrees.len(),
-        |open| &mut open.worktrees,
-        Some(("add-wt-btn", |s: &mut AppState| {
-            s.dialog_input1 = rune::TextEdit::default();
-            s.dialog_input2 = rune::TextEdit::default();
-            s.dialog_flag = true;
-            s.modal = Some(ModalState::AddWorktree);
-        })),
-        wt_items,
-    );
-
-    // 6. SUBMODULES
-    let mut sub_items = Vec::new();
-    if open.submodules {
-        for sm in &repo.submodules {
-            let dot_color = match sm.state {
-                SubmoduleState::Clean => theme.green,
-                SubmoduleState::Modified => theme.amber,
-                SubmoduleState::Uninitialized => theme.text_muted,
-                SubmoduleState::MergeConflict => theme.red,
-            };
-            let full_sub_path = Path::new(&repo.path)
-                .join(&sm.path)
-                .to_string_lossy()
-                .into_owned();
-            let sm_path = sm.path.clone();
-            sub_items.push(
-                sidebar_row(theme, format!("sub-{}", sm.path), 18.0)
-                    .on_double_press(move |s: &mut AppState| {
-                        s.add_and_open_repo(&full_sub_path);
-                    })
-                    .on_secondary_press(move |s: &mut AppState, p, _| {
-                        s.context_menu = Some(ContextMenuState {
-                            point: p,
-                            target: ContextTarget::Submodule {
-                                path: sm_path.clone(),
-                            },
-                        });
-                    })
-                    .child(icon(&ICON_SUBMODULE, 13.5).color(theme.text_dim))
-                    .child(row().size(6.5, 6.5).radius(3.25).fill(dot_color))
-                    .child(entry_name(sm.path.as_str(), theme.text_dim, 400.0)),
-            );
-        }
-    }
-    push_section(
-        SidebarSectionId::Submodules,
-        "submodules",
-        &ICON_SUBMODULE,
-        "SUBMODULES",
-        repo.submodules.len(),
-        |open| &mut open.submodules,
-        Some(("add-sub-btn", |s: &mut AppState| {
-            s.dialog_input1 = rune::TextEdit::default();
-            s.dialog_input2 = rune::TextEdit::default();
-            s.modal = Some(ModalState::AddSubmodule);
-        })),
-        sub_items,
-    );
-
+    let sections: Vec<_> = SECTIONS
+        .iter()
+        .filter_map(|spec| SidebarSection::build(spec, s, repo, theme))
+        .collect();
     let last_expanded = sections.iter().rposition(|sec| sec.expanded);
     let mut sidebar_col = col()
         .key("sidebar")
@@ -433,11 +297,11 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     let mut prev_was_divider = false;
     for (idx, sec) in sections.into_iter().enumerate() {
         let needs_top_border = (idx > 0 || last_expanded.is_none()) && !prev_was_divider;
-        let hdr = if needs_top_border {
-            sec.header.border_sides([1.0, 0.0, 0.0, 0.0], theme.border)
-        } else {
-            sec.header
-        };
+        let key = sec.spec.key;
+        let mut hdr = section_header(theme, &sec);
+        if needs_top_border {
+            hdr = hdr.border_sides([1.0, 0.0, 0.0, 0.0], theme.border);
+        }
         if !sec.expanded {
             sidebar_col = sidebar_col.child(hdr);
             prev_was_divider = false;
@@ -446,7 +310,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
 
         let item_count = sec.items.len();
         let body = col()
-            .key(format!("sec-scroll-{}", sec.key))
+            .key(format!("sec-scroll-{key}"))
             .grow(1.0)
             .min_h(0.0)
             .w_full()
@@ -457,7 +321,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         if Some(idx) == last_expanded {
             sidebar_col = sidebar_col.child(
                 col()
-                    .key(format!("exp-{}", sec.key))
+                    .key(format!("exp-{key}"))
                     .w_full()
                     .grow(1.0)
                     .min_h(80.0)
@@ -467,11 +331,11 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
             prev_was_divider = false;
         } else {
             let default_h = (31.0 + (item_count as f32) * 27.0 + 16.0).clamp(165.0, 260.0);
-            let cur_h = s.section_heights[sec.id as usize].unwrap_or(default_h);
+            let cur_h = s.section_heights[sec.spec.id as usize].unwrap_or(default_h);
             sidebar_col = sidebar_col
                 .child(
                     col()
-                        .key(format!("exp-{}", sec.key))
+                        .key(format!("exp-{key}"))
                         .w_full()
                         .h(cur_h)
                         .min_h(MIN_SECTION_HEIGHT)
@@ -481,16 +345,209 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 )
                 .child(section_resize_divider(
                     theme,
-                    sec.id,
-                    sec.key,
+                    sec.spec.id,
+                    key,
                     cur_h,
-                    s.dragging_divider == Some(ActiveDivider::Section(sec.id)),
+                    s.dragging_divider == Some(ActiveDivider::Section(sec.spec.id)),
                 ));
             prev_was_divider = true;
         }
     }
 
     sidebar_col
+}
+
+fn local_items(s: &AppState, repo: &RepoData, theme: &'static Theme) -> (usize, Vec<El>) {
+    let mut local_items = Vec::new();
+    let mut tree = BranchFolder::default();
+    let mut count = 0;
+    for reference in repo.local_branches() {
+        tree.insert(reference);
+        count += 1;
+    }
+    render_branch_tree(
+        theme,
+        "local",
+        &tree,
+        0,
+        &s.collapsed_folders,
+        true,
+        &mut local_items,
+    );
+    (count, local_items)
+}
+
+fn remote_items(s: &AppState, repo: &RepoData, theme: &'static Theme) -> Vec<El> {
+    let mut remote_items = Vec::new();
+    let remote_root = |name| {
+        let key = format!("remote-root:{name}");
+        let tree = (!s.collapsed_folders.contains(&key)).then(BranchFolder::default);
+        (key, tree)
+    };
+    let mut by_remote: BTreeMap<_, _> = repo
+        .remotes
+        .iter()
+        .map(|remote| (remote.name.as_str(), remote_root(remote.name.as_str())))
+        .collect();
+    for reference in repo.remote_branches() {
+        let remote = reference.remote.as_deref().unwrap_or("origin");
+        if let Some(tree) = &mut by_remote
+            .entry(remote)
+            .or_insert_with(|| remote_root(remote))
+            .1
+        {
+            tree.insert(reference);
+        }
+    }
+    for (rem_name, (rem_key, tree)) in by_remote {
+        let expanded = tree.is_some();
+        let rem_ctx = rem_name.to_string();
+        remote_items.push(
+            sidebar_row(theme, format!("rem-{rem_name}"), 14.0)
+                .on_press(move |s: &mut AppState| {
+                    toggle_folder(&mut s.collapsed_folders, &rem_key)
+                })
+                .on_secondary_press(move |s: &mut AppState, p, _| {
+                    s.context_menu = Some(ContextMenuState {
+                        point: p,
+                        target: ContextTarget::RemoteRoot(rem_ctx.clone()),
+                    });
+                })
+                .child(disclosure(theme, expanded, 10.5))
+                .child(icon(&ICON_REMOTE, 13.5).color(theme.remote_fg))
+                .child(entry_name(rem_name, theme.text, 500.0)),
+        );
+        if let Some(tree) = tree {
+            render_branch_tree(
+                theme,
+                &format!("rem:{rem_name}"),
+                &tree,
+                1,
+                &s.collapsed_folders,
+                false,
+                &mut remote_items,
+            );
+        }
+    }
+    remote_items
+}
+
+fn stash_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
+    let mut stash_items = Vec::new();
+    for st in &repo.stashes {
+        let sel_ctx = st.selector.clone();
+        let sha_ctx = st.sha.clone();
+        let graph_sha = format!("__stash_{}", st.index);
+        let title = st.display_title();
+        let label = if title.is_empty() { "Stash" } else { title };
+        stash_items.push(
+            jump_to_commit(
+                sidebar_row(theme, format!("stash-row-{}", st.index), 18.0),
+                graph_sha,
+            )
+            .on_secondary_press(move |s: &mut AppState, p, _| {
+                s.context_menu = Some(ContextMenuState {
+                    point: p,
+                    target: ContextTarget::Stash {
+                        selector: sel_ctx.clone(),
+                        sha: sha_ctx.clone(),
+                    },
+                });
+            })
+            .child(icon(&ICON_STASH, 13.5).color(theme.stash_fg))
+            .child(entry_name(label, theme.text_dim, 400.0))
+            .child(ui_text(&st.selector, 11.5, 400.0, theme.text_muted)),
+        );
+    }
+    stash_items
+}
+
+fn tag_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
+    let mut tag_items = Vec::new();
+    for t in repo.tags() {
+        let sha = t.target_sha.clone();
+        tag_items.push(super::with_ref_context_menu(
+            jump_to_commit(sidebar_row(theme, format!("tag-{}", t.name), 18.0), sha)
+                .child(icon(&ICON_TAG, 13.5).color(theme.tag_fg))
+                .child(entry_name(t.name.as_str(), theme.text_dim, 400.0)),
+            t,
+            false,
+        ));
+    }
+    tag_items
+}
+
+fn worktree_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
+    let mut wt_items = Vec::new();
+    for wt in &repo.worktrees {
+        let dir_name = repo_display_name(&wt.path);
+        let branch_lbl = wt.branch.as_deref().unwrap_or("detached");
+        let open_path = wt.path.clone();
+        let ctx_path = wt.path.clone();
+        let is_main = wt.is_main;
+        wt_items.push(
+            sidebar_row(theme, format!("wt-{}", wt.path), 18.0)
+                .on_double_press(move |s: &mut AppState| {
+                    s.add_and_open_repo(&open_path);
+                })
+                .on_secondary_press(move |s: &mut AppState, p, _| {
+                    s.context_menu = Some(ContextMenuState {
+                        point: p,
+                        target: ContextTarget::Worktree {
+                            path: ctx_path.clone(),
+                            is_main,
+                        },
+                    });
+                })
+                .child(icon(&ICON_WORKTREE, 13.5).color(if is_main {
+                    theme.green
+                } else {
+                    theme.cyan
+                }))
+                .child(entry_name(dir_name, theme.text, 500.0))
+                .child(
+                    ui_text(branch_lbl, 11.5, 400.0, theme.text_muted)
+                        .max_w(85.0)
+                        .truncate(),
+                ),
+        );
+    }
+    wt_items
+}
+
+fn submodule_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
+    let mut sub_items = Vec::new();
+    for sm in &repo.submodules {
+        let dot_color = match sm.state {
+            SubmoduleState::Clean => theme.green,
+            SubmoduleState::Modified => theme.amber,
+            SubmoduleState::Uninitialized => theme.text_muted,
+            SubmoduleState::MergeConflict => theme.red,
+        };
+        let full_sub_path = Path::new(&repo.path)
+            .join(&sm.path)
+            .to_string_lossy()
+            .into_owned();
+        let sm_path = sm.path.clone();
+        sub_items.push(
+            sidebar_row(theme, format!("sub-{}", sm.path), 18.0)
+                .on_double_press(move |s: &mut AppState| {
+                    s.add_and_open_repo(&full_sub_path);
+                })
+                .on_secondary_press(move |s: &mut AppState, p, _| {
+                    s.context_menu = Some(ContextMenuState {
+                        point: p,
+                        target: ContextTarget::Submodule {
+                            path: sm_path.clone(),
+                        },
+                    });
+                })
+                .child(icon(&ICON_SUBMODULE, 13.5).color(theme.text_dim))
+                .child(row().size(6.5, 6.5).radius(3.25).fill(dot_color))
+                .child(entry_name(sm.path.as_str(), theme.text_dim, 400.0)),
+        );
+    }
+    sub_items
 }
 
 fn section_resize_divider(
@@ -556,41 +613,6 @@ fn section_resize_divider(
 }
 
 fn build_collapsed_rail(theme: &'static Theme, s: &AppState) -> El {
-    let (local_n, remote_n, stash_n, tag_n, wt_n, sub_n) = match &s.repo {
-        Some(r) => (
-            r.local_branches().count(),
-            r.remotes.len(),
-            r.stashes.len(),
-            r.tags().count(),
-            r.worktrees.len(),
-            r.submodules.len(),
-        ),
-        None => (0, 0, 0, 0, 0, 0),
-    };
-
-    let rail_item = |key: &'static str,
-                     ic: &'static Icon,
-                     count: usize,
-                     label: &'static str,
-                     on_tap: fn(&mut SidebarSections)| {
-        col()
-            .key(key)
-            .w(36.0)
-            .py(6.0)
-            .radius(5.0)
-            .hover(theme.text_emphasis.alpha(0.08))
-            .center()
-            .gap(2.0)
-            .label(label)
-            .on_press(move |s: &mut AppState| {
-                s.sidebar_collapsed = false;
-                on_tap(&mut s.config.sidebar_sections);
-                s.save_config();
-            })
-            .child(icon(ic, 15.5).color(theme.text_dim))
-            .child(ui_text(count.to_string(), 11.0, 600.0, theme.cyan))
-    };
-
     col()
         .key("sidebar-collapsed")
         .w(42.0)
@@ -611,57 +633,34 @@ fn build_collapsed_rail(theme: &'static Theme, s: &AppState) -> El {
                 .on_press(|s: &mut AppState| s.sidebar_collapsed = false)
                 .child(icon(&ICON_CHEVRON_RIGHT, 13.0).color(theme.text_dim)),
         )
-        .child(rail_item(
-            "rail-local",
-            &ICON_BRANCH,
-            local_n,
-            "Local branches",
-            |open| open.local = true,
-        ))
-        .child(rail_item(
-            "rail-remote",
-            &ICON_REMOTE,
-            remote_n,
-            "Remotes",
-            |open| open.remote = true,
-        ))
-        .child(rail_item(
-            "rail-stash",
-            &ICON_STASH,
-            stash_n,
-            "Stashes",
-            |open| open.stashes = true,
-        ))
-        .child(rail_item("rail-tag", &ICON_TAG, tag_n, "Tags", |open| {
-            open.tags = true
-        }))
-        .child(rail_item(
-            "rail-wt",
-            &ICON_WORKTREE,
-            wt_n,
-            "Worktrees",
-            |open| open.worktrees = true,
-        ))
-        .child(rail_item(
-            "rail-sub",
-            &ICON_SUBMODULE,
-            sub_n,
-            "Submodules",
-            |open| open.submodules = true,
-        ))
+        .children(SECTIONS.iter().map(|spec| rail_item(theme, spec, s.repo.as_ref())))
 }
 
-fn section_header(
-    theme: &'static Theme,
-    key: &'static str,
-    ic: &'static Icon,
-    title: &'static str,
-    count: usize,
-    expanded: bool,
-    add_action: Option<(&'static str, fn(&mut AppState))>,
-    field: fn(&mut SidebarSections) -> &mut bool,
-) -> El {
-    let key = format!("sec-{key}");
+fn rail_item(theme: &Theme, spec: &SectionSpec, repo: Option<&RepoData>) -> El {
+    let id = spec.id;
+    let count = repo.map_or(0, |repo| id.count(repo));
+    let icon_asset = if id == Local { &ICON_BRANCH } else { spec.icon };
+    col()
+        .key(spec.rail_key)
+        .w(36.0)
+        .py(6.0)
+        .radius(5.0)
+        .hover(theme.text_emphasis.alpha(0.08))
+        .center()
+        .gap(2.0)
+        .label(spec.rail_label)
+        .on_press(move |s: &mut AppState| {
+            s.sidebar_collapsed = false;
+            id.set_expanded(s, true);
+        })
+        .child(icon(icon_asset, 15.5).color(theme.text_dim))
+        .child(ui_text(count.to_string(), 11.0, 600.0, theme.cyan))
+}
+
+fn section_header(theme: &Theme, section: &SidebarSection) -> El {
+    let spec = section.spec;
+    let id = spec.id;
+    let key = format!("sec-{}", spec.key);
     let mut r = row()
         .key(&key)
         .matched(&key)
@@ -672,21 +671,19 @@ fn section_header(
         .hover(theme.row_hover)
         .center_y()
         .on_press(move |s: &mut AppState| {
-            let expanded = field(&mut s.config.sidebar_sections);
-            *expanded = !*expanded;
-            s.save_config();
+            id.set_expanded(s, !id.expanded(&s.config.sidebar_sections));
         });
     r = r
-        .child(disclosure(theme, expanded, 11.0))
-        .child(icon(ic, 13.5).color(theme.text_dim))
+        .child(disclosure(theme, section.expanded, 11.0))
+        .child(icon(spec.icon, 13.5).color(theme.text_dim))
         .child(
-            ui_text(title, 12.0, 700.0, theme.text_dim)
+            ui_text(spec.title, 12.0, 700.0, theme.text_dim)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
         );
 
-    if let Some((akey, afn)) = add_action {
+    if let Some((akey, afn)) = spec.add {
         r.hover_group_pointer().child(
             row()
                 .key(akey)
@@ -698,12 +695,12 @@ fn section_header(
                 .cursor(Cursor::Pointer)
                 .press(theme.green.alpha(0.16))
                 .center()
-                .label(format!("Add {}", title.to_lowercase()))
+                .label(format!("Add {}", spec.title.to_lowercase()))
                 .on_press(afn)
                 .child(icon(&ICON_PLUS, 12.0).color(theme.text)),
         )
     } else {
-        r.child(ui_text(count.to_string(), 11.5, 600.0, theme.text_muted))
+        r.child(ui_text(section.count.to_string(), 11.5, 600.0, theme.text_muted))
     }
 }
 
