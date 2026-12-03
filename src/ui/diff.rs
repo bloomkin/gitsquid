@@ -50,27 +50,12 @@ fn minimap_lens_rect(pos: &ScrollPos, w: f32) -> [f32; 4] {
     [0.0, frac * (track_h - lens_h), w, lens_h]
 }
 
-fn resolve_file_status(s: &AppState, d: &DiffPanelState) -> FileStatus {
-    match &d.target {
-        DiffTarget::WipUnstaged(path) => s
-            .repo
-            .as_ref()
-            .and_then(|r| r.unstaged.iter().find(|f| &f.path == path))
-            .map(|f| f.status)
-            .unwrap_or(FileStatus::Modified),
-        DiffTarget::WipStaged(path) => s
-            .repo
-            .as_ref()
-            .and_then(|r| r.staged.iter().find(|f| &f.path == path))
-            .map(|f| f.status)
-            .unwrap_or(FileStatus::Modified),
-        DiffTarget::CommitFile { path, .. } | DiffTarget::StashFile { path, .. } => s
-            .commit_files
-            .iter()
-            .find(|f| &f.path == path)
-            .map(|f| f.status)
-            .unwrap_or(FileStatus::Modified),
-    }
+fn resolve_file_status(s: &AppState, target: &DiffTarget) -> FileStatus {
+    super::inspector::files::Section::for_target(target)
+        .files(s)
+        .iter()
+        .find(|f| f.path == target.path())
+        .map_or(FileStatus::Modified, |f| f.status)
 }
 
 #[derive(Debug)]
@@ -188,42 +173,15 @@ impl DiffLayout {
 }
 
 pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
-    let file_status = resolve_file_status(s, d);
+    let file_status = resolve_file_status(s, &d.target);
     let is_untracked = file_status == FileStatus::Untracked;
-    let any_busy = s.is_op_busy();
-    let busy = s.active_busy_op().cloned();
-
     let top_action = match &d.target {
-        DiffTarget::WipUnstaged(path) => {
-            if matches!(&busy, Some(BusyOp::StageFile(p)) if p == path) {
-                Some(theme.stage_loading_btn("diff-stage-file", "Staging...", 25.0))
-            } else {
-                let p1 = path.clone();
-                let mut b = theme.stage_outline_btn("diff-stage-file", "Stage File", 25.0);
-                if !any_busy {
-                    b = b.on_press(move |s: &mut AppState| {
-                        s.dispatch_op(GitOpRequest::StageFile(p1.clone()));
-                    });
-                }
-                Some(b)
-            }
-        }
-        DiffTarget::WipStaged(path) => {
-            if matches!(&busy, Some(BusyOp::UnstageFile(p)) if p == path) {
-                Some(theme.unstage_loading_btn("diff-unstage-file", "Unstaging...", 25.0))
-            } else {
-                let p1 = path.clone();
-                let mut b = theme.unstage_outline_btn("diff-unstage-file", "Unstage File", 25.0);
-                if !any_busy {
-                    b = b.on_press(move |s: &mut AppState| {
-                        s.dispatch_op(GitOpRequest::UnstageFile(p1.clone()));
-                    });
-                }
-                Some(b)
-            }
-        }
-        DiffTarget::CommitFile { .. } | DiffTarget::StashFile { .. } => None,
-    };
+        DiffTarget::WipUnstaged(path) => Some(("diff-stage-file", path, false)),
+        DiffTarget::WipStaged(path) => Some(("diff-unstage-file", path, true)),
+        _ => None,
+    }.map(|(key, path, staged)| {
+        super::stage_file_button(theme, key, path, staged, 25.0, s.active_busy_op(), s.is_op_busy()).0
+    });
 
     let top_bar = row()
         .key("diff-file-bar")
@@ -241,7 +199,7 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
                 .child(status_glyph(theme, file_status)),
         )
         .child(
-            text(&d.path)
+            text(d.target.path())
                 .font(ui_font(13.5, 500.0))
                 .color(theme.text)
                 .grow(1.0)
@@ -290,23 +248,11 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
     let center_toggle = segmented_group(
         theme,
         [
-            seg_text_btn(
-                theme,
-                "diff-tab-file",
-                "File View",
-                d.mode == DiffPanelMode::File,
-                11.0,
-                |s| s.switch_diff_panel_mode(DiffPanelMode::File),
-            ),
-            seg_text_btn(
-                theme,
-                "diff-tab-diff",
-                "Diff View",
-                d.mode == DiffPanelMode::Diff,
-                11.0,
-                |s| s.switch_diff_panel_mode(DiffPanelMode::Diff),
-            ),
-        ],
+            ("diff-tab-file", "File View", DiffPanelMode::File),
+            ("diff-tab-diff", "Diff View", DiffPanelMode::Diff),
+        ].map(|(key, label, mode)| {
+            seg_text_btn(theme, key, label, d.mode == mode, 11.0, move |s| s.switch_diff_panel_mode(mode))
+        }),
     );
 
     let center_group = row()
@@ -337,34 +283,12 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
         let view_mode = segmented_group(
             theme,
             [
-                seg_icon_btn(
-                    theme,
-                    "diff-mode-unified",
-                    &ICON_HUNK,
-                    13.0,
-                    diff_mode == DiffViewMode::Unified,
-                    "Hunk view",
-                    |s| s.set_diff_view_mode(DiffViewMode::Unified),
-                ),
-                seg_icon_btn(
-                    theme,
-                    "diff-mode-inline",
-                    &ICON_LIST,
-                    13.0,
-                    diff_mode == DiffViewMode::Inline,
-                    "Inline view",
-                    |s| s.set_diff_view_mode(DiffViewMode::Inline),
-                ),
-                seg_icon_btn(
-                    theme,
-                    "diff-mode-split",
-                    &ICON_SPLIT,
-                    13.0,
-                    diff_mode == DiffViewMode::Split,
-                    "Split view",
-                    |s| s.set_diff_view_mode(DiffViewMode::Split),
-                ),
-            ],
+                ("diff-mode-unified", &ICON_HUNK, "Hunk view", DiffViewMode::Unified),
+                ("diff-mode-inline", &ICON_LIST, "Inline view", DiffViewMode::Inline),
+                ("diff-mode-split", &ICON_SPLIT, "Split view", DiffViewMode::Split),
+            ].map(|(key, icon, label, mode)| {
+                seg_icon_btn(theme, key, icon, diff_mode == mode, label, move |s| s.set_diff_view_mode(mode))
+            }),
         );
 
         let format_toggles = segmented_group(
@@ -374,7 +298,6 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
                     theme,
                     "diff-ws-btn",
                     &ICON_PILCROW,
-                    13.0,
                     ignore_ws,
                     "Ignore whitespace",
                     |s| {
@@ -387,7 +310,6 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
                     theme,
                     "diff-wrap-btn",
                     &ICON_WRAP,
-                    13.0,
                     wrap,
                     "Toggle word wrap",
                     |s| {
@@ -471,7 +393,7 @@ fn seg_text_btn(
     label: &'static str,
     active: bool,
     pad_x: f32,
-    on_tap: fn(&mut AppState),
+    on_tap: impl Fn(&mut AppState) + 'static,
 ) -> El {
     let fg = if active {
         theme.text_emphasis
@@ -493,10 +415,9 @@ fn seg_icon_btn(
     theme: &'static Theme,
     key: &'static str,
     ic: &'static rune::Icon,
-    icon_size: f32,
     active: bool,
     label: &'static str,
-    on_tap: fn(&mut AppState),
+    on_tap: impl Fn(&mut AppState) + 'static,
 ) -> El {
     let fg = if active {
         theme.text_emphasis
@@ -507,30 +428,20 @@ fn seg_icon_btn(
         .size(27.0, 24.0)
         .label(label)
         .on_press(on_tap)
-        .child(icon(ic, icon_size).color(fg))
+        .child(icon(ic, 13.0).color(fg))
+}
+
+fn body_message(theme: &Theme, message: &'static str) -> El {
+    col().grow(1.0).w_full().center()
+        .child(text(message).font(ui_font(14.0, 500.0)).color(theme.text_muted))
 }
 
 fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
-    if d.loading && d.diff.is_none() {
-        return col().grow(1.0).w_full().center().child(
-            text("Loading diff...")
-                .font(ui_font(14.0, 500.0))
-                .color(theme.text_muted),
-        );
-    }
     let Some(presentation) = &d.diff else {
-        return col().grow(1.0).w_full().center().child(
-            text("No diff available")
-                .font(ui_font(14.0, 500.0))
-                .color(theme.text_muted),
-        );
+        return body_message(theme, if d.loading { "Loading diff..." } else { "No diff available" });
     };
     if presentation.file.is_binary {
-        return col().grow(1.0).w_full().center().child(
-            text("Binary file — diff preview not available")
-                .font(ui_font(14.0, 500.0))
-                .color(theme.text_muted),
-        );
+        return body_message(theme, "Binary file — diff preview not available");
     }
     if presentation.file.hunks.is_empty() {
         let message = if d.loaded_ignore_ws {
@@ -548,7 +459,7 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
     let diff_mode = d.loaded_diff_mode;
     let wrap = s.config.settings.word_wrap_diff;
     let font_size = s.config.settings.font_size;
-    let code = CodeStyle::new(s, &d.path, theme);
+    let code = CodeStyle::new(s, d.target.path(), theme);
 
     let count = presentation.layout(diff_mode).rows.len();
     let total_rows = count.max(1) as f32;
@@ -557,37 +468,18 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
     let keys = presentation.clone();
     let diff = presentation.clone();
     let target_c = d.target.clone();
-    let busy = s.active_busy_op().cloned();
     let any_busy = s.is_op_busy();
-    let busy_tag: u8 = match busy {
-        Some(BusyOp::ApplyPatch {
-            cached: false,
-            reverse: true,
-        }) => 1,
-        Some(BusyOp::ApplyPatch {
-            cached: true,
-            reverse: false,
-        }) => 2,
-        Some(BusyOp::ApplyPatch {
-            cached: true,
-            reverse: true,
-        }) => 3,
-        Some(_) => 4,
-        None => 0,
-    };
-    let busy_rc = Rc::new(busy);
-    let mode_tag: u8 = match diff_mode {
-        DiffViewMode::Unified => 0,
-        DiffViewMode::Inline => 1,
-        DiffViewMode::Split => 2,
+    let patch_busy = match s.active_busy_op() {
+        Some(BusyOp::ApplyPatch { cached, reverse }) => Some((*cached, *reverse)),
+        _ => None,
     };
     let ver = (
         s.diff_version,
-        mode_tag,
+        diff_mode as u8,
         presentation.copy_right.get(),
         wrap,
         (font_size * 10.0) as i32,
-        busy_tag,
+        patch_busy,
         any_busy,
         s.config.settings.theme,
     );
@@ -608,7 +500,7 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
                     hunk,
                     &diff,
                     &target_c,
-                    busy_rc.as_ref().as_ref(),
+                    patch_busy,
                     any_busy,
                     theme,
                 ),
@@ -675,23 +567,18 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
                 shape = shape.rounded_rect([0.0, y, w, 1.0], 0.0, hunk_col);
             }
 
-            let del_col = theme.diff.minimap_delete.alpha(0.72);
-            for &(start, end) in &layout.del_runs {
-                let y0 = (start as f32 / total_rows) * draw_h;
-                let y1 = (end as f32 / total_rows) * draw_h;
-                let bh = (y1 - y0).max(2.0).min((h - y0).max(0.0));
-                if bh > 0.0 {
-                    shape = shape.rounded_rect([pad_x, y0, col_w, bh], 0.0, del_col);
-                }
-            }
-
-            let add_col = theme.green.alpha(0.72);
-            for &(start, end) in &layout.add_runs {
-                let y0 = (start as f32 / total_rows) * draw_h;
-                let y1 = (end as f32 / total_rows) * draw_h;
-                let bh = (y1 - y0).max(2.0).min((h - y0).max(0.0));
-                if bh > 0.0 {
-                    shape = shape.rounded_rect([add_x, y0, col_w, bh], 0.0, add_col);
+            for (runs, x, color) in [
+                (&layout.del_runs, pad_x, theme.diff.minimap_delete),
+                (&layout.add_runs, add_x, theme.green),
+            ] {
+                let color = color.alpha(0.72);
+                for &(start, end) in runs {
+                    let y0 = (start as f32 / total_rows) * draw_h;
+                    let y1 = (end as f32 / total_rows) * draw_h;
+                    let bh = (y1 - y0).max(2.0).min((h - y0).max(0.0));
+                    if bh > 0.0 {
+                        shape = shape.rounded_rect([x, y0, col_w, bh], 0.0, color);
+                    }
                 }
             }
             shape
@@ -711,23 +598,16 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
             let lens_y = lens[1];
             let lens_h = lens[3];
             let travel = (track_h - lens_h).max(1.0);
-            match d.phase {
-                Phase::Down => {
-                    if d.y >= lens_y && d.y <= lens_y + lens_h {
-                        d.data = d.y - lens_y;
-                    } else {
-                        d.data = lens_h * 0.5;
-                        let target_top = (d.y - d.data).clamp(0.0, track_h - lens_h);
-                        let target_y = (target_top / travel) * max_y;
-                        tx.scroll_to_y("diff-scroll", target_y);
-                    }
+            if d.phase == Phase::Down {
+                if d.y >= lens_y && d.y <= lens_y + lens_h {
+                    d.data = d.y - lens_y;
+                    return;
                 }
-                Phase::Move => {
-                    let target_top = (d.y - d.data).clamp(0.0, track_h - lens_h);
-                    let target_y = (target_top / travel) * max_y;
-                    tx.scroll_to_y("diff-scroll", target_y);
-                }
-                Phase::Up => {}
+                d.data = lens_h * 0.5;
+            }
+            if d.phase != Phase::Up {
+                let target_top = (d.y - d.data).clamp(0.0, track_h - lens_h);
+                tx.scroll_to_y("diff-scroll", (target_top / travel) * max_y);
             }
         })
         .child(lens_el);
@@ -744,7 +624,7 @@ fn build_hunk_header_row(
     hunk_idx: usize,
     diff: &Rc<DiffPresentation>,
     target: &DiffTarget,
-    busy: Option<&BusyOp>,
+    patch_busy: Option<(bool, bool)>,
     any_busy: bool,
     theme: &'static Theme,
 ) -> El {
@@ -766,11 +646,6 @@ fn build_hunk_header_row(
                 .min_w(0.0)
                 .truncate(),
         );
-
-    let patch_busy = match busy {
-        Some(BusyOp::ApplyPatch { cached, reverse }) => Some((*cached, *reverse)),
-        _ => None,
-    };
 
     let actions: &[(_, _, _, _, _)] = match target {
         DiffTarget::WipUnstaged(_) => &[
@@ -892,21 +767,33 @@ fn code_selection(list: El) -> El {
     list.selection_group(true)
         .selection_copy(|selection| {
             // Rune's default joins paragraphs, which collapses consecutive blank lines.
-            Some(selection.texts().iter()
+            let lines = selection
+                .texts()
+                .iter()
                 .filter(|line| line.is_selected())
-                .map(|line| line.text())
-                .collect::<Vec<_>>().join("\n"))
+                .map(|line| line.text());
+            let capacity = lines
+                .clone()
+                .map(|line| line.len() + 1)
+                .sum::<usize>()
+                .saturating_sub(1);
+            let mut copied = String::with_capacity(capacity);
+            let mut lines = lines;
+            if let Some(first) = lines.next() {
+                copied.push_str(first);
+                for line in lines {
+                    copied.push('\n');
+                    copied.push_str(line);
+                }
+            }
+            Some(copied)
         })
         .selection_copy_html(|_| None)
 }
 
-fn fmt_num(n: Option<u32>) -> String {
-    n.map(|v| v.to_string()).unwrap_or_default()
-}
-
 fn line_number(theme: &Theme, number: Option<u32>, width: f32, right_padding: f32) -> El {
     row().w(width).pr(right_padding).py(2.0).child(
-        text(fmt_num(number))
+        text(number.map(|n| n.to_string()).unwrap_or_default())
             .font(mono_font(11.5, 400.0))
             .color(theme.text_muted)
             .w_full()
@@ -919,7 +806,7 @@ fn code_line(
 ) -> El {
     let (bg, bar, word_bg, prefix) = line_colors(style.theme, ln.kind);
     let is_code = ln.kind != DiffLineKind::NoNewline;
-    let code = style.text(&ln.text, Some((&ln.word_ranges, word_bg)), selectable && is_code);
+    let code = style.text(&ln.text, Some((ln.word_range.as_slice(), word_bg)), selectable && is_code);
     let code = if is_code { code } else { code.color(style.theme.text_muted) };
     row().grow(1.0).min_w(0.0).self_stretch().fill(bg)
         .child(row().w(if split { 14.0 } else { 16.0 }).py(2.0).child(
@@ -975,22 +862,11 @@ fn build_split_line_row(
 }
 
 fn build_file_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
-    if d.loading && d.file_content.is_none() {
-        return col().grow(1.0).w_full().center().child(
-            text("Loading file...")
-                .font(ui_font(14.0, 500.0))
-                .color(theme.text_muted),
-        );
-    }
     let Some(content) = &d.file_content else {
-        return col().grow(1.0).w_full().center().child(
-            text("File unavailable")
-                .font(ui_font(14.0, 500.0))
-                .color(theme.text_muted),
-        );
+        return body_message(theme, if d.loading { "Loading file..." } else { "File unavailable" });
     };
 
-    build_file_content(s, &d.path, content.clone(), None, theme)
+    build_file_content(s, d.target.path(), content.clone(), None, theme)
 }
 
 pub(super) fn build_file_content(

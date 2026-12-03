@@ -12,8 +12,22 @@ use super::theme::{
 
 const TOOLBAR_ICON_SIZE: f32 = 22.0;
 
-fn toolbar_glyph(ic: &'static Icon, fg: Color, loading: bool, theme: &'static Theme) -> El {
-    row()
+fn toolbar_btn(
+    key: &'static str,
+    label: &'static str,
+    ic: &'static Icon,
+    enabled: bool,
+    loading: bool,
+    theme: &'static Theme,
+) -> El {
+    let (fg, label_color) = if loading {
+        (theme.cyan, theme.cyan)
+    } else if enabled {
+        (theme.text, theme.text_dim)
+    } else {
+        (theme.text_disabled, theme.text_disabled)
+    };
+    let glyph = row()
         .size(TOOLBAR_ICON_SIZE, TOOLBAR_ICON_SIZE)
         .center()
         .child(if loading {
@@ -23,35 +37,7 @@ fn toolbar_glyph(ic: &'static Icon, fg: Color, loading: bool, theme: &'static Th
                 .build(&theme.kit)
         } else {
             icon(ic, TOOLBAR_ICON_SIZE).color(fg)
-        })
-}
-
-fn toolbar_btn(
-    key: &'static str,
-    label: &'static str,
-    ic: &'static Icon,
-    enabled: bool,
-    active: bool,
-    loading: bool,
-    theme: &'static Theme,
-) -> El {
-    let lit = active || loading;
-    let fg = if loading {
-        theme.cyan
-    } else if !enabled {
-        theme.text_disabled
-    } else if active {
-        theme.cyan
-    } else {
-        theme.text
-    };
-    let lbl_fg = if lit {
-        theme.cyan
-    } else if !enabled {
-        theme.text_disabled
-    } else {
-        theme.text_dim
-    };
+        });
     let mut b = col()
         .key(key)
         .h(44.0)
@@ -77,8 +63,8 @@ fn toolbar_btn(
             .hover(theme.text_emphasis.alpha(0.07))
             .press(theme.text_emphasis.alpha(0.13));
     }
-    b.child(text(label).font(ui_font(12.0, 500.0)).color(lbl_fg))
-        .child(toolbar_glyph(ic, fg, loading, theme))
+    b.child(text(label).font(ui_font(12.0, 500.0)).color(label_color))
+        .child(glyph)
 }
 
 fn breadcrumb(theme: &'static Theme, key: &'static str, label: &'static str, name: String) -> El {
@@ -101,7 +87,7 @@ fn breadcrumb(theme: &'static Theme, key: &'static str, label: &'static str, nam
 pub fn build(s: &AppState, theme: &'static Theme) -> El {
     let has_repo = s.active_repo_path().is_some();
     let any_busy = s.is_op_busy();
-    let busy = s.active_busy_op().cloned();
+    let busy = s.active_busy_op();
     let fetching = s.is_active_repo_fetching();
     let repo_name = s
         .active_repo_path()
@@ -132,124 +118,45 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         )
         .child(breadcrumb(theme, "crumb-branch", "branch", branch_name));
 
-    let undo_busy = matches!(busy, Some(BusyOp::Undo));
-    let redo_busy = matches!(busy, Some(BusyOp::Redo));
-    let push_busy = matches!(busy, Some(BusyOp::Push));
-    let branch_busy = matches!(busy, Some(BusyOp::Branch));
-    let stash_busy = matches!(busy, Some(BusyOp::Stash));
-    let pop_busy = matches!(busy, Some(BusyOp::StashPop));
-
-    let can_undo = has_repo && !s.tab.undo_stack.is_empty() && !any_busy;
-    let can_redo = has_repo && !s.tab.redo_stack.is_empty() && !any_busy;
+    let ready = has_repo && !any_busy;
     let has_wip = s.repo.as_ref().is_some_and(|r| r.total_wip_changes() > 0);
-    let pop_stash = s
-        .repo
-        .as_ref()
-        .and_then(|r| r.latest_stash_for_current_branch())
-        .map(|entry| GitOpRequest::StashPop {
-            selector: entry.selector.clone(),
-            sha: entry.sha.clone(),
-        });
-
-    let mut undo_btn = toolbar_btn(
-        "tb-undo", "Undo", &ICON_UNDO, can_undo, false, undo_busy, theme,
-    );
-    if can_undo {
-        undo_btn = undo_btn.on_press(|s: &mut AppState| {
-            if s.is_op_busy() {
-                return;
-            }
-            if let Some(act) = s.tab.undo_stack.last().cloned() {
-                s.dispatch_op(GitOpRequest::Undo(act));
-            }
-        });
+    let stash = s.repo.as_ref().and_then(|r| r.latest_stash_for_current_branch());
+    let button = |key, label, icon, enabled, loading, action: fn(&mut AppState)| {
+        let button = toolbar_btn(key, label, icon, enabled, loading, theme);
+        if enabled { button.on_press(action) } else { button }
+    };
+    let can_pop = ready && stash.is_some();
+    let mut pop = toolbar_btn("tb-pop", "Pop", &ICON_POP, can_pop, busy == Some(&BusyOp::StashPop), theme);
+    if let Some(stash) = stash.filter(|_| can_pop) {
+        let op = GitOpRequest::StashPop { selector: stash.selector.clone(), sha: stash.sha.clone() };
+        pop = pop.on_press(move |s: &mut AppState| s.dispatch_op(op.clone()));
     }
 
-    let mut redo_btn = toolbar_btn(
-        "tb-redo", "Redo", &ICON_REDO, can_redo, false, redo_busy, theme,
-    );
-    if can_redo {
-        redo_btn = redo_btn.on_press(|s: &mut AppState| {
-            if s.is_op_busy() {
-                return;
-            }
-            if let Some(act) = s.tab.redo_stack.last().cloned() {
-                s.dispatch_op(GitOpRequest::Redo(act));
-            }
-        });
-    }
-
-    let can_fetch = has_repo && !any_busy && !fetching;
-    let mut fetch_btn = toolbar_btn(
-        "tb-fetch",
-        "Fetch",
-        &ICON_FETCH,
-        can_fetch,
-        false,
-        fetching,
-        theme,
-    );
-    if can_fetch {
-        fetch_btn = fetch_btn.on_press(|s: &mut AppState| s.dispatch_op(GitOpRequest::FetchAll));
-    }
-
-    let can_push = has_repo && !any_busy;
-    let mut push_btn = toolbar_btn("tb-push", "Push", &ICON_PUSH, can_push, false, push_busy, theme);
-    if can_push {
-        push_btn = push_btn.on_press(|s: &mut AppState| s.dispatch_op(GitOpRequest::Push));
-    }
-
-    let can_branch = has_repo && !any_busy;
-    let mut branch_btn = toolbar_btn(
-        "tb-branch",
-        "Branch",
-        &ICON_BRANCH,
-        can_branch,
-        false,
-        branch_busy,
-        theme,
-    );
-    if can_branch {
-        branch_btn = branch_btn.on_press(|s: &mut AppState| {
+    let center_actions = row().key("toolbar-actions").center_y().gap(2.0)
+        .child(button("tb-undo", "Undo", &ICON_UNDO,
+            ready && !s.tab.undo_stack.is_empty(), busy == Some(&BusyOp::Undo), |s| {
+                if !s.is_op_busy() && let Some(action) = s.tab.undo_stack.last().cloned() {
+                    s.dispatch_op(GitOpRequest::Undo(action));
+                }
+            }))
+        .child(button("tb-redo", "Redo", &ICON_REDO,
+            ready && !s.tab.redo_stack.is_empty(), busy == Some(&BusyOp::Redo), |s| {
+                if !s.is_op_busy() && let Some(action) = s.tab.redo_stack.last().cloned() {
+                    s.dispatch_op(GitOpRequest::Redo(action));
+                }
+            }))
+        .child(button("tb-fetch", "Fetch", &ICON_FETCH, ready && !fetching, fetching,
+            |s| s.dispatch_op(GitOpRequest::FetchAll)))
+        .child(button("tb-push", "Push", &ICON_PUSH, ready, busy == Some(&BusyOp::Push),
+            |s| s.dispatch_op(GitOpRequest::Push)))
+        .child(button("tb-branch", "Branch", &ICON_BRANCH, ready, busy == Some(&BusyOp::Branch), |s| {
             s.dialog_input1 = rune::TextEdit::default();
             s.dialog_flag = true;
-            s.modal = Some(ModalState::CreateBranch {
-                start_point: "HEAD".to_string(),
-            });
-        });
-    }
-
-    let can_stash = has_repo && has_wip && !any_busy;
-    let mut stash_btn = toolbar_btn(
-        "tb-stash",
-        "Stash",
-        &ICON_STASH,
-        can_stash,
-        false,
-        stash_busy,
-        theme,
-    );
-    if can_stash {
-        stash_btn = stash_btn.on_press(|s: &mut AppState| s.quick_stash());
-    }
-
-    let can_pop = has_repo && pop_stash.is_some() && !any_busy;
-    let mut pop_btn = toolbar_btn("tb-pop", "Pop", &ICON_POP, can_pop, false, pop_busy, theme);
-    if let Some(op) = pop_stash.filter(|_| can_pop) {
-        pop_btn = pop_btn.on_press(move |s: &mut AppState| s.dispatch_op(op.clone()));
-    }
-
-    let center_actions = row()
-        .key("toolbar-actions")
-        .center_y()
-        .gap(2.0)
-        .child(undo_btn)
-        .child(redo_btn)
-        .child(fetch_btn)
-        .child(push_btn)
-        .child(branch_btn)
-        .child(stash_btn)
-        .child(pop_btn);
+            s.modal = Some(ModalState::CreateBranch { start_point: "HEAD".into() });
+        }))
+        .child(button("tb-stash", "Stash", &ICON_STASH, ready && has_wip, busy == Some(&BusyOp::Stash),
+            AppState::quick_stash))
+        .child(pop);
 
     let left_slot = row().grow(1.0).min_w(0.0).center_y().child(breadcrumbs);
     let right_slot = row().grow(1.0).min_w(0.0);

@@ -135,7 +135,7 @@ fn revision_list(s: &AppState, history: &FileHistoryState, width: f32, theme: &'
                         .child(
                             col().grow(1.0).min_w(0.0).gap(2.0)
                                 .child(text(&commit.subject).font(ui_font(12.0, 550.0)).color(theme.text).truncate())
-                                .child(text(format!("{} · {}", commit.author_name, date(commit.timestamp)))
+                                .child(text(format!("{} · {}", commit.author_name, format_timestamp(commit.timestamp, false)))
                                     .font(ui_font(11.0, 400.0)).color(theme.text_muted).truncate()),
                         )
                         .child(text(&commit.short_sha).font(mono_font(11.0, 400.0)).color(theme.text_dim)),
@@ -219,7 +219,7 @@ pub(super) fn blame_gutter(s: &AppState, blame: &[FileBlameLine], index: usize, 
             .child(author_avatar(s, theme, author, email, 15.0).mt(3.0))
             .child(text(subject).grow(1.0).min_w(0.0).py(2.0).truncate()
                 .font(ui_font(11.5, 500.0)).color(theme.text_dim))
-            .children((width >= 200.0).then(|| text(date(timestamp)).py(2.0)
+            .children((width >= 200.0).then(|| text(format_timestamp(timestamp, false)).py(2.0)
                 .font(mono_font(10.5, 400.0)).color(theme.text_muted)));
     }
     gutter
@@ -237,9 +237,4 @@ fn author_avatar(s: &AppState, theme: &Theme, author: &str, email: &str, size: f
 fn status(theme: &Theme, message: &str) -> El {
     text(message).w_full().px(12.0).py(8.0).wrap()
         .font(ui_font(12.0, 400.0)).color(theme.text_muted)
-}
-
-fn date(timestamp: i64) -> String {
-    let full = format_timestamp(timestamp);
-    full.split_whitespace().next().unwrap_or(&full).to_owned()
 }

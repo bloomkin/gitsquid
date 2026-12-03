@@ -9,7 +9,7 @@ use rune::{
 use rune_kit::{Placement, ScrollBar, TextInput, popover};
 
 use crate::git::graph::{GraphNodeKind, GraphRow};
-use crate::git::{BranchDrop, Commit, FileStatus, GitOpRequest, RefInfo, RefKind, ResetMode};
+use crate::git::{BranchDrop, Commit, GitOpRequest, RefInfo, RefKind, RepoData, ResetMode};
 use crate::state::{
     AppState, CenterView, ContextMenuState, ContextTarget, GraphBranchDrag, GraphDropTarget, ModalState,
 };
@@ -32,27 +32,31 @@ fn ref_group_key(sha: &str) -> String {
     format!("graph-ref-group-{sha}")
 }
 
-fn sorted_refs<'a>(refs: &[&'a RefInfo]) -> Vec<&'a RefInfo> {
-    let mut sorted = refs.to_vec();
-    sorted.sort_by_key(|r| match r.kind {
-        RefKind::LocalBranch if r.is_head => 0,
+fn ref_priority(reference: &RefInfo) -> u8 {
+    match reference.kind {
+        RefKind::LocalBranch if reference.is_head => 0,
         RefKind::LocalBranch => 1,
         RefKind::RemoteBranch => 2,
         RefKind::Tag => 3,
-    });
-    sorted
+    }
 }
 
-fn ref_label_overflow<'a>(primary: &RefInfo, refs: &[&'a RefInfo]) -> (Option<&'a RefInfo>, usize) {
+fn indexed_refs<'a>(repo: &'a RepoData, sha: &str) -> impl ExactSizeIterator<Item = &'a RefInfo> + Clone {
+    repo.graph.ref_indices(sha).iter().map(|&index| &repo.refs[index])
+}
+
+fn ref_label_overflow<'a>(
+    primary: &RefInfo,
+    refs: impl ExactSizeIterator<Item = &'a RefInfo>,
+) -> (Option<&'a RefInfo>, usize) {
+    let count = refs.len();
     let remote = if primary.kind == RefKind::LocalBranch {
-        refs.iter().copied()
-            .filter(|r| r.kind == RefKind::RemoteBranch && r.name == primary.name)
+        refs.filter(|r| r.kind == RefKind::RemoteBranch && r.name == primary.name)
             .max_by_key(|r| primary.upstream.as_deref() == r.full_name.strip_prefix("refs/remotes/"))
     } else {
         None
     };
-    let shown = 1 + usize::from(remote.is_some());
-    (remote, refs.len().saturating_sub(shown))
+    (remote, count.saturating_sub(1 + usize::from(remote.is_some())))
 }
 
 fn ref_menu_open(s: &AppState) -> bool {
@@ -255,10 +259,9 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
         return None;
     }
     let sha = s.graph_ref_hover.as_deref()?;
-    let refs = s.repo.as_ref()?.refs_for_sha(sha);
-    let sorted = sorted_refs(&refs);
-    let primary = *sorted.first()?;
-    let (remote, extra) = ref_label_overflow(primary, &sorted);
+    let refs = indexed_refs(s.repo.as_ref()?, sha);
+    let primary = refs.clone().min_by_key(|r| ref_priority(r))?;
+    let (remote, extra) = ref_label_overflow(primary, refs.clone());
     if extra == 0 {
         return None;
     }
@@ -319,6 +322,8 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
         super::with_ref_context_menu(with_branch_drag(item, reference), reference, true)
     };
     let primary_item = build_item(primary);
+    let mut sorted: Vec<_> = refs.collect();
+    sorted.sort_by_key(|r| ref_priority(r));
     let remaining = popover::fit_scroll(col().w_full().children(
         sorted.into_iter().skip(1)
             .filter(|r| remote.is_none_or(|remote| remote.full_name != r.full_name))
@@ -373,6 +378,13 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
 
     let graph_w = ((repo.graph.max_lanes as f32) * LANE_SPACING + 48.0).clamp(72.0, 280.0);
 
+    let heading = |cell: El, label| {
+        cell.child(
+            text(label)
+                .font(ui_font(10.5, 700.0))
+                .color(theme.text_muted),
+        )
+    };
     let table_header = row()
         .key("graph-header")
         .w_full()
@@ -380,27 +392,9 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         .fill(theme.panel)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.border)
         .center_y()
-        .child(
-            row().w(BRANCH_COL_W).px(10.0).child(
-                text("BRANCH / TAG")
-                    .font(ui_font(10.5, 700.0))
-                    .color(theme.text_muted),
-            ),
-        )
-        .child(
-            row().w(graph_w).px(6.0).child(
-                text("GRAPH")
-                    .font(ui_font(10.5, 700.0))
-                    .color(theme.text_muted),
-            ),
-        )
-        .child(
-            row().grow(1.0).px(8.0).child(
-                text("COMMIT MESSAGE")
-                    .font(ui_font(10.5, 700.0))
-                    .color(theme.text_muted),
-            ),
-        );
+        .child(heading(row().w(BRANCH_COL_W).px(10.0), "BRANCH / TAG"))
+        .child(heading(row().w(graph_w).px(6.0), "GRAPH"))
+        .child(heading(row().grow(1.0).px(8.0), "COMMIT MESSAGE"));
 
     let row_count = repo.graph.rows.len();
     let version = (
@@ -440,18 +434,16 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 let Some(c) = repo.commits.get(gr.commit_idx) else {
                     return el().h(ROW_H);
                 };
-                let refs = repo.refs_for_sha(&c.sha);
+                let refs = indexed_refs(repo, &c.sha);
                 let selected = s.tab.selected_commit.as_deref() == Some(c.sha.as_str());
                 let avatar = s
                     .avatar_for_email(&c.author_email)
-                    .filter(|img| img.is_ready())
-                    .cloned();
-                let wip_counts = if c.is_wip {
-                    Some(compute_wip_counts(repo))
-                } else {
-                    None
-                };
-                let ghost_ref = if !c.is_wip && c.stash_index.is_none() && refs.is_empty() {
+                    .filter(|img| img.is_ready());
+                let wip = c.is_wip.then(|| {
+                    let counts = super::file_change_counts(repo.unstaged.iter().chain(&repo.staged));
+                    (&s.tab.wip_inline_summary, counts)
+                });
+                let ghost_ref = if !c.is_wip && c.stash_index.is_none() && refs.len() == 0 {
                     gr.containing_ref.and_then(|idx| repo.refs.get(idx))
                 } else {
                     None
@@ -461,13 +453,12 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     row_idx,
                     gr,
                     c,
-                    &refs,
+                    refs,
                     ghost_ref,
                     graph_w,
                     selected,
                     avatar,
-                    wip_counts,
-                    c.is_wip.then_some(&s.tab.wip_inline_summary),
+                    wip,
                     s.graph_branch_drag.as_ref().and_then(|drag| drag.target.as_ref())
                         .filter(|target| target.sha == c.sha),
                 )
@@ -539,35 +530,17 @@ fn build_search_popover(s: &AppState, theme: &'static Theme) -> El {
         .build(&theme.kit)
         .key("graph-search-input");
 
-    let mut prev_btn = row()
-        .key("search-prev-btn")
-        .size(24.0, 24.0)
-        .radius(3.0)
-        .center()
-        .label("Previous match");
-    let mut next_btn = row()
-        .key("search-next-btn")
-        .size(24.0, 24.0)
-        .radius(3.0)
-        .center()
-        .label("Next match");
-
-    if has_matches {
-        prev_btn = prev_btn
-            .hover(theme.text_emphasis.alpha(0.14))
-            .on_press_tx(|s: &mut AppState, tx| s.step_search_match(-1, tx));
-        next_btn = next_btn
-            .hover(theme.text_emphasis.alpha(0.14))
-            .on_press_tx(|s: &mut AppState, tx| s.step_search_match(1, tx));
-    }
-
-    let arrow_col = if has_matches {
-        theme.text_emphasis
-    } else {
-        theme.text_emphasis.alpha(0.45)
+    let navigation = |key, glyph, label, step| {
+        let button = row().key(key).size(24.0, 24.0).radius(3.0).center().label(label);
+        let fg = if has_matches { theme.text_emphasis } else { theme.text_emphasis.alpha(0.45) };
+        let button = if has_matches {
+            button.hover(theme.text_emphasis.alpha(0.14))
+                .on_press_tx(move |s: &mut AppState, tx| s.step_search_match(step, tx))
+        } else {
+            button
+        };
+        button.child(icon(glyph, 13.0).color(fg))
     };
-    prev_btn = prev_btn.child(icon(&ICON_ARROW_UP, 13.0).color(arrow_col));
-    next_btn = next_btn.child(icon(&ICON_ARROW_DOWN, 13.0).color(arrow_col));
 
     row()
         .key("graph-search-popover")
@@ -604,8 +577,8 @@ fn build_search_popover(s: &AppState, theme: &'static Theme) -> El {
                 .color(theme.text_emphasis)
                 .min_w(60.0),
         )
-        .child(prev_btn)
-        .child(next_btn)
+        .child(navigation("search-prev-btn", &ICON_ARROW_UP, "Previous match", -1))
+        .child(navigation("search-next-btn", &ICON_ARROW_DOWN, "Next match", 1))
         .child(
             row()
                 .key("close-search-btn")
@@ -619,44 +592,21 @@ fn build_search_popover(s: &AppState, theme: &'static Theme) -> El {
         )
 }
 
-fn compute_wip_counts(repo: &crate::git::RepoData) -> (usize, usize, usize, usize) {
-    let (mut added, mut modified, mut deleted, mut renamed) = (0, 0, 0, 0);
-    for f in repo.unstaged.iter().chain(repo.staged.iter()) {
-        match f.status {
-            FileStatus::Added | FileStatus::Untracked => added += 1,
-            FileStatus::Modified | FileStatus::Conflicted => modified += 1,
-            FileStatus::Deleted => deleted += 1,
-            FileStatus::Renamed | FileStatus::Copied => renamed += 1,
-        }
-    }
-    (added, modified, deleted, renamed)
-}
-
-fn wip_input_width(text: &str) -> f32 {
-    if text.is_empty() {
-        return 124.0;
-    }
-    ((text.chars().count() as f32) * 7.6 + 32.0).clamp(124.0, 560.0)
-}
-
 #[allow(clippy::too_many_arguments)]
-fn build_graph_row(
+fn build_graph_row<'a>(
     theme: &'static Theme,
     row_idx: usize,
     gr: &GraphRow,
     c: &Commit,
-    refs: &[&RefInfo],
+    refs: impl ExactSizeIterator<Item = &'a RefInfo> + Clone,
     ghost_ref: Option<&RefInfo>,
     graph_w: f32,
     selected: bool,
-    avatar: Option<Image>,
-    wip_counts: Option<(usize, usize, usize, usize)>,
-    wip_edit: Option<&TextEdit>,
+    avatar: Option<&Image>,
+    wip: Option<(&TextEdit, [usize; 4])>,
     drop_target: Option<&GraphDropTarget>,
 ) -> El {
     let sha = c.sha.clone();
-    let sha_ctx = c.sha.clone();
-    let short_ctx = c.short_sha.clone();
     let is_real_commit = !c.is_wip && c.stash_index.is_none();
 
     let mut row_el = row()
@@ -672,6 +622,8 @@ fn build_graph_row(
         });
 
     if is_real_commit {
+        let sha_ctx = c.sha.clone();
+        let short_ctx = c.short_sha.clone();
         row_el = observe_branch_drop_target(row_el, &c.sha, None).on_secondary_press(move |s: &mut AppState, p, _| {
             s.context_menu = Some(ContextMenuState {
                 point: p,
@@ -701,7 +653,7 @@ fn build_graph_row(
         graph_w,
         selected,
         connector_color,
-        avatar.as_ref(),
+        avatar,
         &c.author_email,
     );
 
@@ -717,11 +669,10 @@ fn build_graph_row(
     } else {
         theme.row_hover
     };
-    let msg_cell = if c.is_wip {
-        let (added, modified, deleted, renamed) = wip_counts.unwrap_or((0, 0, 0, 0));
-        let fallback_edit = TextEdit::default();
-        let edit = wip_edit.unwrap_or(&fallback_edit);
-        let inline_w = wip_input_width(&edit.text);
+    let message = row().grow(1.0).min_w(0.0).h(ROW_H - 4.0)
+        .pl(10.0).pr(right_pad).fill(msg_bg).hover(msg_hover).center_y();
+    let msg_cell = if let Some((edit, [added, modified, deleted, renamed])) = wip {
+        let inline_w = (edit.text.chars().count() as f32 * 7.6 + 32.0).clamp(124.0, 560.0);
         let wip_input = TextInput::new(edit)
             .plain()
             .width(None)
@@ -743,16 +694,7 @@ fn build_graph_row(
             .build(&theme.kit)
             .key("wip-inline-input");
 
-        let mut wip_row = row()
-            .grow(1.0)
-            .min_w(0.0)
-            .h(ROW_H - 4.0)
-            .pl(10.0)
-            .pr(right_pad)
-            .fill(msg_bg)
-            .hover(msg_hover)
-            .gap(10.0)
-            .center_y()
+        let mut wip_row = message.gap(10.0)
             .child(
                 row()
                     .key("wip-inline-box")
@@ -808,16 +750,7 @@ fn build_graph_row(
         wip_row.child(row().grow(1.0))
     } else {
         let subject_color = if selected { theme.text_emphasis } else { theme.graph.message_text };
-        let mut cell = row()
-            .grow(1.0)
-            .min_w(0.0)
-            .h(ROW_H - 4.0)
-            .pl(10.0)
-            .pr(right_pad)
-            .fill(msg_bg)
-            .hover(msg_hover)
-            .gap(8.0)
-            .center_y()
+        let cell = message.gap(8.0)
             .child(
                 text(&c.subject)
                     .font(ui_font(13.0, 400.0))
@@ -827,18 +760,17 @@ fn build_graph_row(
                     .truncate(),
             );
         if !c.body.is_empty() {
-            cell = cell.child(
+            cell.child(
                 text(&c.body)
                     .font(ui_font(12.0, 400.0))
                     .color(theme.graph.message_body)
                     .grow(1.0)
                     .min_w(0.0)
                     .truncate(),
-            );
+            )
         } else {
-            cell = cell.child(row().grow(1.0));
+            cell.child(row().grow(1.0))
         }
-        cell
     };
 
     row_el = row_el
@@ -876,11 +808,11 @@ fn wip_count_chip(theme: &'static Theme, glyph: El, count: usize) -> El {
     )
 }
 
-fn build_branch_cell(
+fn build_branch_cell<'a>(
     theme: &'static Theme,
     gr: &GraphRow,
     sha: &str,
-    refs: &[&RefInfo],
+    refs: impl ExactSizeIterator<Item = &'a RefInfo> + Clone,
     ghost_ref: Option<&RefInfo>,
     selected: bool,
     drop_label: Option<&str>,
@@ -892,7 +824,7 @@ fn build_branch_cell(
         .center_y()
         .gap(3.0);
 
-    if refs.is_empty() {
+    let Some(primary) = refs.clone().min_by_key(|r| ref_priority(r)) else {
         if let Some(ghost) = ghost_ref {
             let ic = if ghost.kind == RefKind::RemoteBranch {
                 &ICON_REMOTE
@@ -927,11 +859,8 @@ fn build_branch_cell(
             return (base.child(pill), None);
         }
         return (base, None);
-    }
-
-    let sorted = sorted_refs(refs);
-    let primary = sorted[0];
-    let (remote, extra) = ref_label_overflow(primary, &sorted);
+    };
+    let (remote, extra) = ref_label_overflow(primary, refs);
 
     let lane_col = theme.lane_color(gr.node_color);
 
@@ -1054,18 +983,23 @@ fn push_circle_path(cx: f32, cy: f32, r: f32) -> Path {
     p.close()
 }
 
-fn draw_dashed_vline(
+const TRACK_WIDTH: f32 = 2.8;
+
+fn draw_vertical_track(
     mut shape: Shape,
     x: f32,
     y0: f32,
     y1: f32,
-    width: f32,
+    dashed: bool,
     color: Color,
 ) -> Shape {
+    if !dashed {
+        return shape.line([x, y0], [x, y1], TRACK_WIDTH, LineCap::Butt, color);
+    }
     let mut y = y0;
     while y < y1 {
         let end = (y + 2.8).min(y1);
-        shape = shape.line([x, y], [x, end], width, LineCap::Butt, color);
+        shape = shape.line([x, y], [x, end], 2.0, LineCap::Butt, color);
         y += 5.0;
     }
     shape
@@ -1180,7 +1114,6 @@ fn build_graph_cell(
     let cx = lane_x(gr.node_lane);
     let node_col = theme.lane_color(gr.node_color);
     let mut shape = Shape::new().view_box(graph_w, ROW_H);
-    let track_w = 2.8;
 
     // Inset lane ribbon + crisp 2px right-edge accent bar (matches GitKraken row highlight)
     let band_y = 2.0;
@@ -1204,13 +1137,14 @@ fn build_graph_cell(
 
     // Pass-through vertical tracks
     for &(l, col_idx, dashed) in &gr.pass_through {
-        let x = lane_x(l);
-        let col = theme.lane_color(col_idx);
-        if dashed {
-            shape = draw_dashed_vline(shape, x, 0.0, ROW_H, 2.0, col);
-        } else {
-            shape = shape.line([x, 0.0], [x, ROW_H], track_w, LineCap::Butt, col);
-        }
+        shape = draw_vertical_track(
+            shape,
+            lane_x(l),
+            0.0,
+            ROW_H,
+            dashed,
+            theme.lane_color(col_idx),
+        );
     }
 
     // Top links (y=0 -> mid_y) with orthogonal rounded 90-degree elbows
@@ -1219,11 +1153,7 @@ fn build_graph_cell(
         let x2 = lane_x(seg.to_lane);
         let col = theme.lane_color(seg.color);
         if seg.from_lane == seg.to_lane {
-            if seg.dashed {
-                shape = draw_dashed_vline(shape, x1, 0.0, mid_y, 2.0, col);
-            } else {
-                shape = shape.line([x1, 0.0], [x1, mid_y], track_w, LineCap::Butt, col);
-            }
+            shape = draw_vertical_track(shape, x1, 0.0, mid_y, seg.dashed, col);
         } else if seg.dashed {
             shape = draw_dashed_elbow(shape, x1, x2, mid_y, col);
         } else {
@@ -1235,7 +1165,7 @@ fn build_graph_cell(
                 .line_to([x1, mid_y - r])
                 .quad_to([x1, mid_y], [x1 + sign * r, mid_y])
                 .line_to([x2, mid_y]);
-            shape = shape.stroke_path(&path, track_w, LineCap::Round, col);
+            shape = shape.stroke_path(&path, TRACK_WIDTH, LineCap::Round, col);
         }
     }
 
@@ -1245,11 +1175,7 @@ fn build_graph_cell(
         let x2 = lane_x(seg.to_lane);
         let col = theme.lane_color(seg.color);
         if seg.from_lane == seg.to_lane {
-            if seg.dashed {
-                shape = draw_dashed_vline(shape, x1, mid_y, ROW_H, 2.0, col);
-            } else {
-                shape = shape.line([x1, mid_y], [x1, ROW_H], track_w, LineCap::Butt, col);
-            }
+            shape = draw_vertical_track(shape, x1, mid_y, ROW_H, seg.dashed, col);
         } else {
             let dx = x2 - x1;
             let sign = dx.signum();
@@ -1259,7 +1185,7 @@ fn build_graph_cell(
                 .line_to([x2 - sign * r, mid_y])
                 .quad_to([x2, mid_y], [x2, mid_y + r])
                 .line_to([x2, ROW_H]);
-            shape = shape.stroke_path(&path, track_w, LineCap::Round, col);
+            shape = shape.stroke_path(&path, TRACK_WIDTH, LineCap::Round, col);
         }
     }
 
@@ -1313,22 +1239,14 @@ fn build_graph_cell(
                 .child(icon(&ICON_STASH, 16.0).color(node_col)),
         );
     } else if gr.node_kind == GraphNodeKind::Normal {
+        let bubble = row().absolute(cx - 11.5, mid_y - 11.5).size(23.0, 23.0)
+            .radius(11.5).center();
         let bubble = if let Some(img) = avatar {
-            row()
-                .absolute(cx - 11.5, mid_y - 11.5)
-                .size(23.0, 23.0)
-                .radius(11.5)
+            bubble
                 .fill(node_col)
-                .center()
                 .child(el().size(19.0, 19.0).radius(9.5).pixels(img.pixels()))
         } else {
-            row()
-                .absolute(cx - 11.5, mid_y - 11.5)
-                .size(23.0, 23.0)
-                .radius(11.5)
-                .fill(theme.author_tint(author_email))
-                .border(2.4, node_col)
-                .center()
+            bubble.fill(theme.author_tint(author_email)).border(2.4, node_col)
                 .child(
                     text(&gr.initials)
                         .font(ui_font(9.0, 700.0))

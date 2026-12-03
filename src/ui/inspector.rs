@@ -1,4 +1,4 @@
-mod files;
+pub(super) mod files;
 mod message;
 
 pub(crate) use files::InspectorFiles;
@@ -19,27 +19,28 @@ use super::theme::{
     mono_font, parse_hex, ui_font,
 };
 
-/// Howard Hinnant civil-from-days algorithm in UTC/local offset approx (YYYY-MM-DD HH:MM).
-pub fn format_timestamp(ts: i64) -> String {
+/// Howard Hinnant's civil-from-days algorithm, with timestamps in UTC.
+pub(super) fn format_timestamp(ts: i64, with_time: bool) -> String {
     if ts <= 0 {
         return "—".to_string();
     }
-    let days = ts.div_euclid(86400);
-    let rem = ts.rem_euclid(86400);
-    let hour = rem / 3600;
-    let min = (rem % 3600) / 60;
-
-    let z = days + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = (z - era * 146097) as u64;
+    let z = ts / 86400 + 719468;
+    let era = z / 146097;
+    let doe = z - era * 146097;
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe as i64 + era * 400;
+    let y = yoe + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = y + if m <= 2 { 1 } else { 0 };
-    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}")
+    if with_time {
+        let hour = ts / 3600 % 24;
+        let min = ts / 60 % 60;
+        format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}")
+    } else {
+        format!("{year:04}-{m:02}-{d:02}")
+    }
 }
 
 pub fn build(s: &AppState, theme: &'static Theme) -> El {
@@ -50,32 +51,20 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         .min_h(0.0)
         .fill(theme.panel);
 
+    let empty = |base: El, message| {
+        base.center().child(text(message).font(ui_font(12.0, 400.0)).color(theme.text_muted))
+    };
     let Some(repo) = &s.repo else {
-        return base.center().child(
-            text("Select a commit or change")
-                .font(ui_font(12.0, 400.0))
-                .color(theme.text_muted),
-        );
+        return empty(base, "Select a commit or change");
     };
-
     let Some(sel_sha) = &s.tab.selected_commit else {
-        return base.center().child(
-            text("No commit selected")
-                .font(ui_font(12.0, 400.0))
-                .color(theme.text_muted),
-        );
+        return empty(base, "No commit selected");
     };
-
     if sel_sha == "__wip__" {
         return build_wip_inspector(s, theme, repo);
     }
-
     let Some(commit) = repo.commit_by_sha(sel_sha) else {
-        return base.center().child(
-            text("Commit not loaded")
-                .font(ui_font(12.0, 400.0))
-                .color(theme.text_muted),
-        );
+        return empty(base, "Commit not loaded");
     };
 
     let mut signature_slot = row().size(26.0, 26.0).center();
@@ -149,7 +138,6 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         )
         .child(row().w(26.0));
 
-    let initials = initials_of(&commit.author_name);
     let mut parents_row = row().gap(4.0).center_y();
     for p in &commit.parents {
         let p_full = p.clone();
@@ -185,7 +173,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
             .fill(theme.author_tint(&commit.author_email))
             .border(1.0, theme.border_strong)
             .center()
-            .child(text(initials).font(ui_font(12.5, 700.0)).color(theme.text_emphasis))
+            .child(text(initials_of(&commit.author_name)).font(ui_font(12.5, 700.0)).color(theme.text_emphasis))
     };
 
     let author_row = row().w_full().gap(8.0).center_y().child(avatar_el).child(
@@ -209,7 +197,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     .child(parents_row),
             )
             .child(
-                text(format!("authored {}", format_timestamp(s.commit_metadata.as_ref().map_or(commit.timestamp, |m| m.authored_at))))
+                text(format!("authored {}", format_timestamp(s.commit_metadata.as_ref().map_or(commit.timestamp, |m| m.authored_at), true)))
                     .font(ui_font(11.5, 400.0))
                     .color(theme.text_muted)
                     .truncate(),
@@ -281,19 +269,7 @@ fn mode_chip(
 }
 
 fn summarize_changes(theme: &'static Theme, files: &[FileChange]) -> El {
-    let mut m = 0;
-    let mut a = 0;
-    let mut d = 0;
-    let mut r = 0;
-    for f in files {
-        match f.status {
-            FileStatus::Modified => m += 1,
-            FileStatus::Added | FileStatus::Untracked => a += 1,
-            FileStatus::Deleted => d += 1,
-            FileStatus::Renamed | FileStatus::Copied => r += 1,
-            FileStatus::Conflicted => m += 1,
-        }
-    }
+    let [a, m, d, r] = super::file_change_counts(files);
     let mut out = row().w_full().gap(10.0).center_y().flex_wrap();
     let item = |count: usize, label: &str, col: rune::Color| {
         row()
@@ -306,17 +282,15 @@ fn summarize_changes(theme: &'static Theme, files: &[FileChange]) -> El {
                     .color(theme.text_dim),
             )
     };
-    if a > 0 {
-        out = out.child(item(a, "added", theme.green));
-    }
-    if m > 0 {
-        out = out.child(item(m, "modified", theme.amber));
-    }
-    if d > 0 {
-        out = out.child(item(d, "deleted", theme.red));
-    }
-    if r > 0 {
-        out = out.child(item(r, "renamed", theme.blue));
+    for (count, label, color) in [
+        (a, "added", theme.green),
+        (m, "modified", theme.amber),
+        (d, "deleted", theme.red),
+        (r, "renamed", theme.blue),
+    ] {
+        if count > 0 {
+            out = out.child(item(count, label, color));
+        }
     }
     if files.is_empty() {
         out = out.child(
@@ -382,13 +356,12 @@ fn build_commit_file_row(
     pl: f32,
     show_dir: bool,
 ) -> El {
-    let path_open = f.path.clone();
     let sha_owned = sha.to_string();
     let target = target_for_commit_file(sha, f.path.clone());
     changed_file_row(theme, f, selected, pl, show_dir)
         .on_press_tx(move |s: &mut AppState, tx| {
             tx.blur();
-            s.open_diff(target.clone(), path_open.clone(), Some(sha_owned.clone()));
+            s.open_diff(target.clone(), Some(sha_owned.clone()));
         })
 }
 
@@ -403,7 +376,7 @@ fn is_wip_file_selected(s: &AppState, path: &str, staged: bool) -> bool {
 
 fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::RepoData) -> El {
     let any_busy = s.is_op_busy();
-    let busy = s.active_busy_op().cloned();
+    let busy = s.active_busy_op();
     let total = repo.total_wip_changes();
     let branch_name = repo.head_branch.as_deref().unwrap_or("HEAD");
     let change_label = if total == 1 {
@@ -708,30 +681,38 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
 fn build_wip_section(s: &AppState, theme: &'static Theme, staged: bool, count: usize) -> El {
     let busy = s.active_busy_op();
     let mut section = col().grow(1.0).min_h(0.0).w_full();
-    let (label, file_section, loading, mut action, op) = if staged {
-        section = section
-            .key("wip-staged-section")
+    let (label, file_section) = if staged {
+        section = section.key("wip-staged-section")
             .border_sides([1.0, 0.0, 0.0, 0.0], theme.border);
-        let loading = matches!(busy, Some(BusyOp::UnstageAll));
-        let action = if loading {
-            theme.unstage_loading_btn("unstage-all-btn", "Unstaging...", 25.0)
-        } else {
-            theme.unstage_outline_btn("unstage-all-btn", "Unstage All Changes", 25.0)
-        };
-        ("Staged", files::Section::Staged, loading, action, GitOpRequest::UnstageAll)
+        ("Staged", files::Section::Staged)
     } else {
         section = section.key("wip-unstaged-section");
-        let loading = matches!(busy, Some(BusyOp::StageAll));
-        let action = if loading {
-            theme.stage_loading_btn("stage-all-btn", "Staging...", 25.0)
-        } else {
-            theme.stage_outline_btn("stage-all-btn", "Stage All Changes", 25.0)
-        };
-        ("Unstaged", files::Section::Unstaged, loading, action, GitOpRequest::StageAll)
+        ("Unstaged", files::Section::Unstaged)
     };
-    if !loading && !s.is_op_busy() {
-        action = action.on_press(move |s: &mut AppState| s.dispatch_op(op.clone()));
-    }
+    let action = (count > 0).then(|| {
+        let (button, loading, op) = if staged {
+            let loading = matches!(busy, Some(BusyOp::UnstageAll));
+            let button = if loading {
+                theme.unstage_loading_btn("unstage-all-btn", "Unstaging...", 25.0)
+            } else {
+                theme.unstage_outline_btn("unstage-all-btn", "Unstage All Changes", 25.0)
+            };
+            (button, loading, GitOpRequest::UnstageAll)
+        } else {
+            let loading = matches!(busy, Some(BusyOp::StageAll));
+            let button = if loading {
+                theme.stage_loading_btn("stage-all-btn", "Staging...", 25.0)
+            } else {
+                theme.stage_outline_btn("stage-all-btn", "Stage All Changes", 25.0)
+            };
+            (button, loading, GitOpRequest::StageAll)
+        };
+        if !loading && !s.is_op_busy() {
+            button.on_press(move |s: &mut AppState| s.dispatch_op(op.clone()))
+        } else {
+            button
+        }
+    });
     let header = row()
         .w_full()
         .h(32.0)
@@ -745,7 +726,7 @@ fn build_wip_section(s: &AppState, theme: &'static Theme, staged: bool, count: u
                 .color(theme.text_dim)
                 .grow(1.0),
         )
-        .children((count > 0).then_some(action));
+        .children(action);
     section.child(header).child(files::build(s, theme, file_section))
 }
 
@@ -787,29 +768,11 @@ fn build_wip_file_row(
     any_busy: bool,
 ) -> El {
     let path_diff = f.path.clone();
-    let path_stage = f.path.clone();
     let path_ctx = f.path.clone();
     let untracked = f.status == FileStatus::Untracked;
-
-    let row_loading = if staged {
-        matches!(busy, Some(BusyOp::UnstageFile(p)) if p == &f.path)
-    } else {
-        matches!(busy, Some(BusyOp::StageFile(p)) if p == &f.path)
-    };
-
     let key = format!("{}-{}", if staged { "unstage" } else { "stage" }, f.path);
-    let mut action_btn = match (staged, row_loading) {
-        (true, true) => theme.unstage_loading_btn(key, "Unstaging...", 23.0),
-        (false, true) => theme.stage_loading_btn(key, "Staging...", 23.0),
-        (true, false) => theme.unstage_outline_btn(key, "Unstage File", 23.0),
-        (false, false) => theme.stage_outline_btn(key, "Stage File", 23.0),
-    };
-    if !row_loading && !any_busy {
-        action_btn = action_btn.on_press(move |s: &mut AppState| {
-            let path = path_stage.clone();
-            s.dispatch_op(if staged { GitOpRequest::UnstageFile(path) } else { GitOpRequest::StageFile(path) });
-        });
-    }
+    let (action_btn, row_loading) =
+        super::stage_file_button(theme, key, &f.path, staged, 23.0, busy, any_busy);
 
     let mut actions = row().center_y();
     if !row_loading {
@@ -826,7 +789,7 @@ fn build_wip_file_row(
             } else {
                 DiffTarget::WipUnstaged(path_diff.clone())
             };
-            s.open_diff(target, path_diff.clone(), None);
+            s.open_diff(target, None);
         })
         .on_secondary_press(move |s: &mut AppState, p, _| {
             s.context_menu = Some(ContextMenuState {

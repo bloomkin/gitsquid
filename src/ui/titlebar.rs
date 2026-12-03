@@ -19,7 +19,7 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
         rects_guard[..group.repos.len()].to_vec()
     };
 
-    let mut tabs: Vec<El> = group
+    let tabs = group
         .repos
         .iter()
         .enumerate()
@@ -32,7 +32,6 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
                 theme.titlebar
             };
             let fg = if active { theme.text } else { theme.text_dim };
-            let rect_live = rect_lives[idx].clone();
 
             let close_btn = row()
                 .key(format!("tab-close-{path}"))
@@ -58,7 +57,7 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
                 })
                 .center_y()
                 .no_window_drag()
-                .drawn_rect_into(&rect_live)
+                .drawn_rect_into(&rect_lives[idx])
                 .on_press(move |s: &mut AppState| s.activate_repo_tab(idx))
                 .on_middle_press(move |s: &mut AppState, _| s.close_repo_tab(idx))
                 .on_secondary_press(move |s: &mut AppState, p, _| {
@@ -172,8 +171,7 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
                 tab = tab.border(1.0, theme.border_strong);
             }
             tab
-        })
-        .collect();
+        });
 
     // Add repo tab '+' button (click opens folder picker; secondary press opens Clone modal).
     let add_btn = row()
@@ -202,7 +200,6 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
             s.modal = Some(ModalState::CloneRepo);
         })
         .child(icon(&ICON_PLUS, 15.0).color(theme.text_dim));
-    tabs.push(add_btn);
 
     let tab_strip = row()
         .key("repo-tab-strip")
@@ -213,10 +210,9 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
         .scroll_x()
         .center_y()
         .gap(3.0)
-        .children(tabs);
+        .children(tabs.chain(Some(add_btn)));
 
     // Top-right Repo Group Switcher pill (replaces GitKraken's profile badge).
-    let group_label = group.name.clone();
     let group_btn = row()
         .key("group-switcher")
         .h(30.0)
@@ -238,7 +234,7 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
         })
         .child(row().size(8.5, 8.5).radius(4.25).fill(theme.cyan))
         .child(
-            text(group_label)
+            text(&group.name)
                 .font(ui_font(12.5, 600.0))
                 .color(theme.text)
                 .max_w(140.0)

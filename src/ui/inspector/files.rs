@@ -17,14 +17,22 @@ pub(super) const ROW_HEIGHT: f32 = 36.0;
 pub(super) const NAME_SIZE: f32 = 16.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Section {
+pub(in crate::ui) enum Section {
     Commit,
     Unstaged,
     Staged,
 }
 
 impl Section {
-    fn files(self, s: &AppState) -> &[FileChange] {
+    pub(in crate::ui) fn for_target(target: &DiffTarget) -> Self {
+        match target {
+            DiffTarget::WipUnstaged(_) => Self::Unstaged,
+            DiffTarget::WipStaged(_) => Self::Staged,
+            _ => Self::Commit,
+        }
+    }
+
+    pub(in crate::ui) fn files(self, s: &AppState) -> &[FileChange] {
         match self {
             Self::Commit => &s.commit_files,
             Self::Unstaged => s.repo.as_ref().map_or(&[], |repo| repo.unstaged.as_slice()),
@@ -73,7 +81,7 @@ impl Section {
                 for index in sorted {
                     tree.insert(&files[index].path, index);
                 }
-                tree.flatten(self.scope(), "", 0, &mut rows);
+                tree.flatten(&mut format!("{}:", self.scope()), 0, &mut rows);
             } else {
                 rows.extend(
                     sorted
@@ -201,20 +209,21 @@ impl<'a> FileTree<'a> {
         }
     }
 
-    fn flatten(self, scope: &str, prefix: &str, depth: usize, rows: &mut Vec<FileRow>) {
+    fn flatten(self, path: &mut String, depth: usize, rows: &mut Vec<FileRow>) {
+        let prefix_len = path.len();
         for (dir, child) in self.dirs {
-            let path = if prefix.is_empty() {
-                dir.into()
-            } else {
-                format!("{prefix}/{dir}")
-            };
+            if depth > 0 {
+                path.push('/');
+            }
+            path.push_str(dir);
             let folder_index = rows.len();
             rows.push(FileRow::Folder(Box::new(FolderRow {
-                state_key: format!("{scope}:{path}"),
+                state_key: path.clone(),
                 depth,
                 end: 0,
             })));
-            child.flatten(scope, &path, depth + 1, rows);
+            child.flatten(path, depth + 1, rows);
+            path.truncate(prefix_len);
             let end = rows.len();
             if let FileRow::Folder(folder) = &mut rows[folder_index] {
                 folder.end = end;
@@ -366,7 +375,7 @@ impl AppState {
             section.scroll_key(),
             section.file_key(&path, self.inspector_mode),
         );
-        self.open_diff(target, path, sha);
+        self.open_diff(target, sha);
     }
 
     fn next_inspector_file(
@@ -398,15 +407,12 @@ impl AppState {
             );
         let mut index = 0;
         if let (Some(delta), CenterView::Diff(diff)) = (delta, &self.tab.center_view) {
-            let scope = match diff.target {
-                DiffTarget::WipUnstaged(_) => Section::Unstaged,
-                DiffTarget::WipStaged(_) => Section::Staged,
-                _ => Section::Commit,
-            };
+            let scope = Section::for_target(&diff.target);
+            let selected_path = diff.target.path();
             let cur = files
                 .clone()
-                .position(|(section, path)| section == scope && path == diff.path)
-                .or_else(|| files.clone().position(|(_, path)| path == diff.path));
+                .position(|(section, path)| section == scope && path == selected_path)
+                .or_else(|| files.clone().position(|(_, path)| path == selected_path));
             if let Some(cur) = cur {
                 index = cur
                     .saturating_add_signed(delta)
@@ -434,8 +440,6 @@ mod tests {
             path: format!("file-{index:04}"),
             status: FileStatus::Modified,
             old_path: None,
-            additions: 0,
-            deletions: 0,
         };
         let mut state = AppState::from_config(Default::default());
         state.repo = Some(RepoData {
@@ -452,7 +456,6 @@ mod tests {
         rt.update(|s, _| {
             s.open_diff(
                 DiffTarget::WipStaged("file-0998".into()),
-                "file-0998".into(),
                 None,
             )
         });
