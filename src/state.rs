@@ -563,6 +563,7 @@ pub struct AppState {
     pub prof_git_name: TextEdit,
     pub prof_git_email: TextEdit,
     pub prof_ssh_key: TextEdit,
+    pub prof_sign_commits: Option<bool>,
     pub prof_color_idx: usize,
     pub settings_new_group: TextEdit,
     pub settings_renaming_group: Option<usize>,
@@ -661,6 +662,7 @@ impl AppState {
             prof_git_name: TextEdit::default(),
             prof_git_email: TextEdit::default(),
             prof_ssh_key: TextEdit::default(),
+            prof_sign_commits: None,
             prof_color_idx: 0,
             settings_new_group: TextEdit::default(),
             settings_renaming_group: None,
@@ -1104,6 +1106,7 @@ impl AppState {
             self.prof_git_name = TextEdit::new(&p.git_name);
             self.prof_git_email = TextEdit::new(&p.git_email);
             self.prof_ssh_key = TextEdit::new(&p.ssh_key);
+            self.prof_sign_commits = p.sign_commits;
             self.prof_color_idx = PROFILE_COLORS
                 .iter()
                 .position(|&c| c == p.color)
@@ -1114,6 +1117,7 @@ impl AppState {
             self.prof_git_name = TextEdit::default();
             self.prof_git_email = TextEdit::default();
             self.prof_ssh_key = TextEdit::default();
+            self.prof_sign_commits = None;
             self.prof_color_idx = self.config.profiles.len() % PROFILE_COLORS.len();
         }
     }
@@ -1136,7 +1140,8 @@ impl AppState {
             && self.prof_name.text.is_empty()
             && self.prof_git_name.text.is_empty()
             && self.prof_git_email.text.is_empty()
-            && self.prof_ssh_key.text.is_empty();
+            && self.prof_ssh_key.text.is_empty()
+            && self.prof_sign_commits.is_none();
         if missing || blank {
             let target = self
                 .active_profile()

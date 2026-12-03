@@ -32,6 +32,8 @@ pub struct Profile {
     pub git_email: String,
     #[serde(default)]
     pub ssh_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_commits: Option<bool>,
     #[serde(default = "default_profile_color")]
     pub color: String,
 }
@@ -438,6 +440,7 @@ impl AppConfig {
                 git_name,
                 git_email,
                 ssh_key: String::new(),
+                sign_commits: None,
                 color: PROFILE_COLORS[0].to_string(),
             });
         }
@@ -690,6 +693,7 @@ mod tests {
             git_name: "Alice".into(),
             git_email: "alice@work.example".into(),
             ssh_key: "~/.ssh/id_work".into(),
+            sign_commits: None,
             color: PROFILE_COLORS[0].into(),
         });
         cfg.profiles.push(Profile {
@@ -698,6 +702,7 @@ mod tests {
             git_name: "Alice OSS".into(),
             git_email: "alice@oss.example".into(),
             ssh_key: String::new(),
+            sign_commits: None,
             color: PROFILE_COLORS[1].into(),
         });
 

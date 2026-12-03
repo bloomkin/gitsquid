@@ -284,6 +284,7 @@ fn fixture_state(with_wip: bool, bind_profile: bool) -> AppState {
             git_name: "Mira Vale".into(),
             git_email: "mira@papertrail.example".into(),
             ssh_key: "~/.ssh/id_work".into(),
+            sign_commits: None,
             color: PROFILE_COLORS[0].into(),
         },
         Profile {
@@ -292,6 +293,7 @@ fn fixture_state(with_wip: bool, bind_profile: bool) -> AppState {
             git_name: "Mira Vale".into(),
             git_email: "mira@oss.example".into(),
             ssh_key: "~/.ssh/id_oss".into(),
+            sign_commits: None,
             color: PROFILE_COLORS[1].into(),
         },
     ];
@@ -1359,6 +1361,13 @@ mod tests {
         assert!(rt.find("branch-drop-fast-forward").is_none());
         assert!(rt.find("branch-drop-merge").is_none());
         assert!(rt.find("branch-drop-rebase").is_none());
+        rt.update(|s, _| {
+            s.context_menu.as_mut().unwrap().point = rune::PointerPress { x: 1439.0, y: 899.0 };
+        });
+        rt.frame(FRAME);
+        rt.frame(FRAME);
+        let [x, y, w, h] = rt.presented("branch-drop-reset").unwrap().0;
+        assert!(x >= 0.0 && y >= 0.0 && x + w <= 1440.0 && y + h <= 900.0);
         click(&mut rt, "branch-drop-reset");
         assert!(matches!(
             rt.state.modal,

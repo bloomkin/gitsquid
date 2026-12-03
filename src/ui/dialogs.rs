@@ -221,12 +221,13 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
         ContextTarget::BranchDrop { drop, relation, dragged_tag } => {
             let source = &drop.source.name;
             let target = drop.target_label();
-            let item = |label, action| git_item(label, GitOpRequest::BranchDrop {
+            let item = |label, detail, action| git_item(label, GitOpRequest::BranchDrop {
                 drop: drop.clone(), action,
-            });
+            }).description(detail);
             if *relation == BranchDropRelation::Ancestor {
                 let drop = drop.clone();
-                menu = menu.item(MenuItem::new(format!("Reset {source} to {target}…"))
+                menu = menu.item(MenuItem::new("Reset…")
+                    .description(format!("{source} to {target}"))
                     .key("branch-drop-reset").danger(true)
                     .on_select(move |s: &mut AppState| {
                         s.close_context_menu();
@@ -239,13 +240,13 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                     }));
             } else {
                 if *relation == BranchDropRelation::Descendant {
-                    menu = menu.item(item(format!("Fast-forward {source} to {target}"), BranchDropAction::FastForward)
+                    menu = menu.item(item("Fast-forward", format!("{source} to {target}"), BranchDropAction::FastForward)
                         .key("branch-drop-fast-forward"));
                 }
-                menu = menu.item(item(format!("Merge {target} into {source}"), BranchDropAction::Merge)
+                menu = menu.item(item("Merge", format!("{target} into {source}"), BranchDropAction::Merge)
                     .key("branch-drop-merge"));
                 if !dragged_tag {
-                    menu = menu.item(item(format!("Rebase {source} onto {target}…"), BranchDropAction::Rebase)
+                    menu = menu.item(item("Rebase…", format!("{source} onto {target}"), BranchDropAction::Rebase)
                         .key("branch-drop-rebase"));
                 }
             }

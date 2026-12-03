@@ -1256,6 +1256,7 @@ fn profile_editor_dirty(s: &AppState, saved: &Profile) -> bool {
         || s.prof_git_name.text.trim() != saved.git_name
         || s.prof_git_email.text.trim() != saved.git_email
         || s.prof_ssh_key.text.trim() != saved.ssh_key
+        || s.prof_sign_commits != saved.sign_commits
         || color != saved.color
 }
 
@@ -1317,6 +1318,17 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
         ("Git author name", "Your full name", &s.prof_git_name, false, |s| &mut s.prof_git_name),
         ("Git email", "dev@company.com", &s.prof_git_email, true, |s| &mut s.prof_git_email),
     ];
+    let signing = segmented_bar(theme, [
+        ("set-prof-sign-inherit", "Use Git config", None),
+        ("set-prof-sign-on", "On", Some(true)),
+        ("set-prof-sign-off", "Off", Some(false)),
+    ].into_iter().map(|(key, label, value)| {
+        let active = s.prof_sign_commits == value;
+        settings_segment(theme, key, active)
+            .role("radio").label(label).checked(active).focusable(true).px(12.0)
+            .on_press(move |s: &mut AppState| s.prof_sign_commits = value)
+            .child(segment_label(theme, label, active, false))
+    }).collect()).role("radiogroup").label("Commit signing");
     col()
         .w_full()
         .gap(10.0)
@@ -1338,6 +1350,7 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
                 .child(swatches),
         )
         .child(labeled_field(theme, "SSH key path", Some("Optional"), ssh_row))
+        .child(labeled_field(theme, "Commit signing", None, signing))
 }
 
 pub(super) fn labeled_field(
@@ -1448,6 +1461,7 @@ pub(super) fn save_profile_from_editor(s: &mut AppState) -> Option<String> {
         git_name,
         git_email,
         ssh_key: s.prof_ssh_key.text.trim().to_string(),
+        sign_commits: s.prof_sign_commits,
         color: PROFILE_COLORS[s.prof_color_idx % PROFILE_COLORS.len()].to_string(),
     };
     s.config.add_or_update_profile(prof);
