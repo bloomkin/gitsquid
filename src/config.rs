@@ -17,7 +17,7 @@ fn default_profile_color() -> String {
 }
 
 fn default_max_commits() -> usize {
-    1000
+    500
 }
 
 fn default_font_size() -> f32 {
@@ -149,9 +149,9 @@ pub enum ThemeId {
     CatppuccinFrappe,
     CatppuccinMacchiato,
     CatppuccinMocha,
-    #[default]
     Original,
     AbyssalInk,
+    #[default]
     CarbonStudio,
     DraftingPaper,
 }

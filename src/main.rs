@@ -1568,7 +1568,7 @@ mod tests {
         let mut rt = runtime(state);
         rt.frame(0.0);
 
-        assert_eq!(rt.state.config.settings.theme, config::ThemeId::Original);
+        assert_eq!(rt.state.config.settings.theme, config::ThemeId::CarbonStudio);
         for theme in config::ThemeId::ALL {
             let key = format!("settings-theme/segment{}", theme.index());
             click(&mut rt, &key);
