@@ -1385,8 +1385,12 @@ mod tests {
         assert!(rt.presented("graph-drop-commit-highlight").is_some());
         rt.pointer_up(a, b);
         rt.frame(FRAME);
-        assert!(rt.find("branch-drop-merge").is_some());
-        assert!(rt.find("branch-drop-fast-forward").is_none());
+        let [x, y, w, h] = rt.presented("branch-drop-fast-forward").unwrap().0;
+        let merge_y = rt.presented("branch-drop-merge").unwrap().0[1];
+        assert!(y < merge_y);
+        click_at(&mut rt, x + w / 2.0, y + h / 2.0);
+        rt.frame(FRAME);
+        assert!(requests.try_recv().is_err());
         assert!(rt.find("branch-drop-reset").is_none());
     }
 

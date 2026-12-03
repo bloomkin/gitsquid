@@ -242,6 +242,14 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                 if *relation == BranchDropRelation::Descendant && drop.source.target_sha != drop.target_sha {
                     menu = menu.item(item("Fast-forward", format!("{source} to {target}"), BranchDropAction::FastForward)
                         .key("branch-drop-fast-forward"));
+                } else if *dragged_tag {
+                    let reason = if *relation == BranchDropRelation::Diverged {
+                        "The branch and tag have diverged"
+                    } else {
+                        "The branch already contains this tag"
+                    };
+                    menu = menu.item(MenuItem::new("Fast-forward").description(reason)
+                        .key("branch-drop-fast-forward").disabled(true));
                 }
                 menu = menu.item(item("Merge", format!("{target} into {source}"), BranchDropAction::Merge)
                     .key("branch-drop-merge"));
