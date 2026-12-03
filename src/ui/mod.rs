@@ -67,6 +67,27 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let title = titlebar::build(s, cx, theme);
     let tools = toolbar::build(s, theme);
 
+    let workspace = if let Some(history) = &s.file_history {
+        file_history::build(s, history, theme)
+    } else {
+        build_workspace(s, theme)
+    };
+
+    let body = col()
+        .key("app-body")
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(theme.canvas)
+        .child(title)
+        .child(tools)
+        .child(workspace);
+
+    let overlays = dialogs::build_overlays(s, theme, cx);
+    root(body, overlays)
+}
+
+fn build_workspace(s: &AppState, theme: &'static Theme) -> El {
     let center_panel = match &s.tab.center_view {
         CenterView::Graph => graph::build(s, theme),
         CenterView::Diff(d) => diff::build(s, d, theme),
@@ -174,23 +195,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         );
         workspace = workspace.child(sidebar_pane).child(sidebar_divider);
     }
-    workspace = workspace
-        .child(center_pane)
-        .child(inspector_divider)
-        .child(inspector_pane);
-
-    let body = col()
-        .key("app-body")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .fill(theme.canvas)
-        .child(title)
-        .child(tools)
-        .child(workspace);
-
-    let overlays = dialogs::build_overlays(s, theme, cx);
-    root(body, overlays)
+    workspace.child(center_pane).child(inspector_divider).child(inspector_pane)
 }
 
 fn resize_divider(
@@ -199,7 +204,7 @@ fn resize_divider(
     label: &'static str,
     active: bool,
     on_drag: impl Fn(&mut AppState, &mut Drag, &mut Tx) + 'static,
-    on_reset: fn(&mut AppState),
+    on_reset: impl Fn(&mut AppState) + 'static,
 ) -> El {
     el()
         .key(key)

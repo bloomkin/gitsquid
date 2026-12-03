@@ -139,6 +139,7 @@ pub enum ActiveDivider {
     Sidebar,
     Inspector,
     CommitMessage,
+    FileHistory(usize),
     Section(SidebarSectionId),
 }
 
@@ -205,7 +206,6 @@ pub enum ModalState {
         conflicts: Vec<String>,
     },
     Settings,
-    FileHistory(Box<FileHistoryState>),
     SignatureDetails(CommitSignature),
     RewriteMessageConfirm,
     ForcePushConfirm(ForcePushTarget),
@@ -528,6 +528,8 @@ pub struct AppState {
     pub context_menu: Option<ContextMenuState>,
     pub graph_ref_hover: Option<String>,
     pub modal: Option<ModalState>,
+    pub file_history: Option<FileHistoryState>,
+    pub file_history_width: f32,
     pub toast: Option<ToastMessage>,
     pub toast_seq: u64,
 
@@ -624,6 +626,8 @@ impl AppState {
             context_menu: None,
             graph_ref_hover: None,
             modal: None,
+            file_history: None,
+            file_history_width: 1440.0,
             toast: None,
             toast_seq: 0,
             identity_status: HashMap::new(),
@@ -1245,6 +1249,7 @@ impl AppState {
     }
 
     fn clear_active_inspector(&mut self) {
+        self.close_file_history();
         self.avatar_loader.cancel();
         self.clear_avatar_images();
         self.inspector_read.cancel();
@@ -1512,6 +1517,7 @@ impl AppState {
     }
 
     pub fn open_diff(&mut self, target: DiffTarget, path: String, commit_sha: Option<String>) {
+        self.close_file_history();
         self.graph_ref_hover = None;
         self.tab.selected_file_path = Some(path.clone());
         self.reset_diff_scroll_metrics();
@@ -1559,18 +1565,18 @@ impl AppState {
     pub fn open_file_history(&mut self) {
         let CenterView::Diff(d) = &self.tab.center_view else { return };
         let source = d.target.clone();
-        self.modal = Some(ModalState::FileHistory(Box::new(FileHistoryState {
+        self.file_history = Some(FileHistoryState {
             source: source.clone(),
             selected: source,
             revisions: None,
             snapshot: None,
             blame_colors: HashMap::new(),
-        })));
+        });
         self.request_file_history();
     }
 
     pub fn select_file_history_revision(&mut self, target: DiffTarget) {
-        let Some(ModalState::FileHistory(history)) = &mut self.modal else { return };
+        let Some(history) = &mut self.file_history else { return };
         if history.selected == target {
             return;
         }
@@ -1580,8 +1586,8 @@ impl AppState {
     }
 
     fn request_file_history(&self) {
-        if let (Some(ModalState::FileHistory(history)), Some(repo), Some(worker)) =
-            (&self.modal, self.active_repo_path(), &self.worker)
+        if let (Some(history), Some(repo), Some(worker)) =
+            (&self.file_history, self.active_repo_path(), &self.worker)
         {
             let _ = worker.send(GitJob::Read {
                 request: self.file_history_read.replace(),
@@ -1596,9 +1602,8 @@ impl AppState {
     }
 
     pub fn close_file_history(&mut self) {
-        if matches!(self.modal, Some(ModalState::FileHistory(_))) {
+        if self.file_history.take().is_some() {
             self.file_history_read.cancel();
-            self.modal = None;
         }
     }
 
@@ -1975,7 +1980,7 @@ impl AppState {
         snapshot: Result<BlamedFile, String>,
     ) {
         if epoch == self.load_gen
-            && let Some(ModalState::FileHistory(history)) = &mut self.modal
+            && let Some(history) = &mut self.file_history
             && history.selected == target
         {
             if let Some(revisions) = revisions {
@@ -2087,6 +2092,7 @@ impl AppState {
 
     pub fn open_search(&mut self, tx: &mut Tx) {
         if self.repo.is_some() {
+            self.close_file_history();
             self.close_diff();
             self.search_open = true;
             tx.focus_when_shown("graph-search-input", true);

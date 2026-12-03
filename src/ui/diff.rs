@@ -1003,13 +1003,13 @@ pub(super) fn build_file_content(
     s: &AppState,
     path: &str,
     content: Rc<FileViewContent>,
-    blame: Option<Rc<[FileBlameLine]>>,
+    blame: Option<(Rc<[FileBlameLine]>, f32)>,
     theme: &'static Theme,
 ) -> El {
     let count = content.len();
     let wrap = s.config.settings.word_wrap_diff;
     let code = CodeStyle::new(s, path, theme);
-    let history = blame.is_some();
+    let blame_width = blame.as_ref().map(|(_, width)| width.to_bits());
     let vrows = code_selection(col().key("file-virtual-rows"))
         .w_full()
         .growth(GrowthSpec::default())
@@ -1018,7 +1018,7 @@ pub(super) fn build_file_content(
             wrap,
             (s.config.settings.font_size * 10.0) as i32,
             s.config.settings.theme,
-            history,
+            blame_width,
         ))
         .virtual_rows(
             count,
@@ -1026,8 +1026,8 @@ pub(super) fn build_file_content(
             |_: &AppState, i| Cow::Owned(format!("fln-{i}")),
             move |s: &AppState, i| {
                 let Some(line_text) = content.line(i) else { return el().h(21.0) };
-                let gutter = if let Some(blame) = &blame {
-                    super::file_history::blame_gutter(s, blame, i, theme)
+                let gutter = if let Some((blame, width)) = &blame {
+                    super::file_history::blame_gutter(s, blame, i, *width, theme)
                 } else {
                     line_number(theme, Some((i + 1) as u32), 44.0, 10.0)
                 };
@@ -1039,7 +1039,7 @@ pub(super) fn build_file_content(
         );
 
     let scroll = col()
-        .key(if history { "history-file-scroll" } else { "file-scroll" })
+        .key(if blame_width.is_some() { "history-file-scroll" } else { "file-scroll" })
         .grow(1.0)
         .min_h(0.0)
         .w_full()

@@ -529,12 +529,6 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
 fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
     let Some(modal) = &s.modal else { return };
     match modal {
-        ModalState::FileHistory(history) => {
-            push_modal_layers(
-                layer, theme, "file-history-scrim", "file-history-layer",
-                super::file_history::build(s, history, theme),
-            );
-        }
         ModalState::ConfirmGitAction(action) => {
             ModalShell::new("dlg-confirm-git-action", action.title)
                 .width(440.0)

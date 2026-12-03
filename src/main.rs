@@ -137,13 +137,6 @@ fn setup_waker(s: &mut AppState, waker: Waker) {
 }
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if matches!(s.modal, Some(ModalState::FileHistory(_))) {
-        if ev.key == Key::Escape {
-            s.close_file_history();
-            return true;
-        }
-        return false;
-    }
     if ev.key == Key::Escape {
         if s.context_menu.is_some() {
             s.close_context_menu();
@@ -172,6 +165,10 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.blur();
             return true;
         }
+        if s.file_history.is_some() {
+            s.close_file_history();
+            return true;
+        }
         if matches!(s.tab.center_view, CenterView::Diff(_)) {
             s.close_diff();
             return true;
@@ -196,6 +193,7 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && s.modal.is_none()
         && s.popover.is_none()
         && s.context_menu.is_none()
+        && s.file_history.is_none()
         && !s.has_focused_text_input()
     {
         match (&s.tab.center_view, &ev.key, ev.mods.cmd) {
@@ -908,8 +906,10 @@ mod tests {
             s.on_file_history_loaded(s.load_gen, target.clone(), Some(Ok(revisions)), Ok(snapshot));
         });
         rt.frame(FRAME);
-        assert!(rt.find("file-history-dialog").is_some());
-        let Some(ModalState::FileHistory(history)) = &rt.state.modal else { unreachable!() };
+        assert!(rt.find("file-history-view").is_some());
+        assert!(rt.find("titlebar").is_some() && rt.find("toolbar").is_some());
+        assert!(rt.state.modal.is_none());
+        let history = rt.state.file_history.as_ref().unwrap();
         let blame = history.snapshot.as_ref().unwrap().as_ref().unwrap().blame.as_ref().unwrap();
         let first_color = blame[0].color_index;
         assert_ne!(blame[1].color_index, first_color);
@@ -920,9 +920,31 @@ mod tests {
         assert!(revision[0] + revision[2] <= gutter[0]);
         assert!(gutter[0] + gutter[2] <= code[0]);
         assert!(rt.find("blame-line-4").is_some());
+
+        let drag = |rt: &mut Runtime<AppState>, key, dx: f32| {
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_move(x + dx, y);
+            rt.frame(FRAME);
+            rt.pointer_up(x + dx, y);
+            rt.frame(FRAME);
+        };
+        assert!((gutter[0] / 1440.0 - 0.203).abs() < 0.002);
+        assert!((gutter[2] / 1440.0 - 0.1855).abs() < 0.002);
+        drag(&mut rt, "history-revisions-divider-handle", 32.0);
+        let wider_revisions = rt.presented("blame-line-1").unwrap().0;
+        assert!((wider_revisions[0] - gutter[0] - 32.0).abs() < 1.0);
+        assert_eq!(wider_revisions[2], gutter[2]);
+        drag(&mut rt, "history-blame-divider-handle", 48.0);
+        let wider_blame = rt.presented("blame-line-1").unwrap().0;
+        assert_eq!(wider_blame[0], wider_revisions[0]);
+        assert!((wider_blame[2] - wider_revisions[2] - 48.0).abs() < 1.0);
+
+        let code = rt.presented(&code_key(&rt, "fln-0")).unwrap().0;
         rt.update(|_, tx| tx.scroll_to_x("history-file-scroll", 200.0));
         rt.frame(FRAME);
-        assert_eq!(rt.presented("blame-line-1").unwrap().0[0], gutter[0]);
+        assert_eq!(rt.presented("blame-line-1").unwrap().0[0], wider_blame[0]);
         assert!(rt.presented(&code_key(&rt, "fln-0")).unwrap().0[0] < code[0]);
 
         click(&mut rt, &format!("fhist-{first}"));
@@ -930,14 +952,20 @@ mod tests {
         let snapshot = git::repo::load_blamed_file(repo.path(), &old).unwrap();
         rt.update(|s, _| s.on_file_history_loaded(s.load_gen, old.clone(), None, Ok(snapshot)));
         rt.frame(FRAME);
-        let Some(ModalState::FileHistory(history)) = &rt.state.modal else { unreachable!() };
+        let history = rt.state.file_history.as_ref().unwrap();
         assert_eq!(history.selected, old);
         let blame = history.snapshot.as_ref().unwrap().as_ref().unwrap().blame.as_ref().unwrap();
         assert_eq!(blame[0].color_index, first_color);
         assert!(rt.find("blame-line-1").is_some());
         assert!(rt.find("blame-line-4").is_none());
+        rt.key(KeyEvent { key: Key::Command(','), mods: rune::Mods { cmd: true, ..Default::default() } });
+        rt.frame(FRAME);
+        assert_eq!(rt.state.modal, Some(ModalState::Settings));
         press(&mut rt, Key::Escape);
         assert!(rt.state.modal.is_none());
+        assert!(rt.state.file_history.is_some());
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.file_history.is_none());
         assert!(matches!(&rt.state.tab.center_view, CenterView::Diff(d) if d.target == target));
     }
 

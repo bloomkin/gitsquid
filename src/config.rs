@@ -265,6 +265,8 @@ pub struct AppConfig {
     pub sidebar_sections: SidebarSections,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
+    #[serde(default = "default_file_history_pane_fractions")]
+    pub file_history_pane_fractions: [f32; 2],
     #[serde(default)]
     pub sidebar_section_heights: [Option<f32>; 6],
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,6 +289,7 @@ impl Default for AppConfig {
             avatar_integrations: BTreeMap::new(),
             sidebar_sections: SidebarSections::default(),
             sidebar_width: default_sidebar_width(),
+            file_history_pane_fractions: default_file_history_pane_fractions(),
             sidebar_section_heights: [None; 6],
             window: None,
         }
@@ -295,6 +298,10 @@ impl Default for AppConfig {
 
 pub const fn default_sidebar_width() -> f32 {
     285.0
+}
+
+pub const fn default_file_history_pane_fractions() -> [f32; 2] {
+    [0.203, 0.1855]
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
