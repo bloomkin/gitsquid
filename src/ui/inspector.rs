@@ -16,7 +16,7 @@ use crate::state::{
 use super::theme::{
     ICON_CHEVRON_DOWN, ICON_COMMIT, ICON_LIST,
     ICON_MINUS, ICON_PENCIL, ICON_PLUS, ICON_SIGNATURE, ICON_STASH, ICON_TRASH, ICON_TREE, Theme,
-    mono_font, parse_hex, ui_font,
+    mono_text, parse_hex, ui_font, ui_text,
 };
 
 /// Howard Hinnant's civil-from-days algorithm, with timestamps in UTC.
@@ -52,7 +52,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         .fill(theme.panel);
 
     let empty = |base: El, message| {
-        base.center().child(text(message).font(ui_font(12.0, 400.0)).color(theme.text_muted))
+        base.center().child(ui_text(message, 12.0, 400.0, theme.text_muted))
     };
     let Some(repo) = &s.repo else {
         return empty(base, "Select a commit or change");
@@ -106,7 +106,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 .grow(1.0)
                 .gap(4.0)
                 .center()
-                .child(text(format!("{label}:")).font(ui_font(12.0, 500.0)).color(theme.text_dim))
+                .child(ui_text(format!("{label}:"), 12.0, 500.0, theme.text_dim))
                 .child(
                     row()
                         .key("commit-id")
@@ -133,7 +133,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                                 }
                             });
                         })
-                        .child(text(if copied { "Copied" } else { short_id }).font(mono_font(12.0, 500.0)).color(id_color)),
+                        .child(mono_text(if copied { "Copied" } else { short_id }, 12.0, 500.0, id_color)),
                 ),
         )
         .child(row().w(26.0));
@@ -153,11 +153,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     tx.scroll_into_view(format!("gr-{p_full}"));
                     s.select_commit(p_full.clone());
                 })
-                .child(
-                    text(format!("parent: {p_short}"))
-                        .font(mono_font(11.5, 400.0))
-                        .color(theme.text_dim),
-                ),
+                .child(mono_text(format!("parent: {p_short}"), 11.5, 400.0, theme.text_dim)),
         );
     }
 
@@ -173,9 +169,10 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
             .fill(theme.author_tint(&commit.author_email))
             .border(1.0, theme.border_strong)
             .center()
-            .child(text(initials_of(&commit.author_name)).font(ui_font(12.5, 700.0)).color(theme.text_emphasis))
+            .child(ui_text(initials_of(&commit.author_name), 12.5, 700.0, theme.text_emphasis))
     };
 
+    let authored_at = s.commit_metadata.as_ref().map_or(commit.timestamp, |m| m.authored_at);
     let author_row = row().w_full().gap(8.0).center_y().child(avatar_el).child(
         col()
             .grow(1.0)
@@ -187,9 +184,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     .gap(6.0)
                     .center_y()
                     .child(
-                        text(&commit.author_name)
-                            .font(ui_font(13.0, 600.0))
-                            .color(theme.text)
+                        ui_text(&commit.author_name, 13.0, 600.0, theme.text)
                             .grow(1.0)
                             .min_w(0.0)
                             .truncate(),
@@ -197,9 +192,12 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     .child(parents_row),
             )
             .child(
-                text(format!("authored {}", format_timestamp(s.commit_metadata.as_ref().map_or(commit.timestamp, |m| m.authored_at), true)))
-                    .font(ui_font(11.5, 400.0))
-                    .color(theme.text_muted)
+                ui_text(
+                    format!("authored {}", format_timestamp(authored_at, true)),
+                    11.5,
+                    400.0,
+                    theme.text_muted,
+                )
                     .truncate(),
             ),
     );
@@ -262,9 +260,12 @@ fn mode_chip(
         .on_press(move |s: &mut AppState| s.inspector_mode = choice)
         .child(icon(ic, 14.5).color(if active { theme.text } else { theme.text_dim }))
         .child(
-            text(label)
-                .font(ui_font(14.0, if active { 600.0 } else { 500.0 }))
-                .color(if active { theme.text } else { theme.text_dim }),
+            ui_text(
+                label,
+                14.0,
+                if active { 600.0 } else { 500.0 },
+                if active { theme.text } else { theme.text_dim },
+            ),
         )
 }
 
@@ -276,11 +277,7 @@ fn summarize_changes(theme: &'static Theme, files: &[FileChange]) -> El {
             .gap(6.0)
             .center_y()
             .child(icon(&ICON_PENCIL, 14.0).color(col))
-            .child(
-                text(format!("{count} {label}"))
-                    .font(ui_font(14.0, 500.0))
-                    .color(theme.text_dim),
-            )
+            .child(ui_text(format!("{count} {label}"), 14.0, 500.0, theme.text_dim))
     };
     for (count, label, color) in [
         (a, "added", theme.green),
@@ -293,11 +290,7 @@ fn summarize_changes(theme: &'static Theme, files: &[FileChange]) -> El {
         }
     }
     if files.is_empty() {
-        out = out.child(
-            text("No changed files")
-                .font(ui_font(14.0, 400.0))
-                .color(theme.text_muted),
-        );
+        out = out.child(ui_text("No changed files", 14.0, 400.0, theme.text_muted));
     }
     out
 }
@@ -314,7 +307,7 @@ fn sized_status_glyph(theme: &'static Theme, status: FileStatus, scale: f32) -> 
         }
         FileStatus::Deleted => icon(&ICON_MINUS, 12.5 * scale).color(theme.red),
         FileStatus::Renamed | FileStatus::Copied => {
-            text("R").font(mono_font(11.0 * scale, 700.0)).color(theme.blue)
+            mono_text("R", 11.0 * scale, 700.0, theme.blue)
         }
     }
 }
@@ -418,11 +411,7 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
             row()
                 .gap(6.0)
                 .center_y()
-                .child(
-                    text(change_label)
-                        .font(ui_font(13.0, 500.0))
-                        .color(theme.text_dim),
-                )
+                .child(ui_text(change_label, 13.0, 500.0, theme.text_dim))
                 .child(
                     row()
                         .px(7.0)
@@ -430,11 +419,7 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
                         .radius(3.0)
                         .fill(theme.cyan_bg)
                         .center()
-                        .child(
-                            text(branch_name)
-                                .font(ui_font(12.0, 600.0))
-                                .color(theme.graph.head_text),
-                        ),
+                        .child(ui_text(branch_name, 12.0, 600.0, theme.graph.head_text)),
                 ),
         )
         .child(row().grow(1.0))
@@ -536,7 +521,7 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
         } else {
             icon(&ICON_COMMIT, 15.0).color(cta_fg)
         })
-        .child(text(cta_label).font(ui_font(13.5, 600.0)).color(cta_fg));
+        .child(ui_text(cta_label, 13.5, 600.0, cta_fg));
 
     let stash_busy = matches!(busy, Some(BusyOp::Stash));
     let mut stash_btn = row()
@@ -575,7 +560,7 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
                     .center_y()
                     .border_sides([0.0, 0.0, 2.0, 0.0], theme.text_dim)
                     .child(icon(&ICON_COMMIT, 14.5).color(theme.text))
-                    .child(text("Commit").font(ui_font(13.0, 600.0)).color(theme.text)),
+                    .child(ui_text("Commit", 13.0, 600.0, theme.text)),
             )
             .child(stash_btn)
             .child(row().grow(1.0))
@@ -595,13 +580,18 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
                         }
                     })
                     .child(row().size(7.0, 7.0).radius(3.5).fill(prof_col))
-                    .child(text(prof_name).font(ui_font(11.5, 500.0)).color(
-                        if profile.is_some() {
-                            theme.text_dim
-                        } else {
-                            theme.amber
-                        },
-                    )),
+                    .child(
+                        ui_text(
+                            prof_name,
+                            11.5,
+                            500.0,
+                            if profile.is_some() {
+                                theme.text_dim
+                            } else {
+                                theme.amber
+                            },
+                        ),
+                    ),
             );
 
     let msg_box = col()
@@ -619,11 +609,7 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
                 .placeholder("Commit summary")
                 .label("Commit summary")
                 .text_style(ui_font(13.5, 400.0))
-                .trailing(
-                    text(remaining.to_string())
-                        .font(ui_font(12.5, 500.0))
-                        .color(counter_color),
-                )
+                .trailing(ui_text(remaining.to_string(), 12.5, 500.0, counter_color))
                 .on_edit(|s: &mut AppState| &mut s.tab.commit_summary)
                 .on_change(|s: &mut AppState, _| {
                     let t = s.tab.commit_summary.text.clone();
@@ -721,9 +707,7 @@ fn build_wip_section(s: &AppState, theme: &'static Theme, staged: bool, count: u
         .center_y()
         .child(icon(&ICON_CHEVRON_DOWN, 10.5).color(theme.text_muted))
         .child(
-            text(format!("{label} Files ({count})"))
-                .font(ui_font(14.0, 600.0))
-                .color(theme.text_dim)
+            ui_text(format!("{label} Files ({count})"), 14.0, 600.0, theme.text_dim)
                 .grow(1.0),
         )
         .children(action);

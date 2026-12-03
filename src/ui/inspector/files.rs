@@ -3,12 +3,12 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
-use rune::{El, GrowthSpec, ScrollSpec, Tx, col, icon, row, text};
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, icon, row};
 
 use crate::git::{DiffTarget, FileChange};
 use crate::state::{AppState, CenterView, InspectorViewMode, target_for_commit_file};
 
-use super::super::theme::{ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_FOLDER, Theme, ui_font};
+use super::super::theme::{ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_FOLDER, Theme, ui_text};
 use rune_kit::ScrollBar;
 
 use super::{build_commit_file_row, build_wip_file_row, is_wip_file_selected};
@@ -337,9 +337,7 @@ fn build_folder(s: &AppState, theme: &'static Theme, folder: &FolderRow) -> El {
         )
         .child(icon(&ICON_FOLDER, 15.0).color(theme.text_muted))
         .child(
-            text(name)
-                .font(ui_font(NAME_SIZE, 500.0))
-                .color(theme.text_dim)
+            ui_text(name, NAME_SIZE, 500.0, theme.text_dim)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),

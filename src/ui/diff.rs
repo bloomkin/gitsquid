@@ -18,8 +18,8 @@ use crate::state::{AppState, BusyOp, DiffPanelMode, DiffPanelState, FileBlameLin
 
 use super::inspector::status_glyph;
 use super::theme::{
-    ICON_CLOSE, ICON_HUNK, ICON_LIST, ICON_PILCROW, ICON_SPLIT, ICON_WRAP, Theme, mono_font,
-    ui_font,
+    ICON_CLOSE, ICON_HUNK, ICON_LIST, ICON_PILCROW, ICON_SPLIT, ICON_WRAP, Theme, mono_font, mono_text,
+    ui_text,
 };
 
 const MINIMAP_W: f32 = 40.0;
@@ -199,18 +199,12 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
                 .child(status_glyph(theme, file_status)),
         )
         .child(
-            text(d.target.path())
-                .font(ui_font(13.5, 500.0))
-                .color(theme.text)
+            ui_text(d.target.path(), 13.5, 500.0, theme.text)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
         )
-        .child(
-            text("UTF-8")
-                .font(ui_font(11.5, 500.0))
-                .color(theme.text_muted),
-        )
+        .child(ui_text("UTF-8", 11.5, 500.0, theme.text_muted))
         .children(top_action)
         .child(
             row()
@@ -238,11 +232,7 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
             .fill(theme.diff.selected)
             .border(1.0, theme.diff.selected_border)
             .center()
-            .child(
-                text(lbl)
-                    .font(ui_font(12.0, 500.0))
-                    .color(theme.text_emphasis),
-            )
+            .child(ui_text(lbl, 12.0, 500.0, theme.text_emphasis))
     });
 
     let center_toggle = segmented_group(
@@ -404,11 +394,7 @@ fn seg_text_btn(
         .h_full()
         .px(pad_x)
         .on_press(on_tap)
-        .child(
-            text(label)
-                .font(ui_font(12.0, if active { 600.0 } else { 500.0 }))
-                .color(fg),
-        )
+        .child(ui_text(label, 12.0, if active { 600.0 } else { 500.0 }, fg))
 }
 
 fn seg_icon_btn(
@@ -433,7 +419,7 @@ fn seg_icon_btn(
 
 fn body_message(theme: &Theme, message: &'static str) -> El {
     col().grow(1.0).w_full().center()
-        .child(text(message).font(ui_font(14.0, 500.0)).color(theme.text_muted))
+        .child(ui_text(message, 14.0, 500.0, theme.text_muted))
 }
 
 fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
@@ -449,11 +435,7 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
         } else {
             "File contents are unchanged."
         };
-        return col().grow(1.0).w_full().padding(14.0).child(
-            text(message)
-                .font(ui_font(14.0, 400.0))
-                .color(theme.text_dim),
-        );
+        return col().grow(1.0).w_full().padding(14.0).child(ui_text(message, 14.0, 400.0, theme.text_dim));
     }
 
     let diff_mode = d.loaded_diff_mode;
@@ -639,9 +621,7 @@ fn build_hunk_header_row(
         .fill(theme.canvas)
         .center_y()
         .child(
-            text(&diff.file.patch_hunks()[hunk_idx].header)
-                .font(mono_font(12.0, 400.0))
-                .color(theme.diff.header_text)
+            mono_text(&diff.file.patch_hunks()[hunk_idx].header, 12.0, 400.0, theme.diff.header_text)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -793,9 +773,7 @@ fn code_selection(list: El) -> El {
 
 fn line_number(theme: &Theme, number: Option<u32>, width: f32, right_padding: f32) -> El {
     row().w(width).pr(right_padding).py(2.0).child(
-        text(number.map(|n| n.to_string()).unwrap_or_default())
-            .font(mono_font(11.5, 400.0))
-            .color(theme.text_muted)
+        mono_text(number.map(|n| n.to_string()).unwrap_or_default(), 11.5, 400.0, theme.text_muted)
             .w_full()
             .align(Align::End),
     )
@@ -810,8 +788,7 @@ fn code_line(
     let code = if is_code { code } else { code.color(style.theme.text_muted) };
     row().grow(1.0).min_w(0.0).self_stretch().fill(bg)
         .child(row().w(if split { 14.0 } else { 16.0 }).py(2.0).child(
-            text(prefix).font(mono_font(style.font_size, 500.0))
-                .color(if bar.a > 0.0 { bar } else { style.theme.text_muted })
+            mono_text(prefix, style.font_size, 500.0, if bar.a > 0.0 { bar } else { style.theme.text_muted })
                 .w_full().align(Align::Center),
         ))
         .child(code.grow(1.0).min_w(0.0).self_stretch().py(2.0).pr(if split { 8.0 } else { 10.0 }))

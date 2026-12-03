@@ -446,9 +446,7 @@ impl Theme {
             button.hover(role.hover)
         };
         button.child(
-            text(label)
-                .font(ui_font(12.0, 600.0))
-                .color(self.patch_text),
+            ui_text(label, 12.0, 600.0, self.patch_text),
         )
     }
 }
@@ -542,6 +540,14 @@ pub fn ui_font(size: f32, weight: f32) -> TextStyle {
 
 pub fn mono_font(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight).mono()
+}
+
+pub(super) fn ui_text(content: impl Into<String>, size: f32, weight: f32, color: Color) -> El {
+    text(content).font(ui_font(size, weight)).color(color)
+}
+
+pub(super) fn mono_text(content: impl Into<String>, size: f32, weight: f32, color: Color) -> El {
+    text(content).font(mono_font(size, weight)).color(color)
 }
 
 // Inline 16 × 16 SVG icons share the same view box.

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
 use rune::{
-    Color, Cursor, Drag, El, Icon, Phase, ScrollSpec, Transition, Tx, col, el, icon, row, text,
+    Color, Cursor, Drag, El, Icon, Phase, ScrollSpec, Transition, Tx, col, el, icon, row,
 };
 use rune_kit::ScrollBar;
 
@@ -16,7 +16,7 @@ use crate::state::{
 use super::theme::{
     ICON_BRANCH, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_FOLDER, ICON_LAPTOP,
     ICON_PLUS, ICON_REMOTE, ICON_SIDEBAR, ICON_STASH, ICON_SUBMODULE, ICON_TAG, ICON_WORKTREE,
-    Theme, ui_font,
+    Theme, ui_text,
 };
 
 struct SidebarSection {
@@ -60,9 +60,7 @@ fn sidebar_row(theme: &Theme, key: String, indent: f32) -> El {
 }
 
 fn entry_name(name: impl Into<String>, color: Color, weight: f32) -> El {
-    text(name)
-        .font(ui_font(13.0, weight))
-        .color(color)
+    ui_text(name, 13.0, weight, color)
         .grow(1.0)
         .min_w(0.0)
         .truncate()
@@ -102,9 +100,12 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
             .fill(theme.panel)
             .padding(12.0)
             .child(
-                text("Open a repository tab (+) to browse branches, stashes, worktrees, and submodules.")
-                    .font(ui_font(11.5, 400.0))
-                    .color(theme.text_muted)
+                ui_text(
+                    "Open a repository tab (+) to browse branches, stashes, worktrees, and submodules.",
+                    11.5,
+                    400.0,
+                    theme.text_muted,
+                )
                     .wrap(),
             );
     };
@@ -271,11 +272,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     })
                     .child(icon(&ICON_STASH, 13.5).color(theme.stash_fg))
                     .child(entry_name(label, theme.text_dim, 400.0))
-                    .child(
-                        text(&st.selector)
-                            .font(ui_font(11.5, 400.0))
-                            .color(theme.text_muted),
-                    ),
+                    .child(ui_text(&st.selector, 11.5, 400.0, theme.text_muted)),
                 );
             }
         }
@@ -349,9 +346,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     }))
                     .child(entry_name(dir_name, theme.text, 500.0))
                     .child(
-                        text(branch_lbl)
-                            .font(ui_font(11.5, 400.0))
-                            .color(theme.text_muted)
+                        ui_text(branch_lbl, 11.5, 400.0, theme.text_muted)
                             .max_w(85.0)
                             .truncate(),
                     ),
@@ -595,11 +590,7 @@ fn build_collapsed_rail(theme: &'static Theme, s: &AppState) -> El {
                 s.save_config();
             })
             .child(icon(ic, 15.5).color(theme.text_dim))
-            .child(
-                text(count.to_string())
-                    .font(ui_font(11.0, 600.0))
-                    .color(theme.cyan),
-            )
+            .child(ui_text(count.to_string(), 11.0, 600.0, theme.cyan))
     };
 
     col()
@@ -691,9 +682,7 @@ fn section_header(
         .child(disclosure(theme, expanded, 11.0))
         .child(icon(ic, 13.5).color(theme.text_dim))
         .child(
-            text(title)
-                .font(ui_font(12.0, 700.0))
-                .color(theme.text_dim)
+            ui_text(title, 12.0, 700.0, theme.text_dim)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -716,11 +705,7 @@ fn section_header(
                 .child(icon(&ICON_PLUS, 12.0).color(theme.text)),
         )
     } else {
-        r.child(
-            text(count.to_string())
-                .font(ui_font(11.5, 600.0))
-                .color(theme.text_muted),
-        )
+        r.child(ui_text(count.to_string(), 11.5, 600.0, theme.text_muted))
     }
 }
 
@@ -820,13 +805,16 @@ fn render_branch_tree(
 
         if !track_str.is_empty() {
             row_el = row_el.child(
-                text(track_str)
-                    .font(ui_font(11.5, 600.0))
-                    .color(if is_head {
+                ui_text(
+                    track_str,
+                    11.5,
+                    600.0,
+                    if is_head {
                         theme.branch_active_fg
                     } else {
                         theme.text_dim
-                    }),
+                    },
+                ),
             );
         }
 

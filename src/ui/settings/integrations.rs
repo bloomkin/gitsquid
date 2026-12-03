@@ -1,13 +1,14 @@
-use rune::{El, TextEdit, Tx, col, el, icon, row, text};
+use rune::{El, TextEdit, Tx, col, el, icon, row};
 use rune_kit::Spinner;
 
 use crate::avatars::providers::{GITHUB, GITLAB, custom_host, is_builtin};
 use crate::state::{AppState, IntegrationRemoval};
 
+use super::super::theme::{mono_text, ui_text};
 use super::{
     ICON_CHECK, ICON_EXTERNAL_LINK, ICON_GITHUB, ICON_GITLAB, ICON_PLUS, ICON_TRASH, Theme,
-    action_btn, ghost_btn, labeled_field, mono_font, plain_input, primary_btn, raised_btn, ui_font,
-    settings_scroll, wrap_input_box,
+    action_btn, ghost_btn, labeled_field, plain_input, primary_btn, raised_btn, settings_scroll,
+    wrap_input_box,
 };
 
 const GITHUB_TOKEN_URL: &str =
@@ -23,11 +24,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
     let hosted = col()
         .w_full()
         .gap(8.0)
-        .child(
-            text("Hosted providers")
-                .font(ui_font(13.0, 600.0))
-                .color(theme.text),
-        )
+        .child(ui_text("Hosted providers", 13.0, 600.0, theme.text))
         .child(
             col()
                 .w_full()
@@ -45,15 +42,14 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
+                .child(ui_text("Self-hosted GitLab", 13.0, 600.0, theme.text))
                 .child(
-                    text("Self-hosted GitLab")
-                        .font(ui_font(13.0, 600.0))
-                        .color(theme.text),
-                )
-                .child(
-                    text("Fetch author avatars from self-managed GitLab instances.")
-                        .font(ui_font(12.0, 400.0))
-                        .color(theme.text_muted)
+                    ui_text(
+                        "Fetch author avatars from self-managed GitLab instances.",
+                        12.0,
+                        400.0,
+                        theme.text_muted,
+                    )
                         .wrap(),
                 ),
         );
@@ -72,11 +68,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
             .border(1.0, theme.control_border)
             .center()
             .child(icon(&ICON_PLUS, 12.0).color(accent).a11y_hidden())
-            .child(
-                text("Add host")
-                    .font(ui_font(12.5, 500.0))
-                    .color(theme.text),
-            );
+            .child(ui_text("Add host", 12.5, 500.0, theme.text));
         if !busy {
             add_btn = add_btn
                 .hover(theme.text_emphasis.alpha(0.08))
@@ -110,9 +102,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
     if custom_hosts.peek().is_none() {
         if !editor.adding_host {
             self_hosted = self_hosted.child(
-                text("No self-hosted instances added.")
-                    .font(ui_font(12.0, 400.0))
-                    .color(theme.text_muted)
+                ui_text("No self-hosted instances added.", 12.0, 400.0, theme.text_muted)
                     .py(4.0),
             );
         }
@@ -133,9 +123,12 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
         .py(18.0)
         .gap(18.0)
         .child(
-            text("Author avatars are fetched from repository remotes. Add a personal access token for private repositories.")
-                .font(ui_font(12.0, 400.0))
-                .color(theme.text_muted)
+            ui_text(
+                "Author avatars are fetched from repository remotes. Add a personal access token for private repositories.",
+                12.0,
+                400.0,
+                theme.text_muted,
+            )
                 .wrap(),
         )
         .child(hosted)
@@ -326,19 +319,13 @@ fn provider_row(s: &AppState, theme: &'static Theme, host: &str) -> El {
     };
 
     let mut title_line = row().w_full().gap(8.0).center_y().child(
-        text(title)
-            .font(ui_font(13.0, 600.0))
-            .color(theme.text)
+        ui_text(title, 13.0, 600.0, theme.text)
             .shrink()
             .min_w(0.0)
             .truncate(),
     );
     if !removable_host {
-        title_line = title_line.child(
-            text(host)
-                .font(mono_font(12.0, 400.0))
-                .color(theme.text_muted),
-        );
+        title_line = title_line.child(mono_text(host, 12.0, 400.0, theme.text_muted));
     }
 
     let status_line = if let Some(b) = row_busy {
@@ -496,11 +483,7 @@ fn token_drawer(
                 .px(6.0)
                 .radius(4.0)
                 .center()
-                .child(
-                    text("Remove saved token")
-                        .font(ui_font(12.0, 500.0))
-                        .color(theme.red),
-                );
+                .child(ui_text("Remove saved token", 12.0, 500.0, theme.red));
             if !busy {
                 remove_link = remove_link
                     .hover(theme.red.alpha(0.14))
@@ -513,11 +496,12 @@ fn token_drawer(
             } else {
                 remove_link = remove_link.opacity(0.5);
             }
-            strip = strip.child(remove_link).child(
-                text("Keep host for public repositories")
-                    .font(ui_font(12.0, 400.0))
-                    .color(theme.text_muted),
-            );
+            strip = strip.child(remove_link).child(ui_text(
+                    "Keep host for public repositories",
+                    12.0,
+                    400.0,
+                    theme.text_muted,
+                ));
         }
         drawer = drawer.child(strip);
     }
@@ -588,9 +572,9 @@ fn token_field_header(theme: &Theme, scope: &'static str, optional: bool, link: 
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text("Access token").font(ui_font(12.5, 500.0)).color(theme.text_dim))
-        .children(optional.then(|| text("Optional").font(ui_font(12.0, 400.0)).color(theme.text_muted)))
-        .child(text(scope).font(mono_font(12.0, 400.0)).color(theme.text_muted))
+        .child(ui_text("Access token", 12.5, 500.0, theme.text_dim))
+        .children(optional.then(|| ui_text("Optional", 12.0, 400.0, theme.text_muted)))
+        .child(mono_text(scope, 12.0, 400.0, theme.text_muted))
         .child(row().grow(1.0))
         .children(link)
 }
@@ -636,7 +620,7 @@ fn token_link(
                 }
             });
         })
-        .child(text(label).font(ui_font(12.0, 500.0)).color(accent))
+        .child(ui_text(label, 12.0, 500.0, accent))
         .child(icon(&ICON_EXTERNAL_LINK, 11.5).color(accent).a11y_hidden())
 }
 
@@ -650,7 +634,7 @@ fn busy_status(theme: &'static Theme, label: &'static str) -> El {
                 .color(theme.ui_accent())
                 .build(&theme.kit),
         )
-        .child(text(label).font(ui_font(12.0, 500.0)).color(theme.text_dim))
+        .child(ui_text(label, 12.0, 500.0, theme.text_dim))
 }
 
 fn connection_status(theme: &Theme, account: Option<&str>) -> El {
@@ -660,15 +644,11 @@ fn connection_status(theme: &Theme, account: Option<&str>) -> El {
             .center_y()
             .child(icon(&ICON_CHECK, 12.0).color(theme.green).a11y_hidden())
             .child(
-                text(format!("Connected as {name}"))
-                    .font(ui_font(12.0, 500.0))
-                    .color(theme.green)
+                ui_text(format!("Connected as {name}"), 12.0, 500.0, theme.green)
                     .truncate(),
             )
     } else {
-        text("Public repositories")
-            .font(ui_font(12.0, 400.0))
-            .color(theme.text_muted)
+        ui_text("Public repositories", 12.0, 400.0, theme.text_muted)
             .truncate()
     }
 }

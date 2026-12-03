@@ -1,4 +1,4 @@
-use rune::{Color, El, Icon, col, icon, row, text};
+use rune::{Color, El, Icon, col, icon, row};
 use rune_kit::Spinner;
 
 use crate::config::repo_display_name;
@@ -7,7 +7,7 @@ use crate::state::{AppState, BusyOp, ModalState};
 
 use super::theme::{
     ICON_BRANCH, ICON_CHEVRON_RIGHT, ICON_FETCH, ICON_POP, ICON_PUSH, ICON_REDO, ICON_STASH,
-    ICON_UNDO, Theme, ui_font,
+    ICON_UNDO, Theme, ui_text,
 };
 
 const TOOLBAR_ICON_SIZE: f32 = 22.0;
@@ -63,7 +63,7 @@ fn toolbar_btn(
             .hover(theme.text_emphasis.alpha(0.07))
             .press(theme.text_emphasis.alpha(0.13));
     }
-    b.child(text(label).font(ui_font(12.0, 500.0)).color(label_color))
+    b.child(ui_text(label, 12.0, 500.0, label_color))
         .child(glyph)
 }
 
@@ -74,11 +74,9 @@ fn breadcrumb(theme: &'static Theme, key: &'static str, label: &'static str, nam
         .py(3.0)
         .min_w(0.0)
         .shrink()
-        .child(text(label).font(ui_font(12.0, 500.0)).color(theme.text_muted))
+        .child(ui_text(label, 12.0, 500.0, theme.text_muted))
         .child(
-            text(name)
-                .font(ui_font(18.0, 600.0))
-                .color(theme.text)
+            ui_text(name, 18.0, 600.0, theme.text)
                 .max_w(180.0)
                 .truncate(),
         )
@@ -175,11 +173,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 .hover(theme.cyan.alpha(0.2))
                 .press(theme.cyan.alpha(0.3))
                 .on_press(crate::updater::check)
-                .child(
-                    text("Update available")
-                        .font(ui_font(11.0, 600.0))
-                        .color(theme.cyan),
-                ),
+                .child(ui_text("Update available", 11.0, 600.0, theme.cyan)),
         )
     } else {
         right_slot

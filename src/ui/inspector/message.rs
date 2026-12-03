@@ -1,10 +1,10 @@
-use rune::{Color, Cursor, Drag, El, Key, Phase, ScrollSpec, Transition, col, row, text};
+use rune::{Color, Cursor, Drag, El, Key, Phase, ScrollSpec, Transition, col, row};
 use rune_kit::{ScrollBar, TextArea, TextInput};
 
 use crate::config::default_commit_message_height;
 use crate::git::Commit;
 use crate::state::{ActiveDivider, AppState, CommitMessageEdit};
-use crate::ui::theme::{Theme, ui_font};
+use crate::ui::theme::{Theme, ui_font, ui_text};
 
 pub(super) fn build(s: &AppState, theme: &'static Theme, commit: &Commit) -> El {
     const MIN_HEIGHT: f32 = 84.0;
@@ -36,11 +36,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme, commit: &Commit) -> El 
                     .placeholder("Commit summary")
                     .label("Commit summary")
                     .text_style(ui_font(14.5, 600.0))
-                    .trailing(
-                        text(remaining.to_string())
-                            .font(ui_font(11.5, 500.0))
-                            .color(theme.text_muted),
-                    )
+                    .trailing(ui_text(remaining.to_string(), 11.5, 500.0, theme.text_muted))
                     .disabled(busy)
                     .on_edit(|s: &mut AppState| &mut s.message_edit.as_mut().unwrap().summary)
                     .on_submit(|s: &mut AppState, _| s.submit_message_edit(false))
@@ -76,16 +72,12 @@ pub(super) fn build(s: &AppState, theme: &'static Theme, commit: &Commit) -> El 
             .padding(11.0)
             .gap(6.0)
             .child(
-                text(summary)
-                    .font(ui_font(14.5, 600.0))
-                    .color(theme.text)
+                ui_text(summary, 14.5, 600.0, theme.text)
                     .wrap(),
             );
         if !description.is_empty() {
             content = content.child(
-                text(description)
-                    .font(ui_font(12.5, 400.0))
-                    .color(theme.text_dim)
+                ui_text(description, 12.5, 400.0, theme.text_dim)
                     .wrap(),
             );
         }
@@ -205,11 +197,18 @@ fn message_button(
         .center()
         .disabled(!enabled)
         .role("button")
-        .child(text(label).font(ui_font(12.0, 500.0)).color(if enabled {
-            theme.text
-        } else {
-            theme.text_muted
-        }));
+        .child(
+            ui_text(
+                label,
+                12.0,
+                500.0,
+                if enabled {
+                    theme.text
+                } else {
+                    theme.text_muted
+                },
+            ),
+        );
     if enabled {
         button = button.hover(color.alpha(0.24)).on_press(on_press);
     }

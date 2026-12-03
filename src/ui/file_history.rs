@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use rune::{Align, Color, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, oklch, row, text};
+use rune::{Align, Color, Drag, El, Phase, ScrollSpec, Tx, col, el, icon, oklch, row};
 use rune_kit::ScrollBar;
 
 use crate::config::{default_file_history_pane_fractions, initials_of};
@@ -9,7 +9,7 @@ use crate::state::{ActiveDivider, AppState, FileBlameLine, FileHistoryState};
 
 use super::diff::build_file_content;
 use super::inspector::format_timestamp;
-use super::theme::{ICON_CLOSE, Theme, mono_font, ui_font};
+use super::theme::{ICON_CLOSE, Theme, mono_text, ui_text};
 
 pub(super) fn build(s: &AppState, history: &FileHistoryState, theme: &'static Theme) -> El {
     let [revisions_width, blame_width] =
@@ -17,8 +17,8 @@ pub(super) fn build(s: &AppState, history: &FileHistoryState, theme: &'static Th
     let header = row()
         .w_full().h(36.0).px(12.0).gap(10.0).center_y().fill(theme.panel)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.border)
-        .child(text("File history").font(ui_font(14.0, 650.0)).color(theme.text))
-        .child(text(history.source.path()).font(mono_font(12.0, 400.0)).color(theme.text_dim)
+        .child(ui_text("File history", 14.0, 650.0, theme.text))
+        .child(mono_text(history.source.path(), 12.0, 400.0, theme.text_dim)
             .grow(1.0).min_w(0.0).truncate())
         .child(
             row().key("file-history-close").size(30.0, 28.0).radius(4.0).center()
@@ -119,7 +119,7 @@ fn revision_list(s: &AppState, history: &FileHistoryState, width: f32, theme: &'
         list = list.child(
             revision_row(theme, "file-history-source", history.source.clone(), &history.selected)
                 .h(34.0)
-                .child(text(label).font(ui_font(12.0, 550.0)).color(theme.text)),
+                .child(ui_text(label, 12.0, 550.0, theme.text)),
         );
     }
 
@@ -134,11 +134,18 @@ fn revision_list(s: &AppState, history: &FileHistoryState, width: f32, theme: &'
                         .child(author_avatar(s, theme, &commit.author_name, &commit.author_email, 24.0))
                         .child(
                             col().grow(1.0).min_w(0.0).gap(2.0)
-                                .child(text(&commit.subject).font(ui_font(12.0, 550.0)).color(theme.text).truncate())
-                                .child(text(format!("{} · {}", commit.author_name, format_timestamp(commit.timestamp, false)))
-                                    .font(ui_font(11.0, 400.0)).color(theme.text_muted).truncate()),
+                                .child(ui_text(&commit.subject, 12.0, 550.0, theme.text).truncate())
+                                .child(
+                                    ui_text(
+                                        format!("{} · {}", commit.author_name, format_timestamp(commit.timestamp, false)),
+                                        11.0,
+                                        400.0,
+                                        theme.text_muted,
+                                    )
+                                    .truncate(),
+                                ),
                         )
-                        .child(text(&commit.short_sha).font(mono_font(11.0, 400.0)).color(theme.text_dim)),
+                        .child(mono_text(&commit.short_sha, 11.0, 400.0, theme.text_dim)),
                 );
             }
         }
@@ -205,8 +212,8 @@ pub(super) fn blame_gutter(s: &AppState, blame: &[FileBlameLine], index: usize, 
     });
     let mut gutter = row().w(width).self_stretch().sticky_left(0.0).px(7.0).gap(8.0)
         .fill(theme.inset).border_sides([0.0, 2.0, 0.0, 0.0], edge)
-        .child(text((index + 1).to_string()).w(38.0).py(2.0).align(Align::End)
-            .font(mono_font(11.5, 400.0)).color(theme.text_muted));
+        .child(mono_text((index + 1).to_string(), 11.5, 400.0, theme.text_muted)
+            .w(38.0).py(2.0).align(Align::End));
     if let Some(line) = starts_group {
         let uncommitted = line.sha.bytes().all(|byte| byte == b'0');
         let (author, email, subject, timestamp) = if uncommitted {
@@ -217,10 +224,10 @@ pub(super) fn blame_gutter(s: &AppState, blame: &[FileBlameLine], index: usize, 
         gutter = gutter.key(format!("blame-line-{}", index + 1))
             .label(format!("{author} · {subject}"))
             .child(author_avatar(s, theme, author, email, 15.0).mt(3.0))
-            .child(text(subject).grow(1.0).min_w(0.0).py(2.0).truncate()
-                .font(ui_font(11.5, 500.0)).color(theme.text_dim))
-            .children((width >= 200.0).then(|| text(format_timestamp(timestamp, false)).py(2.0)
-                .font(mono_font(10.5, 400.0)).color(theme.text_muted)));
+            .child(ui_text(subject, 11.5, 500.0, theme.text_dim).grow(1.0).min_w(0.0).py(2.0).truncate())
+            .children((width >= 200.0).then(|| {
+                mono_text(format_timestamp(timestamp, false), 10.5, 400.0, theme.text_muted).py(2.0)
+            }));
     }
     gutter
 }
@@ -230,11 +237,10 @@ fn author_avatar(s: &AppState, theme: &Theme, author: &str, email: &str, size: f
         el().size(size, size).radius(3.0).pixels(image.pixels())
     } else {
         row().size(size, size).radius(3.0).center().fill(theme.author_tint(email))
-            .child(text(initials_of(author)).font(ui_font(size * 0.51, 700.0)).color(theme.text_emphasis))
+            .child(ui_text(initials_of(author), size * 0.51, 700.0, theme.text_emphasis))
     }
 }
 
 fn status(theme: &Theme, message: &str) -> El {
-    text(message).w_full().px(12.0).py(8.0).wrap()
-        .font(ui_font(12.0, 400.0)).color(theme.text_muted)
+    ui_text(message, 12.0, 400.0, theme.text_muted).w_full().px(12.0).py(8.0).wrap()
 }

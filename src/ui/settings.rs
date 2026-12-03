@@ -13,8 +13,8 @@ use crate::state::{AppState, SettingsTab};
 use super::theme::ICON_BRANCH;
 use super::theme::{
     ICON_CHECK, ICON_CLOSE, ICON_EXTERNAL_LINK, ICON_GITHUB, ICON_GITLAB, ICON_LAYERS, ICON_PENCIL,
-    ICON_PLUS, ICON_REMOTE, ICON_SETTINGS, ICON_SLIDERS, ICON_TRASH, ICON_USER, Theme, mono_font,
-    parse_hex, ui_font,
+    ICON_PLUS, ICON_REMOTE, ICON_SETTINGS, ICON_SLIDERS, ICON_TRASH, ICON_USER, Theme, mono_font, mono_text,
+    parse_hex, ui_font, ui_text,
 };
 
 pub fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
@@ -74,11 +74,7 @@ fn build_nav_rail(s: &AppState, theme: &'static Theme) -> El {
         .gap(8.0)
         .center_y()
         .child(icon(&ICON_SETTINGS, 14.5).color(accent))
-        .child(
-            text("Settings")
-                .font(ui_font(14.0, 600.0))
-                .color(theme.text),
-        );
+        .child(ui_text("Settings", 14.0, 600.0, theme.text));
 
     let nav = col()
         .w_full()
@@ -120,15 +116,9 @@ fn build_nav_rail(s: &AppState, theme: &'static Theme) -> El {
         .child(
             col()
                 .gap(1.0)
+                .child(ui_text("GitSquid", 12.0, 600.0, theme.text_dim))
                 .child(
-                    text("GitSquid")
-                        .font(ui_font(12.0, 600.0))
-                        .color(theme.text_dim),
-                )
-                .child(
-                    text(format!("Version {}", env!("CARGO_PKG_VERSION")))
-                        .font(ui_font(12.0, 400.0))
-                        .color(theme.text_muted),
+                    ui_text(format!("Version {}", env!("CARGO_PKG_VERSION")), 12.0, 400.0, theme.text_muted),
                 ),
         );
 
@@ -202,9 +192,12 @@ fn nav_item(s: &AppState, theme: &'static Theme, tab: SettingsTab) -> El {
             theme.text_muted
         }))
         .child(
-            text(label)
-                .font(ui_font(13.0, if active { 600.0 } else { 500.0 }))
-                .color(if active { theme.text } else { theme.text_dim })
+            ui_text(
+                label,
+                13.0,
+                if active { 600.0 } else { 500.0 },
+                if active { theme.text } else { theme.text_dim },
+            )
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -284,16 +277,8 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
             col()
                 .w_full()
                 .gap(2.0)
-                .child(
-                    text("Appearance")
-                        .font(ui_font(13.0, 600.0))
-                        .color(theme.text),
-                )
-                .child(
-                    text("Choose the color palette and app icon.")
-                        .font(ui_font(12.0, 400.0))
-                        .color(theme.text_muted),
-                ),
+                .child(ui_text("Appearance", 13.0, 600.0, theme.text))
+                .child(ui_text("Choose the color palette and app icon.", 12.0, 400.0, theme.text_muted)),
         )
         .child(gallery);
 
@@ -326,11 +311,7 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
         .pt(18.0)
         .gap(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], theme.border)
-        .child(
-            text("Commit graph")
-                .font(ui_font(13.0, 600.0))
-                .color(theme.text),
-        )
+        .child(ui_text("Commit graph", 13.0, 600.0, theme.text))
         .child(setting_row(
             theme,
             "Commit history batch size",
@@ -353,11 +334,7 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
         .pt(16.0)
         .gap(12.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], theme.border)
-        .child(
-            text("Diff view")
-                .font(ui_font(13.0, 600.0))
-                .color(theme.text),
-        )
+        .child(ui_text("Diff view", 13.0, 600.0, theme.text))
         .child(
             col()
                 .w_full()
@@ -512,9 +489,12 @@ fn theme_swatch_card(theme: &'static Theme, id: ThemeId, active: bool) -> El {
             },
         )
         .child(
-            text(id.full_label())
-                .font(ui_font(12.0, if active { 600.0 } else { 500.0 }))
-                .color(if active { theme.text } else { theme.text_dim })
+            ui_text(
+                id.full_label(),
+                12.0,
+                if active { 600.0 } else { 500.0 },
+                if active { theme.text } else { theme.text_dim },
+            )
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -605,9 +585,12 @@ fn build_dock_icon_row(s: &AppState, theme: &'static Theme) -> El {
             })
             .child(el().size(26.0, 26.0).pixels(preview.pixels()).a11y_hidden())
             .child(
-                text(ic.label())
-                    .font(ui_font(12.5, if active { 600.0 } else { 500.0 }))
-                    .color(if active { theme.text } else { theme.text_dim }),
+                ui_text(
+                    ic.label(),
+                    12.5,
+                    if active { 600.0 } else { 500.0 },
+                    if active { theme.text } else { theme.text_dim },
+                ),
             )
     };
 
@@ -740,9 +723,9 @@ fn setting_row(theme: &Theme, title: &str, description: Option<&str>, control: E
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(title).font(ui_font(13.0, 500.0)).color(theme.text))
+                .child(ui_text(title, 13.0, 500.0, theme.text))
                 .children(description.map(|desc| {
-                    text(desc).font(ui_font(12.0, 400.0)).color(theme.text_muted).wrap()
+                    ui_text(desc, 12.0, 400.0, theme.text_muted).wrap()
                 })),
         )
         .child(control)
@@ -816,11 +799,7 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
             s.reset_profile_editor(None);
         })
         .child(icon(&ICON_PLUS, 12.5).color(theme.ui_accent()))
-        .child(
-            text("New profile")
-                .font(ui_font(12.5, 500.0))
-                .color(theme.text),
-        );
+        .child(ui_text("New profile", 12.5, 500.0, theme.text));
 
     let mut list_items = col().w_full().padding(8.0).gap(4.0);
     if s.profile_editor.id.is_none() {
@@ -919,11 +898,7 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
                 .radius(6.0)
                 .fill(preview_color)
                 .center()
-                .child(
-                    text(initials_of(preview_name))
-                        .font(ui_font(13.0, 700.0))
-                        .color(Theme::contrast_ink(preview_color)),
-                ),
+                .child(ui_text(initials_of(preview_name), 13.0, 700.0, Theme::contrast_ink(preview_color))),
         )
         .child(
             col()
@@ -931,22 +906,14 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
                 .min_w(0.0)
                 .gap(2.0)
                 .child(
-                    text(preview_name)
-                        .font(ui_font(14.0, 600.0))
-                        .color(theme.text)
+                    ui_text(preview_name, 14.0, 600.0, theme.text)
                         .truncate(),
                 )
                 .child(
-                    text(preview_identity)
-                        .font(mono_font(12.0, 400.0))
-                        .color(theme.text_dim)
+                    mono_text(preview_identity, 12.0, 400.0, theme.text_dim)
                         .truncate(),
                 )
-                .child(
-                    text(assignment_note)
-                        .font(ui_font(12.0, 400.0))
-                        .color(theme.text_muted),
-                ),
+                .child(ui_text(assignment_note, 12.0, 400.0, theme.text_muted)),
         );
 
     let editor_scroll = settings_scroll(
@@ -1016,11 +983,7 @@ fn profile_list_row(
                 .radius(5.0)
                 .fill(color)
                 .center()
-                .child(
-                    text(initials_of(name))
-                        .font(ui_font(11.5, 700.0))
-                        .color(Theme::contrast_ink(color)),
-                ),
+                .child(ui_text(initials_of(name), 11.5, 700.0, Theme::contrast_ink(color))),
         )
         .child(
             col()
@@ -1028,15 +991,11 @@ fn profile_list_row(
                 .min_w(0.0)
                 .gap(1.0)
                 .child(
-                    text(name)
-                        .font(ui_font(13.0, if active { 600.0 } else { 500.0 }))
-                        .color(theme.text)
+                    ui_text(name, 13.0, if active { 600.0 } else { 500.0 }, theme.text)
                         .truncate(),
                 )
                 .child(
-                    text(subtitle)
-                        .font(ui_font(12.0, 400.0))
-                        .color(theme.text_muted)
+                    ui_text(subtitle, 12.0, 400.0, theme.text_muted)
                         .truncate(),
                 ),
         );
@@ -1087,11 +1046,7 @@ fn build_profile_footer(s: &AppState, theme: &'static Theme) -> El {
                     .on_press(move |s: &mut AppState| {
                         s.settings_edits.confirm_delete_profile = Some(arm_id.clone());
                     })
-                    .child(
-                        text("Delete")
-                            .font(ui_font(12.5, 500.0))
-                            .color(theme.red),
-                    ),
+                    .child(ui_text("Delete", 12.5, 500.0, theme.red)),
             );
         }
     }
@@ -1240,11 +1195,7 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
                 .pt(2.0)
                 .gap(12.0)
                 .center_y()
-                .child(
-                    text("Accent color")
-                        .font(ui_font(12.5, 500.0))
-                        .color(theme.text_dim),
-                )
+                .child(ui_text("Accent color", 12.5, 500.0, theme.text_dim))
                 .child(swatches),
         )
         .child(labeled_field(theme, "SSH key path", Some("Optional"), ssh_row))
@@ -1308,17 +1259,11 @@ pub(super) fn labeled_field(
     control: El,
 ) -> El {
     let mut label_row = row().w_full().center_y().child(
-        text(label)
-            .font(ui_font(12.5, 500.0))
-            .color(theme.text_dim)
+        ui_text(label, 12.5, 500.0, theme.text_dim)
             .grow(1.0),
     );
     if let Some(h) = hint {
-        label_row = label_row.child(
-            text(h)
-                .font(ui_font(12.0, 400.0))
-                .color(theme.text_muted),
-        );
+        label_row = label_row.child(ui_text(h, 12.0, 400.0, theme.text_muted));
     }
     col().w_full().gap(5.0).child(label_row).child(control)
 }
@@ -1547,19 +1492,13 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                     theme.border_strong
                 }))
                 .child(
-                    text(&g.name)
-                        .font(ui_font(13.0, 600.0))
-                        .color(theme.text)
+                    ui_text(&g.name, 13.0, 600.0, theme.text)
                         .shrink()
                         .min_w(0.0)
                         .truncate(),
                 );
             if active {
-                title_line = title_line.child(
-                    text("Current")
-                        .font(ui_font(12.0, 500.0))
-                        .color(accent),
-                );
+                title_line = title_line.child(ui_text("Current", 12.0, 500.0, accent));
             }
 
             let info = col()
@@ -1569,9 +1508,7 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                 .child(title_line)
                 .child(
                     row().w_full().pl(16.0).child(
-                        text(format_group_repos(&g.repos))
-                            .font(ui_font(12.0, 400.0))
-                            .color(theme.text_muted)
+                        ui_text(format_group_repos(&g.repos), 12.0, 400.0, theme.text_muted)
                             .grow(1.0)
                             .min_w(0.0)
                             .truncate(),
@@ -1653,9 +1590,7 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
         .py(20.0)
         .gap(16.0)
         .child(
-            text("Organize open repository tabs into independent workspaces.")
-                .font(ui_font(12.0, 400.0))
-                .color(theme.text_muted),
+            ui_text("Organize open repository tabs into independent workspaces.", 12.0, 400.0, theme.text_muted),
         )
         .child(create_bar)
         .child(list);
@@ -1751,13 +1686,16 @@ pub(super) fn primary_btn(
         )
         .center()
         .child(
-            text(label)
-                .font(ui_font(12.5, 600.0))
-                .color(if enabled {
+            ui_text(
+                label,
+                12.5,
+                600.0,
+                if enabled {
                     theme.on_commit
                 } else {
                     theme.text_muted
-                }),
+                },
+            ),
         );
     if enabled {
         button.hover(theme.commit_cta_hover)
@@ -1775,13 +1713,13 @@ pub(super) fn action_btn(
         (theme.danger_cta, theme.danger_cta_hover, theme.on_danger)
     };
     row().key(key).radius(4.0).fill(fill).hover(hover).center()
-        .child(text(label).font(ui_font(font_size, 600.0)).color(foreground))
+        .child(ui_text(label, font_size, 600.0, foreground))
 }
 
 pub(super) fn raised_btn(theme: &Theme, key: impl Into<String>, label: &str, font_size: f32) -> El {
     row().key(key).radius(4.0).fill(theme.elevated).border(1.0, theme.control_border)
         .hover(theme.text_emphasis.alpha(0.08)).press(theme.text_emphasis.alpha(0.14)).center()
-        .child(text(label).font(ui_font(font_size, 500.0)).color(theme.text))
+        .child(ui_text(label, font_size, 500.0, theme.text))
 }
 
 pub(super) fn ghost_btn(
@@ -1798,5 +1736,5 @@ pub(super) fn ghost_btn(
         .hover(theme.text_emphasis.alpha(0.08))
         .press(theme.text_emphasis.alpha(0.14))
         .center()
-        .child(text(label).font(ui_font(12.5, 500.0)).color(fg))
+        .child(ui_text(label, 12.5, 500.0, fg))
 }

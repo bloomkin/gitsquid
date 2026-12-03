@@ -17,8 +17,8 @@ use super::settings::{
 use super::theme::{
     ICON_ALERT, ICON_BRANCH, ICON_CHECK, ICON_CLOSE, ICON_COPY, ICON_FETCH, ICON_FOLDER,
     ICON_LAYERS, ICON_PLUS, ICON_POP, ICON_PUSH, ICON_REMOTE, ICON_SETTINGS, ICON_STASH,
-    ICON_SUBMODULE, ICON_TAG, ICON_TRASH, ICON_UNDO, ICON_USER, ICON_WORKTREE, Theme, mono_font,
-    parse_hex, ui_font,
+    ICON_SUBMODULE, ICON_TAG, ICON_TRASH, ICON_UNDO, ICON_USER, ICON_WORKTREE, Theme, mono_font, mono_text,
+    parse_hex, ui_font, ui_text,
 };
 
 pub fn build_overlays(s: &AppState, theme: &'static Theme, cx: &mut Cx<AppState>) -> Vec<El> {
@@ -51,9 +51,7 @@ fn build_toast(theme: &'static Theme, s: &AppState, layer: &mut Vec<El>) {
             .border(1.0, border)
             .center_y()
             .child(
-                text(&t.text)
-                    .font(ui_font(12.0, 500.0))
-                    .color(theme.text)
+                ui_text(&t.text, 12.0, 500.0, theme.text)
                     .wrap()
                     .shrink()
                     .min_w(0.0),
@@ -107,9 +105,7 @@ fn pop_row_icon(
         .center_y()
         .child(icon(ic, 12.5).color(theme.text_dim))
         .child(
-            text(label)
-                .font(ui_font(12.0, 500.0))
-                .color(theme.text)
+            ui_text(label, 12.0, 500.0, theme.text)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -122,9 +118,7 @@ fn build_popover(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
         ActivePopover::GroupSwitcher => {
             let accent = theme.ui_accent();
             let mut body = col().w(264.0).padding(6.0).gap(2.0).child(
-                text("Repository groups")
-                    .font(ui_font(12.0, 600.0))
-                    .color(theme.text_muted)
+                ui_text("Repository groups", 12.0, 600.0, theme.text_muted)
                     .px(8.0)
                     .py(4.0),
             );
@@ -155,9 +149,7 @@ fn build_popover(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                         theme.border_strong
                     }))
                     .child(
-                        text(&g.name)
-                            .font(ui_font(12.5, if active { 600.0 } else { 400.0 }))
-                            .color(theme.text)
+                        ui_text(&g.name, 12.5, if active { 600.0 } else { 400.0 }, theme.text)
                             .grow(1.0)
                             .min_w(0.0)
                             .truncate(),
@@ -606,9 +598,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             let mut list = col().w_full().gap(4.0);
             for c in conflicts {
                 list = list.child(
-                    text(c)
-                        .font(mono_font(12.0, 400.0))
-                        .color(theme.text)
+                    mono_text(c, 12.0, 400.0, theme.text)
                         .wrap(),
                 );
             }
@@ -621,9 +611,12 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                 )
                 .child(inset_detail_box(theme, list, theme.border))
                 .child(
-                    text("Removing the profile later restores the previous settings.")
-                        .font(ui_font(12.0, 400.0))
-                        .color(theme.text_muted)
+                    ui_text(
+                        "Removing the profile later restores the previous settings.",
+                        12.0,
+                        400.0,
+                        theme.text_muted,
+                    )
                         .wrap(),
                 )
                 .confirm(theme, "Apply profile", true, move |s| s.assign_repo_profile(&repo, &id, true))
@@ -692,9 +685,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                             .gap(12.0)
                             .center_y()
                             .child(
-                                text(label)
-                                    .font(ui_font(12.0, 500.0))
-                                    .color(theme.text_muted)
+                                ui_text(label, 12.0, 500.0, theme.text_muted)
                                     .w(56.0),
                             )
                             .child(
@@ -712,9 +703,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                 .width(440.0)
                 .lead_icon(icon_ref, icon_col)
                 .child(
-                    text(status)
-                        .font(ui_font(13.0, 500.0))
-                        .color(icon_col)
+                    ui_text(status, 13.0, 500.0, icon_col)
                         .wrap(),
                 );
             if !signature.signer.is_empty()
@@ -893,9 +882,12 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                     .center()
                     .on_press(move |s: &mut AppState| s.dialog_reset_mode = target_mode)
                     .child(
-                        text(label)
-                            .font(ui_font(12.5, if active { 600.0 } else { 500.0 }))
-                            .color(if active { theme.text } else { theme.text_dim }),
+                        ui_text(
+                            label,
+                            12.5,
+                            if active { 600.0 } else { 500.0 },
+                            if active { theme.text } else { theme.text_dim },
+                        ),
                     )
             };
             let mode_note = match mode {
@@ -927,9 +919,12 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                 )
                 .child(inset_detail_box(
                     theme,
-                    text(mode_note)
-                        .font(ui_font(12.5, if hard { 500.0 } else { 400.0 }))
-                        .color(if hard { theme.red } else { theme.text_dim })
+                    ui_text(
+                        mode_note,
+                        12.5,
+                        if hard { 500.0 } else { 400.0 },
+                        if hard { theme.red } else { theme.text_dim },
+                    )
                         .wrap(),
                     if hard {
                         theme.red.alpha(0.55)
@@ -973,9 +968,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             })
             .child(inset_detail_box(
                 theme,
-                text(path)
-                    .font(mono_font(12.5, 400.0))
-                    .color(theme.text)
+                mono_text(path, 12.5, 400.0, theme.text)
                     .wrap(),
                 theme.border,
             ))
@@ -1034,7 +1027,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
         }
         ModalState::CloningRepo { .. } => {
             ModalShell::new("dlg-cloning", "Clone repository")
-                .child(text("Cloning repository…").font(ui_font(13.0, 500.0)).color(theme.text))
+                .child(ui_text("Cloning repository…", 13.0, 500.0, theme.text))
         }
 
 
@@ -1117,7 +1110,7 @@ impl ModalShell {
     }
 
     fn description(self, theme: &Theme, content: &str) -> Self {
-        self.child(text(content).font(ui_font(13.0, 400.0)).color(theme.text_dim).wrap())
+        self.child(ui_text(content, 13.0, 400.0, theme.text_dim).wrap())
     }
 
     fn footer_left(mut self, el: El) -> Self {
@@ -1302,7 +1295,7 @@ fn dlg_primary_btn(
 fn modal_detail(theme: &'static Theme, content: impl Into<String>, weight: f32) -> El {
     inset_detail_box(
         theme,
-        text(content).font(mono_font(12.5, weight)).color(theme.text).wrap(),
+        mono_text(content, 12.5, weight, theme.text).wrap(),
         theme.border,
     )
 }
@@ -1319,7 +1312,7 @@ fn modal_toggle(s: &AppState, theme: &'static Theme, key: &'static str, label: &
 
 fn modal_reference(theme: &Theme, label: &str, value: El) -> El {
     row().w_full().gap(6.0).center_y()
-        .child(text(label).font(ui_font(12.5, 400.0)).color(theme.text_muted))
+        .child(ui_text(label, 12.5, 400.0, theme.text_muted))
         .child(value.font(mono_font(12.5, 500.0)).color(theme.text_dim))
 }
 
@@ -1482,9 +1475,7 @@ fn select_profile_modal(
         .on_close(move |s: &mut AppState| s.modal = cloning.then_some(ModalState::CloneRepo))
         .cancel(theme, "Cancel")
         .child(
-            text(description)
-                .font(ui_font(12.5, 400.0))
-                .color(desc_color)
+            ui_text(description, 12.5, 400.0, desc_color)
                 .wrap(),
         );
 
@@ -1529,11 +1520,7 @@ fn select_profile_modal(
                             .radius(5.0)
                             .fill(badge_color)
                             .center()
-                            .child(
-                                text(initials_of(&prof.name))
-                                    .font(ui_font(12.0, 700.0))
-                                    .color(Theme::contrast_ink(badge_color)),
-                            ),
+                            .child(ui_text(initials_of(&prof.name), 12.0, 700.0, Theme::contrast_ink(badge_color))),
                     )
                     .child(
                         col()
@@ -1541,23 +1528,20 @@ fn select_profile_modal(
                             .min_w(0.0)
                             .gap(2.0)
                             .child(
-                                text(&prof.name)
-                                    .font(ui_font(13.0, 600.0))
-                                    .color(theme.text)
+                                ui_text(&prof.name, 13.0, 600.0, theme.text)
                                     .truncate(),
                             )
                             .child(
-                                text(format!("{} <{}>", prof.git_name, prof.git_email))
-                                    .font(mono_font(12.0, 400.0))
-                                    .color(theme.text_dim)
+                                mono_text(
+                                    format!("{} <{}>", prof.git_name, prof.git_email),
+                                    12.0,
+                                    400.0,
+                                    theme.text_dim,
+                                )
                                     .truncate(),
                             ),
                     )
-                    .child(
-                        text(if cloning { "Clone" } else { "Assign" })
-                            .font(ui_font(12.0, 600.0))
-                            .color(accent),
-                    ),
+                    .child(ui_text(if cloning { "Clone" } else { "Assign" }, 12.0, 600.0, accent)),
             );
         }
         shell = shell
@@ -1587,11 +1571,7 @@ fn select_profile_modal(
                         }
                     })
                     .child(icon(&ICON_PLUS, 12.0).color(accent))
-                    .child(
-                        text("New profile")
-                            .font(ui_font(12.5, 500.0))
-                            .color(theme.text),
-                    ),
+                    .child(ui_text("New profile", 12.5, 500.0, theme.text)),
             );
     } else {
         let rp = repo_path.to_string();

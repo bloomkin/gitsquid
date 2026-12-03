@@ -4,7 +4,7 @@ use std::time::Duration;
 use rune::{
     Align, Color, Cursor, Cx, Drag, El, GrowthSpec, Image, Key, KeyEvent, LineCap, Live, Path, Phase,
     PointerPress, ScrollSpec, Shape, Side, TextEdit,
-    Tx, canvas, col, el, icon, row, text,
+    Tx, canvas, col, el, icon, row,
 };
 use rune_kit::{Placement, ScrollBar, TextInput, popover};
 
@@ -16,7 +16,7 @@ use crate::state::{
 
 use super::theme::{
     ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_CHECK, ICON_CLOSE, ICON_LAPTOP, ICON_MINUS, ICON_PENCIL,
-    ICON_PLUS, ICON_REMOTE, ICON_SEARCH, ICON_STASH, ICON_TAG, Theme, ui_font,
+    ICON_PLUS, ICON_REMOTE, ICON_SEARCH, ICON_STASH, ICON_TAG, Theme, ui_font, ui_text,
 };
 
 const ROW_H: f32 = 30.0;
@@ -83,9 +83,7 @@ fn close_ref_list(s: &mut AppState, sha: &str, tx: &Tx) {
 }
 
 fn ref_label_text(reference: &RefInfo, color: Color) -> El {
-    text(&reference.name)
-        .font(ui_font(12.0, 600.0))
-        .color(color)
+    ui_text(&reference.name, 12.0, 600.0, color)
         .shrink()
         .min_w(0.0)
 }
@@ -372,18 +370,14 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 .grow(1.0)
                 .w_full()
                 .center()
-                .child(text(msg).font(ui_font(13.0, 500.0)).color(theme.text_muted)),
+                .child(ui_text(msg, 13.0, 500.0, theme.text_muted)),
         );
     };
 
     let graph_w = ((repo.graph.max_lanes as f32) * LANE_SPACING + 48.0).clamp(72.0, 280.0);
 
     let heading = |cell: El, label| {
-        cell.child(
-            text(label)
-                .font(ui_font(10.5, 700.0))
-                .color(theme.text_muted),
-        )
+        cell.child(ui_text(label, 10.5, 700.0, theme.text_muted))
     };
     let table_header = row()
         .key("graph-header")
@@ -572,9 +566,7 @@ fn build_search_popover(s: &AppState, theme: &'static Theme) -> El {
                 .child(search_input),
         )
         .child(
-            text(result_label)
-                .font(ui_font(12.5, 500.0))
-                .color(theme.text_emphasis)
+            ui_text(result_label, 12.5, 500.0, theme.text_emphasis)
                 .min_w(60.0),
         )
         .child(navigation("search-prev-btn", &ICON_ARROW_UP, "Previous match", -1))
@@ -743,7 +735,7 @@ fn build_graph_row<'a>(
         if renamed > 0 {
             wip_row = wip_row.child(wip_count_chip(
                 theme,
-                text("R").font(ui_font(11.5, 700.0)).color(theme.blue),
+                ui_text("R", 11.5, 700.0, theme.blue),
                 renamed,
             ));
         }
@@ -752,18 +744,14 @@ fn build_graph_row<'a>(
         let subject_color = if selected { theme.text_emphasis } else { theme.graph.message_text };
         let cell = message.gap(8.0)
             .child(
-                text(&c.subject)
-                    .font(ui_font(13.0, 400.0))
-                    .color(subject_color)
+                ui_text(&c.subject, 13.0, 400.0, subject_color)
                     .shrink()
                     .min_w(0.0)
                     .truncate(),
             );
         if !c.body.is_empty() {
             cell.child(
-                text(&c.body)
-                    .font(ui_font(12.0, 400.0))
-                    .color(theme.graph.message_body)
+                ui_text(&c.body, 12.0, 400.0, theme.graph.message_body)
                     .grow(1.0)
                     .min_w(0.0)
                     .truncate(),
@@ -789,11 +777,7 @@ fn build_graph_row<'a>(
                 .py(1.5)
                 .radius(3.0)
                 .fill(theme.elevated)
-                .child(
-                    text(bucket)
-                        .font(ui_font(10.5, 500.0))
-                        .color(theme.text_dim),
-                ),
+                .child(ui_text(bucket, 10.5, 500.0, theme.text_dim)),
         );
     }
 
@@ -801,11 +785,7 @@ fn build_graph_row<'a>(
 }
 
 fn wip_count_chip(theme: &'static Theme, glyph: El, count: usize) -> El {
-    row().gap(4.0).center_y().child(glyph).child(
-        text(count.to_string())
-            .font(ui_font(12.0, 600.0))
-            .color(theme.graph.wip_chip),
-    )
+    row().gap(4.0).center_y().child(glyph).child(ui_text(count.to_string(), 12.0, 600.0, theme.graph.wip_chip))
 }
 
 fn build_branch_cell<'a>(
@@ -848,9 +828,7 @@ fn build_branch_cell<'a>(
             }
             pill = pill
                 .child(
-                    text(&ghost.name)
-                        .font(ui_font(12.0, 600.0))
-                        .color(theme.graph.ref_text.alpha(0.45))
+                    ui_text(&ghost.name, 12.0, 600.0, theme.graph.ref_text.alpha(0.45))
                         .shrink()
                         .min_w(0.0)
                         .truncate(),
@@ -939,11 +917,7 @@ fn build_branch_cell<'a>(
                 .fill(theme.graph.overflow_badge)
                 .border(1.0, theme.border_strong)
                 .center()
-                .child(
-                    text(format!("+{extra}"))
-                        .font(ui_font(10.5, 600.0))
-                        .color(theme.text),
-                ),
+                .child(ui_text(format!("+{extra}"), 10.5, 600.0, theme.text)),
         );
         let sha = sha.to_owned();
         group = group
@@ -1248,9 +1222,7 @@ fn build_graph_cell(
         } else {
             bubble.fill(theme.author_tint(author_email)).border(2.4, node_col)
                 .child(
-                    text(&gr.initials)
-                        .font(ui_font(9.0, 700.0))
-                        .color(theme.text_emphasis)
+                    ui_text(&gr.initials, 9.0, 700.0, theme.text_emphasis)
                         .align(Align::Center),
                 )
         };

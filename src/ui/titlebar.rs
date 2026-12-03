@@ -1,4 +1,4 @@
-use rune::{Anim, Cx, Drag, El, FileDialogOptions, Live, Phase, Tx, icon, row, text};
+use rune::{Anim, Cx, Drag, El, FileDialogOptions, Live, Phase, Tx, icon, row};
 use rune_kit::WindowTitlebar;
 
 use crate::config::repo_display_name;
@@ -6,7 +6,7 @@ use crate::state::{
     ActivePopover, AppState, ContextMenuState, ContextTarget, ModalState, TabDragState,
 };
 
-use super::theme::{ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_PLUS, Theme, ui_font};
+use super::theme::{ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_PLUS, Theme, ui_text};
 
 pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
     let group = s.config.active_group();
@@ -140,9 +140,7 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
                     theme.text_muted
                 }))
                 .child(
-                    text(name)
-                        .font(ui_font(13.0, if active { 600.0 } else { 500.0 }))
-                        .color(fg)
+                    ui_text(name, 13.0, if active { 600.0 } else { 500.0 }, fg)
                         .max_w(180.0)
                         .truncate(),
                 )
@@ -234,9 +232,7 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
         })
         .child(row().size(8.5, 8.5).radius(4.25).fill(theme.cyan))
         .child(
-            text(&group.name)
-                .font(ui_font(12.5, 600.0))
-                .color(theme.text)
+            ui_text(&group.name, 12.5, 600.0, theme.text)
                 .max_w(140.0)
                 .truncate(),
         )
