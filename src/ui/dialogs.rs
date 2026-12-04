@@ -438,7 +438,16 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
         ContextTarget::Worktree { path, is_main } => {
             let p1 = path.clone();
             let p2 = path.clone();
+            let open_path = path.clone();
             menu = menu.item(
+                MenuItem::new("Open Worktree")
+                    .icon(&ICON_WORKTREE)
+                    .disabled(s.active_repo_path() == Some(path.as_str()))
+                    .on_select(move |s: &mut AppState| {
+                        s.close_context_menu();
+                        s.open_worktree(&open_path);
+                    }),
+            ).item(
                 MenuItem::new("Open in New Tab")
                     .icon(&ICON_WORKTREE)
                     .on_select(move |s: &mut AppState| {
@@ -446,7 +455,7 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                         s.add_and_open_repo(&p1);
                     }),
             );
-            if !*is_main {
+            if !*is_main && s.active_repo_path() != Some(path.as_str()) {
                 menu = menu.separator().item(
                     MenuItem::new("Remove Worktree...")
                         .danger(true)

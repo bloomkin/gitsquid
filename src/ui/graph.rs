@@ -14,6 +14,7 @@ use crate::state::{
     AppState, CenterView, ContextMenuState, ContextTarget, GraphBranchDrag, GraphDropTarget, ModalState,
 };
 
+use super::controls::raised_control;
 use super::theme::{
     ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_CHECK, ICON_CLOSE, ICON_LAPTOP, ICON_MINUS, ICON_PENCIL,
     ICON_PLUS, ICON_REMOTE, ICON_SEARCH, ICON_STASH, ICON_TAG, ICON_WORKTREE, Theme, ui_font, ui_text,
@@ -275,7 +276,7 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
         let is_primary = reference.full_name == primary.full_name;
         let fg = if is_primary { theme.graph.head_text } else { theme.graph.ref_text };
         let glyph = match reference.kind {
-            RefKind::LocalBranch if repo.branch_worktree(reference).is_some() => &ICON_WORKTREE,
+            RefKind::LocalBranch if repo.branch_worktree(reference).is_some_and(|tree| !tree.is_main) => &ICON_WORKTREE,
             RefKind::LocalBranch => &ICON_LAPTOP,
             RefKind::RemoteBranch => &ICON_REMOTE,
             RefKind::Tag => &ICON_TAG,
@@ -759,6 +760,22 @@ fn build_graph_row(
         }
     };
 
+    let branch_cell = if let Some(tree) = linked_wip {
+        let path = tree.path.clone();
+        let open = raised_control(theme, format!("open-worktree-{path}"))
+            .h(22.0)
+            .px(7.0)
+            .gap(4.0)
+            .cursor(Cursor::Pointer)
+            .label(format!("Open Worktree {}", tree.branch.as_deref().unwrap_or(&tree.path)))
+            .on_press(move |s: &mut AppState| s.open_worktree_wip(&path))
+            .child(icon(&ICON_WORKTREE, 12.0).color(theme.text_dim))
+            .child(ui_text("Open Worktree", 11.5, 550.0, theme.text));
+        branch_cell.child(open)
+    } else {
+        branch_cell
+    };
+
     row_el = row_el
         .child(branch_cell)
         .child(graph_cell)
@@ -902,7 +919,7 @@ fn build_branch_cell<'a>(
         pill = pill.child(icon(&ICON_CHECK, REF_ICON_SIZE).color(theme.graph.head_mark));
     }
 
-    let ic = if repo.branch_worktree(primary).is_some() { &ICON_WORKTREE } else { ic };
+    let ic = if repo.branch_worktree(primary).is_some_and(|tree| !tree.is_main) { &ICON_WORKTREE } else { ic };
     pill = pill
         .child(ref_label_text(primary, pill_fg).truncate())
         .child(icon(ic, REF_ICON_SIZE).color(pill_fg));
@@ -1055,7 +1072,7 @@ fn activate_branch_ref(s: &mut AppState, reference: &str) {
         RefKind::LocalBranch if !target.is_head => {
             if let Some(tree) = repo.branch_worktree(target) {
                 let path = tree.path.clone();
-                s.add_and_open_repo(&path);
+                s.open_worktree(&path);
             } else {
                 s.dispatch_op(GitOpRequest::Checkout(target.name.clone()));
             }

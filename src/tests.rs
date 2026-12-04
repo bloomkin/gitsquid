@@ -26,6 +26,47 @@ fn click_at(rt: &mut Runtime<AppState>, x: f32, y: f32) {
     rt.pointer_up(x, y);
 }
 
+#[test]
+fn opening_a_worktree_keeps_the_tab_and_targets_its_index() {
+    use crate::git::{GitJob, GitOpRequest, repo::load_repo, test_repo::TestRepo};
+
+    let repo = TestRepo::with_author();
+    let fixture = tempfile::tempdir().unwrap();
+    let linked = fixture.path().canonicalize().unwrap().join("notes");
+    let linked_path = linked.to_str().unwrap();
+    repo.git(&["commit", "--allow-empty", "-m", "root"]);
+    repo.git(&["worktree", "add", "-b", "notes", linked_path]);
+    std::fs::write(linked.join("notes.txt"), "draft").unwrap();
+    let mut config = AppConfig::default();
+    config.add_repo_to_active_group(repo.path());
+    let mut state = AppState::from_config(config);
+    state.on_repo_loaded(0, Ok(load_repo(repo.path(), 50).unwrap()));
+    let mut rt = runtime(state);
+    rt.frame(FRAME);
+
+    click(&mut rt, &format!("open-worktree-{linked_path}"));
+    assert_eq!(rt.state.active_repo_path(), Some(linked_path));
+    assert_eq!(rt.state.config.active_group().repos, [repo.path()]);
+    let epoch = rt.state.load_gen;
+    rt.update(|s, _| s.on_repo_loaded(epoch, Ok(load_repo(linked_path, 50).unwrap())));
+    rt.frame(FRAME);
+    assert_eq!(rt.state.tab.selected_commit.as_deref(), Some("__wip__"));
+    assert_eq!(rt.state.repo.as_ref().unwrap().unstaged[0].path, "notes.txt");
+
+    let (sender, jobs) = std::sync::mpsc::channel();
+    rt.update(|s, _| {
+        s.worker = Some(sender);
+        s.dispatch_op(GitOpRequest::StageFile("notes.txt".into()));
+    });
+    let GitJob::RunOp { repo: target, op: GitOpRequest::StageFile(file), .. } = jobs.try_recv().unwrap()
+        else { panic!("expected staging job") };
+    assert_eq!((target.as_str(), file.as_str()), (linked_path, "notes.txt"));
+
+    click(&mut rt, "leave-worktree");
+    assert_eq!(rt.state.active_repo_path(), Some(repo.path()));
+    assert_eq!(rt.state.repo.as_ref().unwrap().path, repo.path());
+}
+
 fn code_key(rt: &Runtime<AppState>, row: &str) -> String {
     format!("{row}/code-text-{}", rt.state.diff_version)
 }

@@ -494,7 +494,7 @@ fn worktree_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
             sidebar_row(theme, format!("wt-{}", wt.path), 18.0)
                 .on_double_press(move |s: &mut AppState| {
                     if available {
-                        s.add_and_open_repo(&open_path);
+                        s.open_worktree(&open_path);
                     }
                 })
                 .on_secondary_press(move |s: &mut AppState, p, _| {

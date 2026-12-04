@@ -640,6 +640,7 @@ pub struct AppState {
     avatar_loader: AvatarLoader,
 
     pub tab_cache: HashMap<String, CachedTabState>,
+    tab_worktrees: HashMap<String, String>,
     pub tab_drag: Option<TabDragState>,
     pub tab_rects: Mutex<Vec<Live<[f32; 4]>>>,
     pub placement_dirty: bool,
@@ -727,6 +728,7 @@ impl AppState {
             avatar_version: 1,
             avatar_loader: AvatarLoader::default(),
             tab_cache: HashMap::new(),
+            tab_worktrees: HashMap::new(),
             tab_drag: None,
             tab_rects: Mutex::new(Vec::new()),
             placement_dirty: false,
@@ -737,8 +739,17 @@ impl AppState {
         }
     }
 
+    pub fn tab_worktree(&self, repository: &str) -> Option<&str> {
+        self.tab_worktrees.get(repository).map(String::as_str)
+    }
+
     pub fn active_repo_path(&self) -> Option<&str> {
-        self.config.active_repo_path()
+        let repository = self.config.active_repo_path()?;
+        Some(self.tab_worktree(repository).unwrap_or(repository))
+    }
+
+    pub fn active_worktree(&self) -> Option<&str> {
+        self.tab_worktree(self.config.active_repo_path()?)
     }
 
     pub fn active_profile(&self) -> Option<&Profile> {
@@ -1313,8 +1324,10 @@ impl AppState {
     }
 
     pub fn prune_closed_tabs(&mut self) {
+        let open = |path: &String| self.config.groups.iter().any(|group| group.repos.contains(path));
+        self.tab_worktrees.retain(|repository, _| open(repository));
         self.tab_cache.retain(|path, _| {
-            self.config.groups.iter().any(|group| group.repos.contains(path))
+            open(path) || self.tab_worktrees.values().any(|worktree| worktree == path)
         });
     }
 
@@ -1408,7 +1421,7 @@ impl AppState {
             return;
         }
         if idx == group.active_repo
-            && (self.repo.as_ref().is_some_and(|r| r.path == group.repos[idx])
+            && (self.repo.as_ref().is_some_and(|r| Some(r.path.as_str()) == self.active_repo_path())
                 || self.repo_loading)
         {
             return;
@@ -1445,13 +1458,37 @@ impl AppState {
         self.open_repo_path(top);
     }
 
-    pub fn open_worktree_wip(&mut self, path: &str) {
+    pub fn open_worktree(&mut self, path: &str) -> bool {
+        let Some(repository) = self.config.active_repo_path().map(str::to_owned) else {
+            return false;
+        };
         let path = canonical_repo_path(path);
         if !Path::new(&path).join(".git").exists() {
             self.notify(format!("Worktree is unavailable: {path}"), true);
+            return false;
+        }
+        if self.active_repo_path() != Some(&path) {
+            self.switch_checkout(|state| {
+                if path == repository {
+                    state.tab_worktrees.remove(&repository);
+                } else {
+                    state.tab_worktrees.insert(repository, path);
+                }
+            });
+        }
+        true
+    }
+
+    pub fn leave_worktree(&mut self) {
+        if let Some(repository) = self.config.active_repo_path().map(str::to_owned) {
+            self.open_worktree(&repository);
+        }
+    }
+
+    pub fn open_worktree_wip(&mut self, path: &str) {
+        if !self.open_worktree(path) {
             return;
         }
-        self.open_repo_path(path);
         self.close_file_history();
         self.close_diff();
         if !self.repo_loading && self.repo.as_ref().is_some_and(|repo| repo.total_wip_changes() == 0) {
@@ -1499,10 +1536,16 @@ impl AppState {
     }
 
     fn change_active_tab(&mut self, update: impl FnOnce(&mut AppConfig)) {
+        self.switch_checkout(|state| {
+            update(&mut state.config);
+            state.save_config();
+        });
+    }
+
+    fn switch_checkout(&mut self, update: impl FnOnce(&mut Self)) {
         let now = Instant::now();
         self.stash_current_tab(now);
-        update(&mut self.config);
-        self.save_config();
+        update(self);
         self.tab_drag = None;
         self.popover = None;
         self.context_menu = None;

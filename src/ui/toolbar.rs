@@ -5,8 +5,9 @@ use crate::config::repo_display_name;
 use crate::git::GitOpRequest;
 use crate::state::{AppState, BusyOp, ModalState};
 
+use super::controls::neutral_control;
 use super::theme::{
-    ICON_BRANCH, ICON_CHEVRON_RIGHT, ICON_FETCH, ICON_POP, ICON_PUSH, ICON_REDO, ICON_STASH,
+    ICON_BRANCH, ICON_CHEVRON_RIGHT, ICON_CLOSE, ICON_FETCH, ICON_POP, ICON_PUSH, ICON_REDO, ICON_STASH,
     ICON_UNDO, Theme, ui_text,
 };
 
@@ -87,7 +88,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     let any_busy = s.is_op_busy();
     let busy = s.active_busy_op();
     let fetching = s.is_active_repo_fetching();
-    let repo_name = s
+    let repo_name = s.config
         .active_repo_path()
         .map(repo_display_name)
         .unwrap_or_else(|| "No repository".to_string());
@@ -103,6 +104,15 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         })
         .unwrap_or_else(|| "—".to_string());
 
+    let worktree = s.active_worktree();
+    let leave_worktree = worktree.map(|_| {
+        neutral_control(theme, "leave-worktree")
+            .size(22.0, 22.0)
+            .mt(14.0)
+            .label("Return to the repository checkout")
+            .on_press(AppState::leave_worktree)
+            .child(icon(&ICON_CLOSE, 12.0).color(theme.text_muted))
+    });
     let breadcrumbs = row()
         .center_y()
         .gap(5.0)
@@ -114,7 +124,11 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 .color(theme.text_muted)
                 .mt(14.0),
         )
-        .child(breadcrumb(theme, "crumb-branch", "branch", branch_name));
+        .child(breadcrumb(
+            theme, "crumb-branch", if worktree.is_some() { "worktree" } else { "branch" },
+            branch_name,
+        ))
+        .children(leave_worktree);
 
     let ready = has_repo && !any_busy;
     let has_wip = s.repo.as_ref().is_some_and(|r| r.total_wip_changes() > 0);

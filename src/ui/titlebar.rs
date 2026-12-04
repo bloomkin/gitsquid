@@ -7,7 +7,7 @@ use crate::state::{
 };
 
 use super::controls::neutral_control;
-use super::theme::{ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_PLUS, Theme, ui_text};
+use super::theme::{ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_PLUS, ICON_WORKTREE, Theme, ui_text};
 
 pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
     let group = s.config.active_group();
@@ -26,7 +26,9 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
         .enumerate()
         .map(|(idx, path)| {
             let active = idx == active_idx;
-            let name = repo_display_name(path);
+            let worktree = s.tab_worktree(path);
+            let name = repo_display_name(worktree.unwrap_or(path));
+            let tab_icon = if worktree.is_some() { &ICON_WORKTREE } else { &ICON_BRANCH };
             let bg = if active {
                 theme.tab_active
             } else {
@@ -135,7 +137,7 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
                         }
                     }
                 })
-                .child(icon(&ICON_BRANCH, 13.5).color(if active {
+                .child(icon(tab_icon, 13.5).color(if active {
                     theme.cyan
                 } else {
                     theme.text_muted

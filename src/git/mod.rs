@@ -239,7 +239,7 @@ pub struct RepoData {
 
 impl RepoData {
     pub fn branch_worktree(&self, reference: &RefInfo) -> Option<&WorktreeEntry> {
-        if reference.kind != RefKind::LocalBranch || reference.is_head {
+        if reference.kind != RefKind::LocalBranch {
             return None;
         }
         self.worktrees.iter().find(|tree| {
