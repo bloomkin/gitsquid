@@ -578,7 +578,7 @@ fn build_dock_icon_row(s: &AppState, theme: &'static Theme) -> El {
                             s.config.settings.dock_icon = ic;
                             s.save_config();
                         }
-                        Err(error) => s.notify(format!("Could not set the Dock icon: {error}"), true),
+                        Err(error) => s.notify_error(format!("Could not set the Dock icon: {error}")),
                     }
                 }
             })
@@ -1341,11 +1341,11 @@ pub(super) fn save_profile_from_editor(s: &mut AppState) -> Option<String> {
     let git_name = s.profile_editor.git_name.text.trim().to_string();
     let git_email = s.profile_editor.git_email.text.trim().to_string();
     if name.is_empty() || git_name.is_empty() || git_email.is_empty() {
-        s.notify("Profile name, Git name, and Git email are required", true);
+        s.notify_warning("Profile name, Git name, and Git email are required");
         return None;
     }
     if s.profile_editor.sign_commits && s.profile_editor.signing_key.is_none() {
-        s.notify("Choose a GPG signing key to enable commit signing", true);
+        s.notify_warning("Choose a GPG signing key to enable commit signing");
         return None;
     }
     let id = s

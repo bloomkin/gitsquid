@@ -615,7 +615,7 @@ fn token_link(
         .on_press_tx(move |_: &mut AppState, tx| {
             let _ = tx.open_url_then(&url, |s: &mut AppState, result, _| {
                 if let Err(error) = result {
-                    s.notify(format!("Could not open token page: {error}"), true);
+                    s.notify_error(format!("Could not open token page: {error}"));
                 }
             });
         })

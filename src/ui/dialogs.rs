@@ -12,7 +12,7 @@ use crate::state::{
 use super::controls::{action_btn, close_button, ghost_btn, raised_btn, raised_control};
 use super::settings::{browse_field, labeled_field, plain_input, segmented_bar, setting_toggle_row, wrap_input_box};
 use super::theme::{
-    ICON_ALERT, ICON_BRANCH, ICON_CHECK, ICON_CLOSE, ICON_COPY, ICON_FETCH, ICON_FOLDER,
+    ICON_ALERT, ICON_BRANCH, ICON_CHECK, ICON_COPY, ICON_FETCH, ICON_FOLDER,
     ICON_LAYERS, ICON_PLUS, ICON_POP, ICON_PUSH, ICON_REMOTE, ICON_SETTINGS, ICON_STASH,
     ICON_SUBMODULE, ICON_TAG, ICON_TRASH, ICON_UNDO, ICON_USER, ICON_WORKTREE, Theme, mono_font, mono_text,
     parse_hex, ui_font, ui_text,
@@ -28,42 +28,8 @@ pub fn build_overlays(s: &AppState, theme: &'static Theme, cx: &mut Cx<AppState>
     build_context_menu(s, theme, &mut layer);
     build_modal(s, theme, &mut layer);
     super::settings::build_signing_key_dropdown(s, theme, cx, &mut layer);
-    build_toast(theme, s, &mut layer);
+    super::notifications::build(theme, s, &mut layer);
     layer
-}
-
-fn build_toast(theme: &'static Theme, s: &AppState, layer: &mut Vec<El>) {
-    let Some(t) = &s.toast else { return };
-    let border = if t.is_error { theme.red } else { theme.cyan };
-    layer.push(
-        row()
-            .key(format!("toast-{}", t.id))
-            .pin(Some(16.0), None, None, Some(16.0))
-            .max_w(440.0)
-            .px(12.0)
-            .py(8.0)
-            .gap(10.0)
-            .radius(6.0)
-            .fill(theme.elevated)
-            .border(1.0, border)
-            .center_y()
-            .child(
-                ui_text(&t.text, 12.0, 500.0, theme.text)
-                    .wrap()
-                    .shrink()
-                    .min_w(0.0),
-            )
-            .child(
-                row()
-                    .key("toast-dismiss")
-                    .size(20.0, 20.0)
-                    .radius(4.0)
-                    .hover(theme.text_emphasis.alpha(0.1))
-                    .center()
-                    .on_press(|s: &mut AppState| s.toast = None)
-                    .child(icon(&ICON_CLOSE, 10.0).color(theme.text_dim)),
-            ),
-    );
 }
 
 fn push_popover_panel(
@@ -244,7 +210,7 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                         fast_forward.description("The branch already contains this tag")
                             .on_select(|s: &mut AppState| {
                                 s.close_context_menu();
-                                s.notify("Already up to date", false);
+                                s.notify_info("Already up to date");
                             })
                     });
                 }

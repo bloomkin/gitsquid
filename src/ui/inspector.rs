@@ -133,7 +133,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                                         tx.wake_at(until);
                                     }
                                     Err(rune::CopyError::Superseded) => {}
-                                    Err(error) => s.notify(format!("Could not copy {label} ID: {error}"), true),
+                                    Err(error) => s.notify_error(format!("Could not copy {label} ID: {error}")),
                                 }
                             });
                         })

@@ -107,10 +107,7 @@ fn load(handle: AppHandle<AppState>, mtm: MainThreadMarker) -> Option<Updater> {
 
 pub fn check(state: &mut AppState) {
     if state.is_op_busy() {
-        state.notify(
-            "Wait for the Git operation to finish before updating.",
-            false,
-        );
+        state.notify_info("Wait for the Git operation to finish before updating.");
         return;
     }
     let started = UPDATER.with(|cell| {
@@ -124,6 +121,6 @@ pub fn check(state: &mut AppState) {
         true
     });
     if !started {
-        state.notify("The updater could not start.", true);
+        state.notify_error("The updater could not start.");
     }
 }

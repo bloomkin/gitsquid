@@ -4,6 +4,7 @@ pub mod diff;
 mod file_history;
 pub mod graph;
 pub mod inspector;
+mod notifications;
 pub mod settings;
 pub mod sidebar;
 pub mod theme;

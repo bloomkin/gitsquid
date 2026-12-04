@@ -111,15 +111,14 @@ impl AppState {
         }
         let host = match providers::custom_host(&self.integration_editor.custom_host.text) {
             Ok(host) if self.config.avatar_integrations.contains_key(&host) => {
-                self.notify(
-                    format!("{host} is already added. Manage the token on its row."),
-                    true,
-                );
+                self.notify_warning(format!(
+                    "{host} is already added. Manage the token on its row."
+                ));
                 return;
             }
             Ok(host) => host,
             Err(message) => {
-                self.notify(message, true);
+                self.notify_error(message);
                 return;
             }
         };
@@ -163,7 +162,7 @@ impl AppState {
                             s.edit_integration_token(None);
                         }
                         if !providers::is_builtin(&host) {
-                            s.notify(format!("Token saved for {account} on {host}"), false);
+                            s.notify_success(format!("Token saved for {account} on {host}"));
                             if matches!(s.modal, Some(ModalState::Settings))
                                 && s.settings_tab == SettingsTab::Integrations
                             {
@@ -172,7 +171,7 @@ impl AppState {
                         }
                         s.commit_avatar_integration(host, Some(account), true);
                     }
-                    Err(message) => s.notify(message, true),
+                    Err(message) => s.notify_error(message),
                 }
             });
         });
@@ -208,7 +207,7 @@ impl AppState {
                         }
                         s.commit_avatar_integration(host, None, keep_host);
                     }
-                    Err(message) => s.notify(message, true),
+                    Err(message) => s.notify_error(message),
                 }
             });
         });

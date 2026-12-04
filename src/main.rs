@@ -113,15 +113,19 @@ fn disable_text_input_autofill() {
     });
 }
 
-fn poll(s: &mut AppState, clock: f64, _: &mut Tx) -> bool {
+fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
     if s.copied_commit_id
         .as_ref()
         .is_some_and(|(_, until)| clock >= *until)
     {
         s.copied_commit_id = None;
-        return true;
+        changed = true;
     }
-    false
+    if s.tick_notifications(clock, tx) {
+        changed = true;
+    }
+    changed
 }
 
 fn setup_waker(s: &mut AppState, waker: Waker) {
@@ -165,6 +169,11 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         if matches!(s.tab.center_view, CenterView::Diff(_)) {
             s.close_diff();
+            return true;
+        }
+        if let Some(last) = s.notifications.last() {
+            let id = last.id;
+            s.dismiss_notification(id);
             return true;
         }
         return false;

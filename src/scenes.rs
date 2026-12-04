@@ -19,6 +19,7 @@ pub const SCENES: &[Scene] = &[
     ("settings", scene_settings),
     ("dialog", scene_dialog),
     ("profile-prompt", scene_profile_prompt),
+    ("notifications", scene_notifications),
 ];
 
 pub(super) fn fixture_state(with_wip: bool, bind_profile: bool) -> AppState {
@@ -479,4 +480,13 @@ fn scene_dialog(s: &mut AppState) {
 fn scene_profile_prompt(s: &mut AppState) {
     *s = fixture_state(false, false);
     s.open_profile_picker_for_repo("/repos/papertrail-notes".into());
+}
+
+fn scene_notifications(s: &mut AppState) {
+    *s = fixture_state(true, true);
+    s.notify_success("Saved profile");
+    s.notify_warning("Stage at least one file before committing");
+    s.notify_error(
+        "origin: fatal: unable to access 'https://github.com/papertrail/notes.git/': Failed to connect to github.com port 443",
+    );
 }

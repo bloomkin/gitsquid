@@ -241,11 +241,67 @@ pub enum ModalState {
     CloningRepo { id: u64 },
 }
 
+pub const MAX_NOTIFICATIONS: usize = 3;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotificationTone {
+    Success,
+    Info,
+    Warning,
+    Error,
+}
+
+impl NotificationTone {
+    pub fn default_duration_secs(self) -> Option<f64> {
+        match self {
+            Self::Success => Some(4.0),
+            Self::Info => Some(4.5),
+            Self::Warning => Some(6.0),
+            Self::Error => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NotificationTimer {
+    Persistent,
+    Pending(f64),
+    Running { due: f64 },
+    Paused { left: f64 },
+}
+
 #[derive(Clone, Debug)]
-pub struct ToastMessage {
+pub struct Notification {
     pub id: u64,
-    pub text: String,
-    pub is_error: bool,
+    pub tone: NotificationTone,
+    pub title: String,
+    pub detail: Option<String>,
+    pub raw_text: String,
+    pub timer: NotificationTimer,
+}
+
+pub fn split_notification_text(raw: &str) -> (String, Option<String>) {
+    let trimmed = raw.trim();
+    if let Some((first, rest)) = trimmed.split_once('\n') {
+        let title = first.trim().trim_end_matches(':').trim();
+        let detail = rest.trim();
+        if !title.is_empty() && !detail.is_empty() {
+            return (title.to_owned(), Some(detail.to_owned()));
+        }
+    }
+    if let Some((prefix, suffix)) = trimmed.split_once(": ") {
+        let prefix = prefix.trim();
+        let suffix = suffix.trim();
+        let prefix_len = prefix.chars().count();
+        let looks_like_url = prefix.contains("://")
+            || prefix.ends_with("http")
+            || prefix.ends_with("https")
+            || prefix.ends_with("ssh");
+        if (3..=48).contains(&prefix_len) && !looks_like_url && !suffix.is_empty() {
+            return (prefix.to_owned(), Some(suffix.to_owned()));
+        }
+    }
+    (trimmed.to_owned(), None)
 }
 
 pub const TAB_CACHE_TTL: Duration = Duration::from_secs(300);
@@ -613,8 +669,10 @@ pub struct AppState {
     pub modal: Option<ModalState>,
     pub file_history: Option<FileHistoryState>,
     pub file_history_width: f32,
-    pub toast: Option<ToastMessage>,
-    pub toast_seq: u64,
+    pub notifications: Vec<Notification>,
+    pub notification_seq: u64,
+    pub notifications_hovered: bool,
+    pub copied_notification: Option<(u64, f64)>,
 
     pub identity_status: HashMap<String, Result<(), String>>,
     identity_revision: Arc<identity::ProfileRevision>,
@@ -706,8 +764,10 @@ impl AppState {
             modal: None,
             file_history: None,
             file_history_width: 1440.0,
-            toast: None,
-            toast_seq: 0,
+            notifications: Vec::new(),
+            notification_seq: 0,
+            notifications_hovered: false,
+            copied_notification: None,
             identity_status: HashMap::new(),
             identity_revision: Arc::default(),
             settings_tab: SettingsTab::General,
@@ -823,13 +883,142 @@ impl AppState {
         changed
     }
 
-    pub fn notify(&mut self, text: impl Into<String>, is_error: bool) {
-        self.toast_seq += 1;
-        self.toast = Some(ToastMessage {
-            id: self.toast_seq,
-            text: text.into(),
-            is_error,
+    pub fn push_notification(&mut self, tone: NotificationTone, text: impl Into<String>) {
+        let raw_text = text.into().trim().to_owned();
+        if raw_text.is_empty() {
+            return;
+        }
+        let (title, detail) = split_notification_text(&raw_text);
+        let timer = match tone.default_duration_secs() {
+            Some(secs) => NotificationTimer::Pending(secs),
+            None => NotificationTimer::Persistent,
+        };
+        if let Some(last) = self.notifications.last_mut()
+            && last.tone == tone
+            && last.title == title
+            && last.detail == detail
+        {
+            last.raw_text = raw_text;
+            last.timer = timer;
+            return;
+        }
+        self.notifications.retain(|n| !(n.tone == tone && n.title == title && n.detail == detail));
+        while self.notifications.len() >= MAX_NOTIFICATIONS {
+            if let Some(idx) = self.notifications.iter().position(|n| n.tone != NotificationTone::Error) {
+                self.notifications.remove(idx);
+            } else {
+                self.notifications.remove(0);
+            }
+        }
+        self.notification_seq += 1;
+        self.notifications.push(Notification {
+            id: self.notification_seq,
+            tone,
+            title,
+            detail,
+            raw_text,
+            timer,
         });
+    }
+
+    pub fn notify_success(&mut self, text: impl Into<String>) {
+        self.push_notification(NotificationTone::Success, text);
+    }
+
+    pub fn notify_info(&mut self, text: impl Into<String>) {
+        self.push_notification(NotificationTone::Info, text);
+    }
+
+    pub fn notify_warning(&mut self, text: impl Into<String>) {
+        self.push_notification(NotificationTone::Warning, text);
+    }
+
+    pub fn notify_error(&mut self, text: impl Into<String>) {
+        self.push_notification(NotificationTone::Error, text);
+    }
+
+    pub fn dismiss_notification(&mut self, id: u64) {
+        self.notifications.retain(|n| n.id != id);
+        if self.copied_notification.is_some_and(|(cid, _)| cid == id) {
+            self.copied_notification = None;
+        }
+        if self.notifications.is_empty() {
+            self.notifications_hovered = false;
+        }
+    }
+
+    pub fn dismiss_all_notifications(&mut self) {
+        self.notifications.clear();
+        self.notifications_hovered = false;
+        self.copied_notification = None;
+    }
+
+    pub fn set_notifications_hovered(&mut self, hovered: bool, clock: f64, tx: &mut Tx) {
+        if self.notifications_hovered == hovered {
+            return;
+        }
+        self.notifications_hovered = hovered;
+        let _ = self.tick_notifications(clock, tx);
+    }
+
+    pub fn tick_notifications(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        if self.copied_notification.is_some_and(|(_, until)| clock >= until) {
+            self.copied_notification = None;
+            changed = true;
+        }
+
+        let paused = self.notifications_hovered || !self.window_visible.load(Ordering::Acquire);
+        let mut mounted_from_bg = false;
+        for n in &mut self.notifications {
+            match n.timer {
+                NotificationTimer::Pending(secs) => {
+                    n.timer = if paused {
+                        NotificationTimer::Paused { left: secs }
+                    } else {
+                        NotificationTimer::Running { due: clock + secs }
+                    };
+                    if !tx.input_waiting() {
+                        mounted_from_bg = true;
+                    }
+                }
+                NotificationTimer::Running { due } if paused => {
+                    n.timer = NotificationTimer::Paused { left: (due - clock).max(0.0) };
+                }
+                NotificationTimer::Paused { left } if !paused => {
+                    n.timer = NotificationTimer::Running { due: clock + left };
+                }
+                NotificationTimer::Persistent
+                | NotificationTimer::Running { .. }
+                | NotificationTimer::Paused { .. } => {}
+            }
+        }
+        if mounted_from_bg {
+            tx.animated();
+        }
+
+        let before = self.notifications.len();
+        self.notifications.retain(|n| {
+            !matches!(n.timer, NotificationTimer::Running { due } if clock + 1e-3 >= due)
+        });
+        if self.notifications.len() != before {
+            changed = true;
+            tx.animated();
+            if self.notifications.is_empty() {
+                self.notifications_hovered = false;
+            }
+        }
+
+        let mut next_wake: Option<f64> = self.copied_notification.map(|(_, until)| until);
+        for n in &self.notifications {
+            if let NotificationTimer::Running { due } = n.timer {
+                next_wake = Some(next_wake.map_or(due, |cur| cur.min(due)));
+            }
+        }
+        if let Some(due) = next_wake {
+            tx.wake_at(due);
+        }
+        changed
     }
 
     pub fn save_config(&mut self) {
@@ -837,7 +1026,7 @@ impl AppState {
             return;
         };
         if let Err(e) = self.config.save_to(path) {
-            self.notify(format!("Save config failed: {e}"), true);
+            self.notify_error(format!("Save config failed: {e}"));
         }
     }
 
@@ -956,7 +1145,7 @@ impl AppState {
             return;
         };
         if let Err(error) = self.try_assign_repo_profile(repo, &profile, confirmed) {
-            self.notify(error, true);
+            self.notify_error(error);
         }
     }
 
@@ -1038,12 +1227,9 @@ impl AppState {
             self.set_identity_status(&path, result);
         }
         if errors.is_empty() {
-            self.notify("Saved profile", false);
+            self.notify_success("Saved profile");
         } else {
-            self.notify(
-                format!("Profile saved. Git sync failed:\n{}", errors.join("\n")),
-                true,
-            );
+            self.notify_error(format!("Profile saved. Git sync failed:\n{}", errors.join("\n")));
         }
     }
 
@@ -1069,10 +1255,7 @@ impl AppState {
             self.reset_profile_editor(next.as_ref());
             self.settings_edits.confirm_delete_profile = None;
         } else {
-            self.notify(
-                format!("Could not remove identity from:\n{}", errors.join("\n")),
-                true,
-            );
+            self.notify_error(format!("Could not remove identity from:\n{}", errors.join("\n")));
         }
         self.save_config();
     }
@@ -1104,7 +1287,7 @@ impl AppState {
                         selected_id: Some(profile_id.into()), creating_new: false,
                     });
                 }
-                self.notify(error, true);
+                self.notify_error(error);
                 return;
             }
         };
@@ -1116,7 +1299,7 @@ impl AppState {
                 self.save_config();
             }
         } else if let Err(error) = identity {
-            self.notify(error, true);
+            self.notify_error(error);
         }
         if owns_dialog && self.config.active_group().id == group_id {
             self.open_repo_path(repo);
@@ -1452,7 +1635,7 @@ impl AppState {
         if !Path::new(&top).join(".git").exists()
             && crate::git::git_read(&top, &["rev-parse", "--git-dir"]).is_err()
         {
-            self.notify(format!("Not a git repository: {top}"), true);
+            self.notify_error(format!("Not a git repository: {top}"));
             return;
         }
         self.open_repo_path(top);
@@ -1464,7 +1647,7 @@ impl AppState {
         };
         let path = canonical_repo_path(path);
         if !Path::new(&path).join(".git").exists() {
-            self.notify(format!("Worktree is unavailable: {path}"), true);
+            self.notify_warning(format!("Worktree is unavailable: {path}"));
             return false;
         }
         if self.active_repo_path() != Some(&path) {
@@ -1660,7 +1843,7 @@ impl AppState {
         let Some(head) = repo.head_sha.clone() else { return };
         let message = match crate::git::repo::load_commit_message(&repo.path, &head) {
             Ok(message) => message,
-            Err(error) => return self.notify(error, true),
+            Err(error) => return self.notify_error(error),
         };
         let (summary, description) = CommitMessageEdit::fields(&message);
         self.tab.amend_draft = Some(AmendDraft {
@@ -1679,12 +1862,12 @@ impl AppState {
         let summary = self.tab.commit_summary.text.trim();
         let keep_message = self.tab.keeps_amend_message();
         if summary.is_empty() && !keep_message {
-            self.notify("Enter a commit summary first", true);
+            self.notify_warning("Enter a commit summary first");
             return;
         }
         let amend_head = self.tab.amend_draft.as_ref().map(|draft| draft.head.clone());
         if amend_head.is_none() && self.repo.as_ref().is_none_or(|repo| repo.staged.is_empty()) {
-            self.notify("Stage at least one file before committing", true);
+            self.notify_warning("Stage at least one file before committing");
             return;
         }
         let message = (!keep_message).then(|| {
@@ -1706,7 +1889,7 @@ impl AppState {
             &self.repo, &self.tab.selected_commit, &self.commit_metadata,
         ) else { return };
         let Some((branch, head)) = repo.head_branch.as_ref().zip(repo.head_sha.as_ref()) else {
-            self.notify("Check out a branch to edit a commit message.", true);
+            self.notify_warning("Check out a branch to edit a commit message.");
             return;
         };
         let (summary, description) = CommitMessageEdit::fields(&metadata.message);
@@ -1862,7 +2045,7 @@ impl AppState {
             return;
         };
         if repo.total_wip_changes() == 0 {
-            self.notify("No local changes to stash", false);
+            self.notify_info("No local changes to stash");
             return;
         }
         self.dispatch_op(GitOpRequest::StashSave {
@@ -2004,11 +2187,11 @@ impl AppState {
     fn run_op(&mut self, repo: String, op: GitOpRequest) {
         let profile = if op_requires_profile(&op) {
             let Some(status) = self.identity_status.get(&repo) else {
-                self.notify("Checking the repository profile", false);
+                self.notify_info("Checking the repository profile");
                 return;
             };
             let Some(profile) = self.config.profile_for_repo(&repo).cloned().filter(|_| status.is_ok()) else {
-                self.notify("Sync the repository profile before running this action", true);
+                self.notify_warning("Sync the repository profile before running this action");
                 self.open_profile_picker_for_repo(repo);
                 return;
             };
@@ -2071,7 +2254,7 @@ impl AppState {
         self.repo_loading = false;
         let data = match res {
             Ok(data) => data,
-            Err(error) => return self.notify(error, true),
+            Err(error) => return self.notify_error(error),
         };
         let previous = self.tab.selected_commit.as_deref();
         let selected = previous
@@ -2153,7 +2336,7 @@ impl AppState {
                 }
                 self.commit_files_sha = Some(sha);
             }
-            Err(e) => self.notify(e, true),
+            Err(e) => self.notify_error(e),
         }
     }
 
@@ -2166,7 +2349,7 @@ impl AppState {
                         self.commit_files = files;
                     }
                 }
-                Err(error) => self.notify(error, true),
+                Err(error) => self.notify_error(error),
             }
         }
     }
@@ -2196,7 +2379,7 @@ impl AppState {
                     d.diff = Some(DiffPresentation::new(diff));
                     self.diff_version += 1;
                 }
-                Err(e) => self.notify(e, true),
+                Err(e) => self.notify_error(e),
             }
         }
     }
@@ -2219,7 +2402,7 @@ impl AppState {
                     d.file_content = Some(Rc::new(FileViewContent::new(text)));
                     self.diff_version += 1;
                 }
-                Err(e) => self.notify(e, true),
+                Err(e) => self.notify_error(e),
             }
         }
     }
@@ -2259,7 +2442,7 @@ impl AppState {
             self.active_op = None;
         }
         self.set_identity_status(repo, Err(error.clone()));
-        self.notify(error, true);
+        self.notify_error(error);
     }
 
     pub fn on_op_finished(
@@ -2276,7 +2459,7 @@ impl AppState {
             match outcome {
                 Ok(out) => {
                     if let Some(notice) = &out.undo_notice {
-                        self.notify(notice.clone(), false);
+                        self.notify_info(notice.clone());
                     }
                     if let Some(target) = &out.force_push {
                         self.modal = Some(ModalState::ForcePushConfirm(target.clone()));
@@ -2289,7 +2472,7 @@ impl AppState {
                         self.clear_active_inspector();
                     }
                 }
-                Err(e) => self.notify(e, true),
+                Err(e) => self.notify_error(e),
             }
             let epoch = self.load_gen;
             self.on_repo_loaded(epoch, reloaded);
@@ -2297,22 +2480,22 @@ impl AppState {
             match outcome {
                 Ok(out) => {
                     if let Some(notice) = &out.undo_notice {
-                        self.notify(notice.clone(), false);
+                        self.notify_info(notice.clone());
                     }
                     if let Some(target) = &out.force_push {
-                        self.notify(format!(
+                        self.notify_warning(format!(
                             "{} rejected the push. Reopen its tab and retry Push.",
                             target.remote
-                        ), true);
+                        ));
                     }
                     if let Some(cached) = self.tab_cache.get_mut(&repo_path) {
                         cached.view.apply_outcome(out);
                     }
                 }
-                Err(e) => self.notify(
-                    format!("{}: {e}", crate::config::repo_display_name(&repo_path)),
-                    true,
-                ),
+                Err(e) => self.notify_error(format!(
+                    "{}: {e}",
+                    crate::config::repo_display_name(&repo_path)
+                )),
             }
             if let Ok(data) = reloaded
                 && let Some(cached) = self.tab_cache.get_mut(&repo_path)
@@ -2649,5 +2832,54 @@ mod tests {
         assert_eq!(state.tab.selected_commit.as_deref(), Some("selected"));
         assert_eq!(state.tab.commit_summary.text, "/one");
         assert_eq!(state.tab.undo_stack.len(), 1);
+    }
+
+    #[test]
+    fn notifications_deduplicate_evict_non_errors_and_pause_on_hover() {
+        let mut state = AppState::default();
+        assert_eq!(
+            split_notification_text("Profile saved. Git sync failed:\n/a: bad\n/b: fail"),
+            ("Profile saved. Git sync failed".into(), Some("/a: bad\n/b: fail".into())),
+        );
+        assert_eq!(
+            split_notification_text("origin: fatal: unable to access 'https://example.com'"),
+            ("origin".into(), Some("fatal: unable to access 'https://example.com'".into())),
+        );
+        assert_eq!(
+            split_notification_text("https://example.com: unreachable"),
+            ("https://example.com: unreachable".into(), None),
+        );
+
+        state.notify_error("origin: push rejected");
+        state.notify_info("First info");
+        state.notify_success("Saved profile");
+        assert_eq!(state.notifications.len(), 3);
+
+        // Duplicate moves/refreshes without creating a 4th item.
+        state.notify_success("Saved profile");
+        assert_eq!(state.notifications.len(), 3);
+
+        // Overflow evicts the oldest non-error notification, keeping the error intact.
+        state.notify_warning("Check out a branch to edit a commit message.");
+        let titles: Vec<_> = state.notifications.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles, ["origin", "Saved profile", "Check out a branch to edit a commit message."]);
+
+        // Tick arms timers, hover pauses remaining time, unhover resumes, and expiration removes.
+        let mut tx = Tx::default();
+        assert!(!state.tick_notifications(10.0, &mut tx));
+        assert!(matches!(state.notifications[0].timer, NotificationTimer::Persistent));
+        assert_eq!(state.notifications[1].timer, NotificationTimer::Running { due: 14.0 });
+        assert_eq!(state.notifications[2].timer, NotificationTimer::Running { due: 16.0 });
+
+        state.set_notifications_hovered(true, 11.5, &mut tx);
+        assert_eq!(state.notifications[1].timer, NotificationTimer::Paused { left: 2.5 });
+        assert!(!state.tick_notifications(20.0, &mut tx));
+        assert_eq!(state.notifications.len(), 3);
+
+        state.set_notifications_hovered(false, 20.0, &mut tx);
+        assert_eq!(state.notifications[1].timer, NotificationTimer::Running { due: 22.5 });
+        assert!(state.tick_notifications(22.5, &mut tx));
+        assert_eq!(state.notifications.len(), 2);
+        assert_eq!(state.notifications[0].title, "origin");
     }
 }
