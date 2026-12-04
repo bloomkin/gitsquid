@@ -133,12 +133,15 @@ fn build_workspace(s: &AppState, theme: &'static Theme) -> El {
             .child(workspace_pane("sidebar-pane", s.sidebar_width, MIN_SIDEBAR_WIDTH, sidebar))
             .child(workspace_divider(s, theme, true));
     }
-    workspace
-        .child(el().key("center-pane").grow(1.0).min_w(480.0).h_full().min_h(0.0).child(center_panel))
-        .child(workspace_divider(s, theme, false))
-        .child(workspace_pane(
+    workspace = workspace.child(
+        el().key("center-pane").grow(1.0).min_w(480.0).h_full().min_h(0.0).child(center_panel),
+    );
+    if s.selected_worktree_path().is_none() {
+        workspace = workspace.child(workspace_divider(s, theme, false)).child(workspace_pane(
             "inspector-pane", s.inspector_width, MIN_INSPECTOR_WIDTH, inspector::build(s, theme),
-        ))
+        ));
+    }
+    workspace
 }
 
 fn workspace_pane(key: &'static str, width: f32, min_width: f32, body: El) -> El {

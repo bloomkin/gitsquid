@@ -22,7 +22,7 @@ use crate::ui::diff::DiffPresentation;
 use crate::git::identity;
 use crate::git::ops::{OpOutcome, UndoDirection};
 use crate::git::{
-    BlameLine, BlamedFile, BranchDrop, BranchDropAction, BranchDropRelation, CommitMetadata, CommitRange,
+    BlameLine, BlamedFile, BranchDrop, BranchDropAction, BranchDropRelation, Commit, CommitMetadata, CommitRange,
     CommitSignature, DiffTarget, FileChange, FileRevision, GitJob,
     ForcePushTarget, GitOpRequest, PullMode, ReadSlot, RefInfo, RepoData, RepoRead, ResetMode, UndoAction,
 };
@@ -1552,13 +1552,22 @@ impl AppState {
         self.restore_or_load_active_repo(now);
     }
 
+    pub fn selected_worktree_path(&self) -> Option<&str> {
+        Commit::worktree_path_from_sha(self.tab.selected_commit.as_deref()?)
+    }
+
     pub fn select_commit(&mut self, sha: String) {
+        let linked_wip = Commit::worktree_path_from_sha(&sha).is_some();
+        if linked_wip {
+            self.close_file_history();
+            self.close_diff();
+        }
         let had_range = self.tab.commit_range.take().is_some();
         if had_range {
             self.close_diff();
         }
         if !had_range && self.tab.selected_commit.as_deref() == Some(sha.as_str()) {
-            if sha == "__wip__" || self.commit_files_sha.as_deref() == Some(sha.as_str()) {
+            if linked_wip || sha == "__wip__" || self.commit_files_sha.as_deref() == Some(sha.as_str()) {
                 return;
             }
         } else {
@@ -1569,7 +1578,7 @@ impl AppState {
             self.tab.expanded_inspector_folders.clear();
             self.commit_files.clear();
         }
-        if sha == "__wip__" {
+        if linked_wip || sha == "__wip__" {
             self.inspector_read.cancel();
             self.commit_files_sha = None;
             return;
@@ -1616,7 +1625,7 @@ impl AppState {
     fn request_selected_commit_files(&mut self, sha: String) {
         if let Some(range) = &self.tab.commit_range {
             self.request_repo_read(&self.inspector_read, RepoRead::RangeFiles(range.clone()));
-        } else if sha != "__wip__" {
+        } else if sha != "__wip__" && Commit::worktree_path_from_sha(&sha).is_none() {
             self.request_commit_files(sha);
         }
     }
@@ -2043,6 +2052,15 @@ impl AppState {
         if epoch == self.load_gen && let Some(repo) = &mut self.repo {
             crate::git::repo::apply_worktree_statuses(repo, worktrees);
             self.graph_version += 1;
+            if self.tab.selected_commit.as_deref().is_some_and(|sha| {
+                Commit::worktree_path_from_sha(sha).is_some() && repo.commit_by_sha(sha).is_none()
+            }) {
+                if let Some(sha) = default_graph_selection(repo).map(str::to_owned) {
+                    self.select_commit(sha);
+                } else {
+                    self.tab.selected_commit = None;
+                }
+            }
         }
     }
 
@@ -2058,13 +2076,7 @@ impl AppState {
         let previous = self.tab.selected_commit.as_deref();
         let selected = previous
             .filter(|sha| data.commit_by_sha(sha).is_some())
-            .or_else(|| {
-                if data.total_wip_changes() > 0 {
-                    Some("__wip__")
-                } else {
-                    data.head_sha.as_deref().or_else(|| data.commits.first().map(|c| c.sha.as_str()))
-                }
-            });
+            .or_else(|| default_graph_selection(&data));
         let refresh_selection = selected == previous && selected != Some("__wip__");
         let selected = selected.map(str::to_owned);
         if self.tab.commit_range.as_ref().is_some_and(|range| {
@@ -2382,15 +2394,7 @@ impl AppState {
             rows.iter().position(|row| repo.commits[row.commit_idx].sha == sha)
         });
         let next = current.map_or(0, |row| row.saturating_add_signed(delta).min(rows.len() - 1));
-        let selectable = |&row: &usize| repo.commits[rows[row].commit_idx].linked_worktree_path().is_none();
-        let target = if delta < 0 && current.is_some() {
-            (0..=next).rev().find(selectable)
-        } else {
-            (next..rows.len()).find(selectable)
-        };
-        if let Some(target) = target {
-            self.jump_to_graph_row(target, tx);
-        }
+        self.jump_to_graph_row(next, tx);
     }
 
     fn history_limit(&self) -> usize {
@@ -2411,16 +2415,7 @@ impl AppState {
                 repo: repo.path.clone(), max_commits, epoch: self.load_gen,
             }).is_ok();
         }
-        let target = if bottom {
-            Some(repo.graph.rows.len() - 1)
-        } else {
-            repo.graph.rows.iter().position(|row| {
-                repo.commits[row.commit_idx].linked_worktree_path().is_none()
-            })
-        };
-        if let Some(target) = target {
-            self.jump_to_graph_row(target, tx);
-        }
+        self.jump_to_graph_row(if bottom { repo.graph.rows.len() - 1 } else { 0 }, tx);
     }
 
     pub fn on_history_extended(
@@ -2490,6 +2485,16 @@ impl AppState {
         let next = (cur + delta).rem_euclid(len) as usize;
         self.search_match_idx = next;
         self.jump_to_graph_row(matches[next], tx);
+    }
+}
+
+fn default_graph_selection(repo: &RepoData) -> Option<&str> {
+    if repo.total_wip_changes() > 0 {
+        Some("__wip__")
+    } else {
+        repo.head_sha.as_deref().or_else(|| {
+            repo.commits.iter().find(|c| c.linked_worktree_path().is_none()).map(|c| c.sha.as_str())
+        })
     }
 }
 

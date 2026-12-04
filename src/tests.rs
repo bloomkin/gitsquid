@@ -44,7 +44,15 @@ fn opening_a_worktree_keeps_the_tab_and_targets_its_index() {
     let mut rt = runtime(state);
     rt.frame(FRAME);
 
-    click(&mut rt, &format!("open-worktree-{linked_path}"));
+    let button = format!("open-worktree-{linked_path}");
+    assert!(rt.find(&button).is_none());
+    click(&mut rt, &format!("gr-__worktree_wip__:{linked_path}"));
+    assert_eq!(rt.state.selected_worktree_path(), Some(linked_path));
+    assert_eq!(rt.state.active_repo_path(), Some(repo.path()));
+    assert!(rt.state.commit_files_sha.is_none());
+    assert!(rt.find("inspector-pane").is_none());
+
+    click(&mut rt, &button);
     assert_eq!(rt.state.active_repo_path(), Some(linked_path));
     assert_eq!(rt.state.config.active_group().repos, [repo.path()]);
     let epoch = rt.state.load_gen;

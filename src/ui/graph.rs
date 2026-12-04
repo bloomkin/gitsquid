@@ -620,17 +620,15 @@ fn build_graph_row(
         .hover_group()
         .fill(Color::TRANSPARENT)
         .center_y();
-    row_el = if let Some(tree) = linked_wip {
+    row_el = row_el.on_press_tx(move |s: &mut AppState, tx| {
+        tx.blur();
+        s.select_graph_commit(sha.clone(), tx.mods().shift);
+    });
+    if let Some(tree) = linked_wip {
         let path = tree.path.clone();
-        row_el.hit().cursor(Cursor::Pointer)
-            .label(format!("Open worktree {} (double-click)", tree.path))
-            .on_double_press(move |s: &mut AppState| s.open_worktree_wip(&path))
-    } else {
-        row_el.on_press_tx(move |s: &mut AppState, tx| {
-            tx.blur();
-            s.select_graph_commit(sha.clone(), tx.mods().shift);
-        })
-    };
+        row_el = row_el.cursor(Cursor::Pointer)
+            .on_double_press(move |s: &mut AppState| s.open_worktree_wip(&path));
+    }
 
     if is_real_commit {
         let sha_ctx = c.sha.clone();
@@ -732,12 +730,23 @@ fn build_graph_row(
             std::path::Path::new(&tree.path).file_name()
                 .and_then(|name| name.to_str()).unwrap_or(&tree.path)
         });
+        let open = selected.then(|| {
+            let path = tree.path.clone();
+            raised_control(theme, format!("open-worktree-{path}"))
+                .h(22.0)
+                .px(7.0)
+                .cursor(Cursor::Pointer)
+                .label(format!("Open Worktree {name}"))
+                .on_press(move |s: &mut AppState| s.open_worktree_wip(&path))
+                .child(ui_text("Open Worktree", 11.5, 550.0, theme.text))
+        });
         with_wip_counts(
             message.gap(10.0).child(ui_text("// WIP", 12.5, 400.0, theme.text_muted)),
             theme,
             tree.changes.unwrap_or_default(),
         )
         .child(ui_text(name, 12.0, 400.0, theme.graph.message_body).shrink().min_w(0.0).truncate())
+        .children(open)
         .child(row().grow(1.0))
     } else {
         let subject_color = if selected { theme.text_emphasis } else { theme.graph.message_text };
@@ -758,22 +767,6 @@ fn build_graph_row(
         } else {
             cell.child(row().grow(1.0))
         }
-    };
-
-    let branch_cell = if let Some(tree) = linked_wip {
-        let path = tree.path.clone();
-        let open = raised_control(theme, format!("open-worktree-{path}"))
-            .h(22.0)
-            .px(7.0)
-            .gap(4.0)
-            .cursor(Cursor::Pointer)
-            .label(format!("Open Worktree {}", tree.branch.as_deref().unwrap_or(&tree.path)))
-            .on_press(move |s: &mut AppState| s.open_worktree_wip(&path))
-            .child(icon(&ICON_WORKTREE, 12.0).color(theme.text_dim))
-            .child(ui_text("Open Worktree", 11.5, 550.0, theme.text));
-        branch_cell.child(open)
-    } else {
-        branch_cell
     };
 
     row_el = row_el

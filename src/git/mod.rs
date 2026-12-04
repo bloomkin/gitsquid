@@ -75,7 +75,11 @@ const LINKED_WIP_PREFIX: &str = "__worktree_wip__:";
 
 impl Commit {
     pub fn linked_worktree_path(&self) -> Option<&str> {
-        self.sha.strip_prefix(LINKED_WIP_PREFIX)
+        Self::worktree_path_from_sha(&self.sha)
+    }
+
+    pub fn worktree_path_from_sha(sha: &str) -> Option<&str> {
+        sha.strip_prefix(LINKED_WIP_PREFIX)
     }
 
     pub(super) fn is_graph_attachment(&self) -> bool {
