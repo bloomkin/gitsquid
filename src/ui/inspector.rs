@@ -3,7 +3,7 @@ mod message;
 
 pub(crate) use files::InspectorFiles;
 
-use rune::{Color, Cursor, El, Span, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Span, Tx, col, el, icon, row};
 use rune_kit::{Checkbox, Spinner, TextArea, TextInput};
 
 use crate::config::initials_of;
@@ -312,18 +312,25 @@ fn sized_status_glyph(theme: &'static Theme, status: FileStatus, scale: f32) -> 
 }
 
 fn file_name_label(theme: &'static Theme, path: &str, show_dir: bool) -> El {
-    let name_start = path.rfind('/').map_or(0, |slash| slash + 1);
-    let label = if show_dir {
-        text(path)
-            .font(ui_font(14.0, 400.0))
-            .spans([Span::new(0, name_start).color(theme.text_dim)])
-            .truncate_middle()
-    } else {
-        text(&path[name_start..])
-            .font(ui_font(files::NAME_SIZE, 500.0))
-            .truncate()
+    if !show_dir {
+        let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+        return ui_text(name, files::NAME_SIZE, 500.0, theme.text).truncate().grow(1.0);
+    }
+    let Some(slash) = path.rfind('/') else {
+        return ui_text(path, 14.0, 400.0, theme.text).truncate().grow(1.0);
     };
-    label.color(theme.text).grow(1.0).min_w(0.0)
+    row()
+        .center_y()
+        .grow(1.0)
+        .min_w(0.0)
+        .clip_rounded(0.0)
+        .child(ui_text(&path[..slash], 14.0, 400.0, theme.text_dim).truncate())
+        // Keep the separator with the filename when the directory is shortened.
+        .child(
+            ui_text(&path[slash..], 14.0, 400.0, theme.text)
+                .spans([Span::new(0, 1).color(theme.text_dim)])
+                .nowrap(),
+        )
 }
 
 fn changed_file_row(theme: &'static Theme, file: &FileChange, selected: bool, pl: f32, show_dir: bool) -> El {
