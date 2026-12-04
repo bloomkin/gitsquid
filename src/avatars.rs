@@ -93,7 +93,11 @@ fn refresh_image(
 }
 
 fn gravatar_url(hash: &str) -> String {
-    format!("https://gravatar.com/avatar/{hash}?s=64&d=robohash")
+    format!("https://gravatar.com/avatar/{hash}?s=64&d=retro")
+}
+
+fn gravatar_cache_path(dir: &Path, url: &str) -> PathBuf {
+    dir.join(format!("{}.png", hash_key(url)))
 }
 
 pub fn resolve_avatar_bytes_sync(email: &str) -> Option<Vec<u8>> {
@@ -101,12 +105,12 @@ pub fn resolve_avatar_bytes_sync(email: &str) -> Option<Vec<u8>> {
     if email.is_empty() {
         return None;
     }
-    let hash = hash_key(&email);
-    let path = cache_dir().map(|dir| dir.join(format!("{hash}.png")));
+    let url = gravatar_url(&hash_key(&email));
+    let path = cache_dir().map(|dir| gravatar_cache_path(&dir, &url));
     if let Some((bytes, _)) = path.as_deref().and_then(read_image) {
         return Some(bytes);
     }
-    let bytes = download_image(&gravatar_url(&hash))?;
+    let bytes = download_image(&url)?;
     if let Some(path) = path {
         let _ = write_atomic(&path, &bytes);
     }
@@ -347,7 +351,8 @@ fn load_cached_avatars(
         .take(MAX_AUTHORS)
         .take_while(|_| job.current())
     {
-        if let Some((bytes, fresh)) = read_image(&dir.join(format!("{}.png", hash_key(email))))
+        let url = gravatar_url(&hash_key(email));
+        if let Some((bytes, fresh)) = read_image(&gravatar_cache_path(dir, &url))
             && let Some(image) = decode(image_cache, bytes)
         {
             if fresh {
@@ -382,10 +387,9 @@ fn refresh_gravatars(
         .filter(|email| !hits.fresh_gravatars.contains(*email))
         .take_while(|_| job.current())
     {
-        let hash = hash_key(email);
-        let path = dir.map(|dir| dir.join(format!("{hash}.png")));
-        if let Some((image, _)) = refresh_image(image_cache, path.as_deref(), &gravatar_url(&hash))
-        {
+        let url = gravatar_url(&hash_key(email));
+        let path = dir.map(|dir| gravatar_cache_path(dir, &url));
+        if let Some((image, _)) = refresh_image(image_cache, path.as_deref(), &url) {
             job.publish(handle, vec![(email.clone(), image)]);
         }
     }
