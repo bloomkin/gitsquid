@@ -1831,11 +1831,6 @@ impl AppState {
                     ),
                 }
             }
-            GitOpRequest::Commit { amend_head: Some(_), .. } => (
-                "Amend previous commit?",
-                "This will replace the previous commit with the staged changes and commit message.".into(),
-                "Amend commit",
-            ),
             GitOpRequest::Rebase { onto } => (
                 "Rebase current branch?",
                 format!("Rebasing onto {onto} can rewrite commits on the current branch."),
@@ -2382,6 +2377,20 @@ mod tests {
 
         let mut state = AppState::from_config(AppConfig::default());
         state.config.add_repo_to_active_group(repo.path());
+        state.config.add_or_update_profile(Profile {
+            id: "test".into(),
+            name: "Test".into(),
+            git_name: "Test Author".into(),
+            git_email: "test@example.com".into(),
+            ssh_key: String::new(),
+            sign_commits: false,
+            signing_key: None,
+            color: PROFILE_COLORS[0].into(),
+        });
+        state.config.bind_repo_profile(repo.path(), "test");
+        state.identity_status.insert(repo.path().into(), Ok(()));
+        let (worker, jobs) = mpsc::channel();
+        state.worker = Some(worker);
         state.repo = Some(crate::git::repo::load_repo(repo.path(), 1).unwrap());
         state.tab.selected_commit = Some("__wip__".into());
         state.tab.commit_summary = TextEdit::new("New commit draft");
@@ -2396,19 +2405,27 @@ mod tests {
         assert_eq!(state.tab.commit_desc.text, "Draft description");
 
         state.toggle_commit_amend();
-        state.submit_commit();
-        let Some(ModalState::ConfirmGitAction(action)) = state.modal.take() else {
-            panic!("Amend should ask for confirmation");
+        let mut runtime = rune::Runtime::new(
+            state, crate::ui::view, (1440.0, 900.0), rune::Env::new(true, 1.0),
+        );
+        runtime.frame(0.0);
+        let (x, y) = runtime.find("commit-submit-btn").unwrap();
+        runtime.pointer_down(x, y);
+        runtime.pointer_up(x, y);
+        runtime.frame(1.0 / 60.0);
+        assert!(runtime.state.modal.is_none());
+        let Ok(GitJob::RunOp { repo: path, op, .. }) = jobs.try_recv() else {
+            panic!("Clicking Amend should dispatch the commit immediately");
         };
-        let outcome = crate::git::ops::execute_op(&action.repo, action.op.clone()).unwrap();
-        state.tab.apply_outcome(outcome);
-        assert!(!state.tab.is_amending());
+        let outcome = crate::git::ops::execute_op(&path, op.clone()).unwrap();
+        runtime.state.tab.apply_outcome(outcome);
+        assert!(!runtime.state.tab.is_amending());
         assert_ne!(repo.oid("HEAD"), head);
         assert_eq!(repo.oid("HEAD^"), parent);
         assert_eq!(repo.git_raw(&["show", "-s", "--format=format:%B", "HEAD"]), message);
         assert_eq!(repo.git(&["show", "HEAD:file"]), "staged contents");
         assert_eq!(repo.git(&["status", "--porcelain"]), " M file");
-        assert!(crate::git::ops::execute_op(&action.repo, action.op).is_err());
+        assert!(crate::git::ops::execute_op(&path, op).is_err());
     }
 
     #[test]
