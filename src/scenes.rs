@@ -396,6 +396,7 @@ fn scene_cwd(s: &mut AppState) {
 fn theme_from_env() -> Option<config::ThemeId> {
     let env = std::env::var("GITSQUID_THEME").ok()?;
     Some(match env.as_str() {
+        "dracula" => config::ThemeId::Dracula,
         "latte" => config::ThemeId::CatppuccinLatte,
         "frappe" => config::ThemeId::CatppuccinFrappe,
         "macchiato" => config::ThemeId::CatppuccinMacchiato,
@@ -403,7 +404,7 @@ fn theme_from_env() -> Option<config::ThemeId> {
         "abyssal" | "abyssal-ink" => config::ThemeId::AbyssalInk,
         "carbon" | "carbon-studio" => config::ThemeId::CarbonStudio,
         "drafting" | "drafting-paper" | "paper" => config::ThemeId::DraftingPaper,
-        _ => config::ThemeId::Original,
+        _ => config::ThemeId::GitSquid,
     })
 }
 

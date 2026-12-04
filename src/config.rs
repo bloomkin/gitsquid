@@ -136,34 +136,39 @@ impl DockIcon {
 #[derive(Clone, Copy, Debug, Default, Hash, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeId {
+    // These stored IDs are independent of the display names.
+    Dracula,
     CatppuccinLatte,
     CatppuccinFrappe,
     CatppuccinMacchiato,
     CatppuccinMocha,
-    Original,
-    AbyssalInk,
     #[default]
+    #[serde(rename = "original")]
+    GitSquid,
+    AbyssalInk,
     CarbonStudio,
     DraftingPaper,
 }
 
 impl ThemeId {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
+        Self::Dracula,
         Self::CatppuccinLatte,
         Self::CatppuccinFrappe,
         Self::CatppuccinMacchiato,
         Self::CatppuccinMocha,
-        Self::Original,
+        Self::GitSquid,
         Self::AbyssalInk,
         Self::CarbonStudio,
         Self::DraftingPaper,
     ];
 
-    pub const DISPLAY_ORDER: [Self; 8] = [
-        Self::Original,
+    pub const DISPLAY_ORDER: [Self; 9] = [
+        Self::GitSquid,
         Self::AbyssalInk,
         Self::CarbonStudio,
         Self::DraftingPaper,
+        Self::Dracula,
         Self::CatppuccinMocha,
         Self::CatppuccinMacchiato,
         Self::CatppuccinFrappe,
@@ -176,11 +181,12 @@ impl ThemeId {
 
     pub fn full_label(self) -> &'static str {
         match self {
+            Self::Dracula => "Dracula",
             Self::CatppuccinLatte => "Catppuccin Latte",
             Self::CatppuccinFrappe => "Catppuccin Frappé",
             Self::CatppuccinMacchiato => "Catppuccin Macchiato",
             Self::CatppuccinMocha => "Catppuccin Mocha",
-            Self::Original => "Original",
+            Self::GitSquid => "GitSquid",
             Self::AbyssalInk => "Abyssal Ink",
             Self::CarbonStudio => "Carbon Studio",
             Self::DraftingPaper => "Drafting Paper",

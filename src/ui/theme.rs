@@ -472,7 +472,7 @@ mod tests {
     fn alternate_themes_balance_contrast_on_rendered_surfaces() {
         for id in ThemeId::ALL
             .into_iter()
-            .filter(|id| *id != ThemeId::Original)
+            .filter(|id| *id != ThemeId::GitSquid)
         {
             let theme = Theme::get(id);
             let check = |label: &str, ink, fill, min| {

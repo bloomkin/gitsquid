@@ -50,6 +50,7 @@ mkdir -p "$app/Contents/"{MacOS,Resources,Frameworks}
 install -m 755 "target/$profile/gitsquid" "$app/Contents/MacOS/gitsquid"
 cp assets/icons/gitsquid-dark.icns "$app/Contents/Resources/gitsquid.icns"
 cp assets/fonts/Inter-OFL.txt "$app/Contents/Resources/"
+cp src/ui/theme/DRACULA-LICENSE "$app/Contents/Resources/Dracula-LICENSE.txt"
 cp "$sparkle_dir/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE.txt"
 plist="$app/Contents/Info.plist"
 cp packaging/macos/Info.plist "$plist"
