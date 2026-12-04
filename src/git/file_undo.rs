@@ -1,18 +1,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::ops::OpOutcome;
 use super::{UndoAction, git_command, git_read, git_result, git_write, git_write_stdin_env};
 
-const MAX_FILE: usize = 4 * 1024 * 1024;
-const MAX_SNAPSHOT: usize = 16 * 1024 * 1024;
+mod worktree;
+use worktree::{
+    Files, Image, apply_files, capture_files, file_path, literal_path, rollback, set_mode,
+};
+
 const MAX_PATHS: usize = 4096;
 
 type Index = BTreeMap<Vec<u8>, IndexEntry>;
-type Files = BTreeMap<String, Image>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Change<T> {
@@ -33,25 +35,6 @@ impl std::fmt::Debug for IndexEntry {
             .field("stage", &String::from_utf8_lossy(&self.stage))
             .field("ordinary", &self.ordinary)
             .finish()
-    }
-}
-
-#[derive(Clone, PartialEq, Eq)]
-enum Image {
-    Missing,
-    File { bytes: Vec<u8>, mode: u32 },
-}
-
-impl std::fmt::Debug for Image {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Missing => f.write_str("Missing"),
-            Self::File { bytes, mode } => f
-                .debug_struct("File")
-                .field("size", &bytes.len())
-                .field("mode", mode)
-                .finish(),
-        }
     }
 }
 
@@ -89,6 +72,9 @@ pub struct FileAction {
     files: BTreeMap<String, Change<Image>>,
 }
 
+/// A bounded snapshot for an operation with a known set of literal worktree paths.
+/// A caller that runs its own Git command between captures owns that command's
+/// concurrency checks. The index lock here protects each capture individually.
 pub(super) struct RepositoryState {
     head: Head,
     index: Index,
@@ -423,199 +409,6 @@ fn worktree_root(repo: &str) -> Result<PathBuf, String> {
     fs::canonicalize(Path::new(path.trim_end_matches('\n'))).map_err(|e| e.to_string())
 }
 
-fn literal_path(path: &str) -> Result<&Path, String> {
-    let p = Path::new(path);
-    if path.is_empty()
-        || path.ends_with('/')
-        || path.split('/').any(|part| part.is_empty() || part == ".")
-        || p.components().any(
-            |part| !matches!(part, Component::Normal(name) if !name.eq_ignore_ascii_case(".git")),
-        )
-    {
-        return Err(format!("{path:?} is not a restorable worktree path."));
-    }
-    Ok(p)
-}
-
-// A parent traversal never follows symlinks. A missing parent is excluded from
-// worktree history because restoring the file would also change directories.
-fn file_path(root: &Path, path: &str) -> Result<PathBuf, String> {
-    let path = literal_path(path)?;
-    let mut parent = root.to_path_buf();
-    for component in path
-        .parent()
-        .expect("relative path has a parent")
-        .components()
-    {
-        parent.push(component);
-        if !fs::symlink_metadata(&parent).is_ok_and(|meta| meta.is_dir()) {
-            return Err(format!(
-                "{} has a missing or special parent directory.",
-                path.display()
-            ));
-        }
-    }
-    Ok(root.join(path))
-}
-
-fn read_image(path: &Path) -> Result<Image, String> {
-    let result = read_image_io(path);
-    result.map_err(|e| format!("{}: {e}", path.display()))
-}
-
-fn read_image_io(path: &Path) -> io::Result<Image> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Image::Missing),
-        Err(e) => return Err(e),
-    };
-    if !metadata.is_file() || metadata.len() > MAX_FILE as u64 {
-        return Err(io::Error::other(
-            "only regular files up to 4 MiB can be restored",
-        ));
-    }
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > MAX_FILE as u64 {
-        return Err(io::Error::other("the file changed during capture"));
-    }
-    #[cfg(unix)]
-    let mode = {
-        use std::os::unix::fs::MetadataExt;
-        let mode = meta.mode() & 0o7777;
-        if meta.nlink() != 1 || mode & 0o7000 != 0 {
-            return Err(io::Error::other(
-                "hard links and special file modes cannot be restored",
-            ));
-        }
-        mode
-    };
-    #[cfg(not(unix))]
-    let mode = u32::from(meta.permissions().readonly());
-    let mut bytes = Vec::new();
-    (&file).take(MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
-    let after = file.metadata()?;
-    if bytes.len() as u64 != meta.len() || meta.modified()? != after.modified()? {
-        return Err(io::Error::other("the file changed during capture"));
-    }
-    Ok(Image::File { bytes, mode })
-}
-
-fn capture_files(root: &Path, paths: &BTreeSet<String>) -> Result<Files, String> {
-    if paths.len() > MAX_PATHS {
-        return Err("Too many worktree paths to snapshot.".into());
-    }
-    let mut total = 0;
-    let mut files = Files::new();
-    for path in paths {
-        let image = read_image(&file_path(root, path)?)?;
-        if let Image::File { bytes, .. } = &image {
-            total += bytes.len();
-            if total > MAX_SNAPSHOT {
-                return Err("The worktree snapshot exceeds 16 MiB.".into());
-            }
-        }
-        files.insert(path.clone(), image);
-    }
-    Ok(files)
-}
-
-fn set_mode(file: &File, mode: u32) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(mode))
-    }
-    #[cfg(not(unix))]
-    {
-        let mut permissions = file.metadata()?.permissions();
-        permissions.set_readonly(mode != 0);
-        file.set_permissions(permissions)
-    }
-}
-
-fn write_image(
-    root: &Path,
-    relative: &str,
-    expected: &Image,
-    final_image: &Image,
-) -> Result<(), String> {
-    let path = file_path(root, relative)?;
-    let verify = || {
-        if read_image(&file_path(root, relative)?)? != *expected {
-            return Err(format!("The worktree contents of {relative} changed."));
-        }
-        Ok::<_, String>(())
-    };
-    let result = match final_image {
-        Image::Missing => {
-            verify()?;
-            fs::remove_file(path)
-        }
-        Image::File { bytes, mode } => {
-            let mut file =
-                tempfile::NamedTempFile::new_in(path.parent().expect("file has a parent"))
-                    .map_err(|e| e.to_string())?;
-            file.write_all(bytes)
-                .and_then(|_| set_mode(file.as_file(), *mode))
-                .map_err(|e| e.to_string())?;
-            verify()?;
-            if *expected == Image::Missing {
-                file.persist_noclobber(path)
-                    .map(|_| ())
-                    .map_err(|e| e.error)
-            } else {
-                file.persist(path).map(|_| ()).map_err(|e| e.error)
-            }
-        }
-    };
-    result.map_err(|e| format!("Could not restore {relative}: {e}"))
-}
-
-fn apply_files(
-    root: &Path,
-    files: &BTreeMap<String, Change<Image>>,
-    redo: bool,
-) -> Result<Vec<String>, String> {
-    for (path, change) in files {
-        if read_image(&file_path(root, path)?)? != *change.direction(redo).0 {
-            return Err(format!("The worktree contents of {path} changed."));
-        }
-    }
-    let mut applied = Vec::new();
-    for (path, change) in files {
-        let (expect, desired) = change.direction(redo);
-        if let Err(e) = write_image(root, path, expect, desired) {
-            return Err(rollback(root, files, redo, &applied, e));
-        }
-        applied.push(path.clone());
-    }
-    Ok(applied)
-}
-
-fn rollback(
-    root: &Path,
-    files: &BTreeMap<String, Change<Image>>,
-    redo: bool,
-    applied: &[String],
-    mut error: String,
-) -> String {
-    for path in applied.iter().rev() {
-        let (expected, original) = files[path].direction(!redo);
-        if let Err(e) = write_image(root, path, expected, original) {
-            error.push_str(&format!(" Rollback stopped at {path}: {e}."));
-        }
-    }
-    error
-}
-
 fn recorded(action: Result<Option<Arc<FileAction>>, String>) -> OpOutcome {
     match action {
         Ok(action) => OpOutcome {
@@ -763,11 +556,11 @@ pub(super) fn patch(
 }
 
 pub(super) fn discard_file(repo: &str, path: &str, untracked: bool) -> Result<OpOutcome, String> {
+    literal_path(path)?;
     let root = worktree_root(repo)?;
     let repo = root.to_str().ok_or("The worktree path is not UTF-8.")?;
     let mut transaction = IndexTransaction::begin(repo)?;
     let head = Head::read(repo)?;
-    let real_path = file_path(&root, path)?;
     let paths = BTreeSet::from([path.to_owned()]);
     let plan = (|| {
         let before = capture_files(&root, &paths)?;
@@ -790,6 +583,7 @@ pub(super) fn discard_file(repo: &str, path: &str, untracked: bool) -> Result<Op
             head.verify(repo)?;
             drop(transaction);
             if untracked {
+                let real_path = file_path(&root, path)?;
                 match fs::symlink_metadata(&real_path) {
                     Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&real_path),
                     Ok(_) => fs::remove_file(&real_path),
@@ -879,11 +673,10 @@ pub(super) fn discard_all(repo: &str) -> Result<OpOutcome, String> {
         if paths.iter().any(|path| {
             Path::new(path)
                 .file_name()
-                .is_some_and(|name| name == ".gitignore")
+                .is_some_and(|name| name == ".gitignore" || name == ".gitattributes")
         }) {
             return Err(
-                "Discarding changed ignore rules can change which untracked files Git cleans."
-                    .into(),
+                "Discarding changed ignore rules or attributes can affect other files.".into(),
             );
         }
         if let Some(oid) = &head.oid {
@@ -1061,5 +854,38 @@ mod tests {
         operation(&repo, GitOpRequest::Undo(discard));
         assert_eq!(fs::read_to_string(root.join("[x]")).unwrap(), "literal");
         assert_eq!(fs::read_to_string(root.join("x")).unwrap(), "untouched");
+    }
+
+    #[test]
+    fn supplied_snapshot_paths_exclude_other_staged_changes() {
+        let repo = repository();
+        let root = Path::new(repo.path());
+        let paths = BTreeSet::from(["file".to_owned()]);
+        let snapshot = || RepositoryState::capture(repo.path(), &paths).unwrap();
+        let before = snapshot();
+        fs::write(root.join("file"), "different").unwrap();
+        fs::write(root.join("other"), "external stage").unwrap();
+        repo.git(&["add", "other"]);
+        assert!(before.into_action(snapshot()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_discard_reports_exclusion_and_keeps_target() {
+        let repo = repository();
+        let root = Path::new(repo.path());
+        std::os::unix::fs::symlink("file", root.join("link")).unwrap();
+        let outcome = execute_op(
+            repo.path(),
+            GitOpRequest::DiscardFile {
+                path: "link".into(),
+                untracked: true,
+            },
+        )
+        .unwrap();
+        assert!(outcome.undo.is_none());
+        assert!(outcome.undo_notice.is_some());
+        assert!(!root.join("link").exists());
+        assert_eq!(fs::read_to_string(root.join("file")).unwrap(), "original\n");
     }
 }
