@@ -5,11 +5,11 @@ pub(crate) use files::InspectorFiles;
 
 use std::borrow::Cow;
 
-use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Span, Tx, col, el, icon, row};
+use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Span, Tx, col, icon, row};
 use rune_kit::{Checkbox, ScrollBar, Spinner, TextArea, TextInput};
 
 use crate::config::initials_of;
-use crate::git::{DiffTarget, FileChange, FileStatus, GitOpRequest};
+use crate::git::{Commit, CommitRange, DiffTarget, FileChange, FileStatus, GitOpRequest};
 use crate::state::{
     AppState, BusyOp, CenterView, ContextMenuState, ContextTarget, InspectorViewMode, ModalState,
 };
@@ -161,23 +161,8 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         );
     }
 
-    let avatar_el = if let Some(img) = s.avatar_for_email(&commit.author_email).filter(|i| i.is_ready()) {
-        el().size(36.0, 36.0)
-            .radius(4.0)
-            .border(1.0, theme.border_strong)
-            .pixels(img.pixels())
-    } else {
-        row()
-            .size(36.0, 36.0)
-            .radius(4.0)
-            .fill(theme.author_tint(&commit.author_email))
-            .border(1.0, theme.border_strong)
-            .center()
-            .child(ui_text(initials_of(&commit.author_name), 12.5, 700.0, theme.text_emphasis))
-    };
-
     let authored_at = s.commit_metadata.as_ref().map_or(commit.timestamp, |m| m.authored_at);
-    let author_row = row().w_full().gap(8.0).center_y().child(avatar_el).child(
+    let author_row = row().w_full().gap(8.0).center_y().child(commit_avatar(s, theme, commit, 36.0)).child(
         col()
             .grow(1.0)
             .min_w(0.0)
@@ -224,15 +209,20 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         .child(files::build(s, theme, files::Section::Commit))
 }
 
-fn build_range_inspector(
-    base: El,
-    s: &AppState,
-    theme: &'static Theme,
-    range: &crate::git::CommitRange,
-) -> El {
-    const ROW_HEIGHT: f32 = 34.0;
+fn commit_avatar(s: &AppState, theme: &'static Theme, commit: &Commit, size: f32) -> El {
+    let avatar = row().size(size, size).radius(4.0).border(1.0, theme.border_strong);
+    if let Some(img) = s.avatar_for_email(&commit.author_email).filter(|i| i.is_ready()) {
+        avatar.pixels(img.pixels())
+    } else {
+        avatar.fill(theme.author_tint(&commit.author_email)).center()
+            .child(ui_text(initials_of(&commit.author_name), 12.5, 700.0, theme.text_emphasis))
+    }
+}
+
+fn build_range_inspector(base: El, s: &AppState, theme: &'static Theme, range: &CommitRange) -> El {
+    const ROW_HEIGHT: f32 = 52.0;
     let list = col().key("range-commit-rows").w_full().growth(GrowthSpec::default())
-        .virtual_rows_version((s.config.settings.theme, s.graph_version, range.newest(), range.oldest()))
+        .virtual_rows_version((s.config.settings.theme, s.graph_version, s.avatar_version, range.newest(), range.oldest()))
         .virtual_rows(
             range.commits.len(), ROW_HEIGHT,
             |s: &AppState, index| {
@@ -245,21 +235,35 @@ fn build_range_inspector(
             move |s: &AppState, index| {
                 let commit = s.tab.commit_range.as_ref().and_then(|range| range.commits.get(index))
                     .and_then(|sha| s.repo.as_ref()?.commit_by_sha(sha));
-                let item = row().w_full().h(ROW_HEIGHT).px(10.0).gap(8.0).center_y()
-                    .border_sides([0.0, 0.0, 1.0, 0.0], theme.border);
+                let item = col().w_full().h(ROW_HEIGHT);
                 let Some(commit) = commit else { return item };
-                item.child(ui_text(&commit.subject, 12.0, 500.0, theme.text).grow(1.0).min_w(0.0).truncate())
-                    .child(mono_text(&commit.short_sha, 11.0, 400.0, theme.text_muted))
+                item.child(
+                    row().w_full().h(ROW_HEIGHT - 4.0).pl(8.0).pr(12.0).gap(8.0).center_y()
+                        .radius(5.0).fill(theme.elevated).border(1.0, theme.border)
+                        .child(commit_avatar(s, theme, commit, 32.0))
+                        .child(
+                            col().grow(1.0).min_w(0.0).gap(2.0)
+                                .child(ui_text(&commit.subject, 13.0, 550.0, theme.text).truncate())
+                                .child(ui_text(
+                                    format!("{} · {} UTC", commit.author_name, format_timestamp(commit.timestamp, true)),
+                                    11.0, 400.0, theme.text_muted,
+                                ).truncate()),
+                        )
+                        .child(mono_text(&commit.short_sha, 11.5, 500.0, theme.text_dim)),
+                )
             },
         );
     base.child(
-        row().key("range-inspector-header").w_full().h(34.0).center()
-            .border_sides([0.0, 0.0, 1.0, 0.0], theme.border)
-            .child(ui_text(format!("{} commits selected", range.commits.len()), 12.0, 600.0, theme.text)),
-    )
-    .child(
-        col().key("range-commits").w_full().h((range.commits.len().min(5) as f32) * ROW_HEIGHT)
-            .fill(theme.inset).scroll(ScrollSpec::default()).child(list).scroll_bar(&theme.kit),
+        col().w_full().px(12.0).pt(12.0).gap(8.0)
+            .child(
+                row().key("range-inspector-header").w_full().gap(8.0).center_y()
+                    .child(ui_text("Combined diff", 15.0, 600.0, theme.text).grow(1.0).min_w(0.0).truncate())
+                    .child(ui_text(format!("{} commits", range.commits.len()), 12.0, 500.0, theme.text_dim)),
+            )
+            .child(
+                col().key("range-commits").w_full().h(range.commits.len().min(5) as f32 * ROW_HEIGHT)
+                    .scroll(ScrollSpec::default()).child(list).scroll_bar(&theme.kit),
+            ),
     )
     .child(commit_file_controls(
         theme, &s.commit_files,
