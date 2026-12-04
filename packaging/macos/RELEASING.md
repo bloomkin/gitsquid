@@ -20,13 +20,16 @@ For the two Apple files, use `base64 -i FILE`. For Sparkle, run `bin/generate_ke
 
 ## Local packaging
 
-On an Apple Silicon Mac with Rust, Apple's command-line tools, and [uv](https://docs.astral.sh/uv/), run:
+On an Apple Silicon Mac with Rust, Apple's command-line tools, and [uv](https://docs.astral.sh/uv/), install the Rust standard library notices and build the DMG:
 
 ```sh
+rustup component add rust-docs
 packaging/macos/package.sh
 ```
 
 Local packaging uses the standard `release` profile, like `cargo run -r`. The tagged workflow selects the `distribution` profile with fat LTO.
+
+The app's `Contents/Resources` includes the project and asset licenses, the Rust standard library notices, and a dependency license report generated from the locked Apple Silicon dependency graph. When changing Rune or Sparkle, also check the notices for their bundled components.
 
 Open the DMG in `target/macos` to check the window layout and drag-install flow. Local builds are ad hoc signed. To test Sparkle, supply `SPARKLE_FEED_URL` and `SPARKLE_PUBLIC_KEY` to the packaging command and use a test feed signed with the matching private key.
 
