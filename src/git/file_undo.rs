@@ -240,7 +240,7 @@ fn index_changes(before: &Index, after: &Index) -> BTreeMap<Vec<u8>, Change<Opti
         .collect()
 }
 
-struct IndexTransaction<'a> {
+pub(super) struct IndexTransaction<'a> {
     repo: &'a str,
     original: PathBuf,
     lock_path: PathBuf,
@@ -251,7 +251,7 @@ struct IndexTransaction<'a> {
 }
 
 impl<'a> IndexTransaction<'a> {
-    fn begin(repo: &'a str) -> Result<Self, String> {
+    pub(super) fn begin(repo: &'a str) -> Result<Self, String> {
         let original = PathBuf::from(
             git_read(
                 repo,
@@ -291,7 +291,7 @@ impl<'a> IndexTransaction<'a> {
         )])
     }
 
-    fn run(&self, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
+    pub(super) fn run(&self, args: &[&str], input: Option<&[u8]>) -> Result<String, String> {
         let env = self.env()?;
         if let Some(input) = input {
             git_write_stdin_env(self.repo, args, input, &env)
@@ -316,6 +316,14 @@ impl<'a> IndexTransaction<'a> {
             return git_result(output).map(|_| Index::new());
         }
         parse_index(&output.stdout)
+    }
+
+    pub(super) fn publish_locked(&self) -> Result<(), String> {
+        // Keep index.lock in place until the accompanying ref transaction completes.
+        let prepared = self.temp.path().join("prepared-index");
+        fs::copy(&self.index, &prepared)
+            .and_then(|_| fs::rename(prepared, &self.original))
+            .map_err(|error| format!("Could not publish Git's index: {error}"))
     }
 
     fn finish(

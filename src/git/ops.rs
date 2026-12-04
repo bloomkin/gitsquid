@@ -521,7 +521,7 @@ mod tests {
         let repo = TestRepo::with_author();
         let file = Path::new(repo.path()).join("file");
         std::fs::write(&file, "first staged contents").unwrap();
-        repo.git(&["add", "file"]);
+        let staged = repo.run(GitOpRequest::StageFile("file".into())).undo.unwrap();
         let first = repo.run(GitOpRequest::Commit { message: Some("first".into()), amend_head: None });
         let first_tip = repo.oid("HEAD");
         std::fs::write(&file, "edited after commit").unwrap();
@@ -531,6 +531,10 @@ mod tests {
         assert!(git_read(repo.path(), &["rev-parse", "--verify", "HEAD"]).is_err());
         assert_eq!(repo.git(&["show", ":file"]), "first staged contents");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited after commit");
+        repo.run(GitOpRequest::Undo(staged.clone()));
+        assert!(repo.git(&["ls-files"]).is_empty());
+        repo.run(GitOpRequest::Redo(staged));
+        assert_eq!(repo.git(&["show", ":file"]), "first staged contents");
         repo.run(GitOpRequest::Redo(redo));
         assert_eq!(repo.oid("HEAD"), first_tip);
 
@@ -545,6 +549,35 @@ mod tests {
         assert_eq!(repo.git(&["show", ":file"]), "edited after commit");
         repo.run(GitOpRequest::Redo(redo));
         assert_eq!(repo.oid("HEAD"), amended_tip);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn history_undo_holds_the_index_through_the_ref_update() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let repo = TestRepo::with_author();
+        let root = Path::new(repo.path());
+        repo.git(&["commit", "--allow-empty", "-m", "root"]);
+        for branch in ["incoming", "other"] {
+            repo.git(&["switch", "-c", branch, "main"]);
+            std::fs::write(root.join(branch), branch).unwrap();
+            repo.git(&["add", branch]);
+            repo.git(&["commit", "-m", branch]);
+        }
+        repo.git(&["switch", "main"]);
+        let undo = repo.run(GitOpRequest::Merge { branch: "incoming".into(), no_ff: false })
+            .undo.unwrap();
+
+        let hook = root.join(".git/hooks/reference-transaction");
+        std::fs::write(&hook, "#!/bin/sh\nif [ \"$1\" = committed ] && [ ! -e .git/undo-hook.log ]; then\n  git switch other > .git/undo-hook.log 2>&1\nfi\nexit 0\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        repo.git(&["config", "core.hooksPath", ".git/hooks"]);
+        repo.run(GitOpRequest::Undo(undo));
+        assert!(std::fs::read_to_string(root.join(".git/undo-hook.log")).unwrap().contains("index.lock"));
+        assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+        assert!(repo.git(&["status", "--porcelain"]).is_empty());
+        assert!(!root.join("other").exists());
     }
 
     #[test]
@@ -843,9 +876,12 @@ mod tests {
         assert_eq!(local.oid("HEAD"), before_pull);
         assert_eq!(local.git(&["show", ":staged.txt"]), "unrelated staged change");
         assert_eq!(local.oid("origin/upstream-main"), after_pull);
-        std::fs::write(&remote_file, "untracked after undo").unwrap();
+        let exclude = Path::new(local.path()).join(".git/info/exclude");
+        std::fs::write(exclude, "/remote.txt\n").unwrap();
+        std::fs::write(&remote_file, "ignored local file").unwrap();
+        assert_eq!(local.git(&["check-ignore", "remote.txt"]), "remote.txt");
         assert!(execute_op(local.path(), GitOpRequest::Redo(pull_redo.clone())).is_err());
-        assert_eq!(std::fs::read_to_string(&remote_file).unwrap(), "untracked after undo");
+        assert_eq!(std::fs::read_to_string(&remote_file).unwrap(), "ignored local file");
         assert_eq!(local.oid("HEAD"), before_pull);
         std::fs::remove_file(&remote_file).unwrap();
         local.run(GitOpRequest::Redo(pull_redo));

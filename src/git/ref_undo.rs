@@ -1,6 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{UndoAction, git_read, git_read_command, git_result, git_write, git_write_stdin};
 
@@ -67,19 +67,41 @@ impl RefChange {
     }
 
     fn ensure_branch_unused(&self, repo: &str) -> Result<(), String> {
-        let listing = git_read(
-            repo,
-            &[
-                "for-each-ref",
-                "--format=%(refname)%00%(worktreepath)",
-                &self.name,
-            ],
-        )?;
-        if listing.lines().any(|line| {
-            line.split_once('\0')
-                .is_some_and(|(name, path)| name == self.name && !path.is_empty())
-        }) {
+        let listing = git_read(repo, &["worktree", "list", "--porcelain", "-z"])?;
+        let branch = format!("branch {}", self.name);
+        if listing.split('\0').any(|line| line == branch) {
             return Err(format!("{} is in use by a worktree.", self.name));
+        }
+
+        // A rebase or bisect can use a branch while the worktree has detached HEAD.
+        let common = git_read(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        let common = Path::new(common.trim_end_matches('\n'));
+        let check = |git_dir: &Path| -> Result<(), String> {
+            for state in [
+                "rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START",
+                "rebase-merge/update-refs",
+            ] {
+                let contents = match fs::read_to_string(git_dir.join(state)) {
+                    Ok(contents) => contents,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(format!("Could not check the worktree operation: {error}")),
+                };
+                let short = self.name.strip_prefix("refs/heads/").unwrap_or(&self.name);
+                if contents.lines().any(|line| line == self.name || line == short) {
+                    return Err(format!("{} is in use by an active worktree operation.", self.name));
+                }
+            }
+            Ok(())
+        };
+        check(common)?;
+        match fs::read_dir(common.join("worktrees")) {
+            Ok(worktrees) => {
+                for worktree in worktrees {
+                    check(&worktree.map_err(|error| error.to_string())?.path())?;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("Could not inspect linked worktrees: {error}")),
         }
         Ok(())
     }
@@ -673,6 +695,15 @@ mod tests {
         let path = Path::new(repo.path()).join("other-worktree");
         repo.git(&["worktree", "add", path.to_str().unwrap(), "topic"]);
         assert!(execute_op(repo.path(), GitOpRequest::Redo(redo.clone())).is_err());
+        let git_at = |args: &[&str]| crate::git::test_repo::git_at(&path, args);
+        git_at(&[
+            "-c", "sequence.editor=sh -c 'printf \"break\\n\" > \"$1\"' --",
+            "rebase", "--interactive", "HEAD",
+        ]);
+        assert!(git_at(&["branch", "--show-current"]).is_empty());
+        assert!(execute_op(repo.path(), GitOpRequest::Redo(redo.clone())).is_err());
+        assert_eq!(repo.oid("refs/heads/topic"), repo.oid("HEAD"));
+        git_at(&["rebase", "--abort"]);
         assert_eq!(
             BranchConfig::All
                 .read(repo.path(), "topic", &["--local"])

@@ -1,6 +1,8 @@
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::Stdio;
 
+use super::file_undo::IndexTransaction;
 use super::{UndoAction, git_command, git_error, git_read, git_write};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,7 +104,7 @@ impl Change {
                             after: current_index,
                             worktree: true,
                         };
-                        tree_change.apply(repo, false, true).ok()?;
+                        tree_change.apply(false, true, &|args| git_write(repo, args)).ok()?;
                         Some(tree_change)
                     }
                 }
@@ -155,15 +157,24 @@ impl Change {
             Head::verify(repo, &self.branch, from.as_deref())
         };
         verify()?;
+        let index = self.trees.as_ref().map(|_| IndexTransaction::begin(repo)).transpose()?;
         let apply_files = |redo| {
-            if let Some(trees) = &self.trees {
+            if let (Some(trees), Some(index)) = (&self.trees, &index) {
+                let run = |args: &[&str]| index.run(args, None);
                 let (expected, _) = order(redo, &trees.before, &trees.after);
-                if index_tree(repo).as_ref() != Some(expected) {
+                if index_tree_with(repo, &run).as_ref() != Some(expected) {
                     return Err(
                         "The index changed. Restore the staged changes before retrying.".into(),
                     );
                 }
-                trees.apply(repo, redo, false)?;
+                trees.protect_untracked(repo, redo, &run)?;
+                trees.apply(redo, false, &run)?;
+                if let Err(error) = index.publish_locked() {
+                    if let Err(rollback) = trees.apply(!redo, false, &run) {
+                        return Err(format!("{error}\nCould not restore files: {rollback}"));
+                    }
+                    return Err(error);
+                }
             }
             Ok(())
         };
@@ -189,7 +200,31 @@ impl Change {
 }
 
 impl TreeChange {
-    fn apply(&self, repo: &str, redo: bool, dry_run: bool) -> Result<(), String> {
+    fn protect_untracked(
+        &self, repo: &str, redo: bool, run: &impl Fn(&[&str]) -> Result<String, String>,
+    ) -> Result<(), String> {
+        if !self.worktree {
+            return Ok(());
+        }
+        let (from, to) = order(redo, &self.before, &self.after);
+        let changed = git_read(repo, &[
+            "--no-replace-objects", "diff-tree", "-r", "--name-only", "--no-renames", "-z", from, to,
+        ])?;
+        // Omitting ignore rules includes ignored local files in the overwrite check.
+        let untracked = run(&["ls-files", "--others", "--directory", "-z"])?;
+        if changed.contains('\u{fffd}') || untracked.contains('\u{fffd}') {
+            return Err("Worktree paths cannot be compared safely.".into());
+        }
+        let changed = changed.split_terminator('\0').map(Path::new).collect::<Vec<_>>();
+        for path in untracked.split_terminator('\0').map(Path::new) {
+            if changed.iter().any(|changed| path.starts_with(changed) || changed.starts_with(path)) {
+                return Err(format!("Undo or Redo would overwrite the local file {}.", path.display()));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&self, redo: bool, dry_run: bool, run: &impl Fn(&[&str]) -> Result<String, String>) -> Result<(), String> {
         let (from, to) = order(redo, &self.before, &self.after);
         let mut args = vec![
             "--no-replace-objects",
@@ -202,7 +237,7 @@ impl TreeChange {
             args.push("-n");
         }
         args.extend([from.as_str(), to.as_str()]);
-        git_write(repo, &args).map(|_| ())
+        run(&args).map(|_| ())
     }
 }
 
@@ -219,21 +254,24 @@ fn capture(repo: &str, effect: Effect) -> Option<(Head, Option<String>)> {
 
 // These index entries contain information that cannot be restored from a tree.
 fn index_tree(repo: &str) -> Option<String> {
+    index_tree_with(repo, &|args| git_read(repo, args))
+}
+
+fn index_tree_with(repo: &str, run: &impl Fn(&[&str]) -> Result<String, String>) -> Option<String> {
     if git_read(
         repo,
         &["config", "--type=bool", "--get", "core.sparseCheckout"],
     )
     .is_ok_and(|value| value.trim() == "true")
-        || git_read(repo, &["ls-files", "-v", "-z"])
+        || run(&["ls-files", "-v", "-z"])
             .ok()?
             .split_terminator('\0')
             .any(|entry| !entry.starts_with("H "))
     {
         return None;
     }
-    let tree = git_read(repo, &["write-tree"]).ok()?.trim().to_owned();
-    git_read(
-        repo,
+    let tree = run(&["write-tree"]).ok()?.trim().to_owned();
+    run(
         &[
             "diff",
             "--cached",
