@@ -119,7 +119,7 @@ impl Change {
         }))
     }
 
-    pub(super) fn message(
+    pub(crate) fn rewrite(
         branch: String,
         before: String,
         after: String,

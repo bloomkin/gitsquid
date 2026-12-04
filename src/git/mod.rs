@@ -1,6 +1,6 @@
 pub mod diff;
 pub mod graph;
-mod history;
+pub(crate) mod history;
 pub mod identity;
 pub mod ops;
 mod ref_undo;
@@ -292,13 +292,6 @@ impl RepoData {
 pub enum UndoAction {
     LocalRef(Box<ref_undo::LocalRefUndo>),
     MoveRef(Box<history::Change>),
-    Squash {
-        branch: String,
-        original_head: String,
-        squashed_head: String,
-        original_commit: String,
-        squashed_commit: String,
-    },
     DropStash(stash::SavedStash),
 }
 

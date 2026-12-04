@@ -51,13 +51,6 @@ pub fn squash(repo: &str, range: &CommitRange, branch: &str, head: &str) -> Resu
     Ok((new, new_head))
 }
 
-pub fn restore_squash(repo: &str, branch: &str, from: &str, to: &str, redo: bool) -> Result<(), String> {
-    let reference = format!("refs/heads/{branch}");
-    ensure_idle(repo)?;
-    let reflog = if redo { "gitsquid: redo squash" } else { "gitsquid: undo squash" };
-    move_head(repo, &reference, from, to, reflog)
-}
-
 pub(super) fn ensure_idle(repo: &str) -> Result<(), String> {
     let operations = git_read(repo, &[
         "rev-parse", "--path-format=absolute",

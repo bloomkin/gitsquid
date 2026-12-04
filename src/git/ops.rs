@@ -421,7 +421,7 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         }
         GitOpRequest::RewriteMessage { sha, branch, head, message } => {
             let (new_sha, new_head) = super::rewrite::message(repo, &sha, &branch, &head, &message)?;
-            let undo = HistoryChange::message(branch, head, new_head, sha.clone(), new_sha.clone());
+            let undo = HistoryChange::rewrite(branch, head, new_head, sha.clone(), new_sha.clone());
             Ok(OpOutcome {
                 rewritten_commit: (sha != new_sha).then_some((sha, new_sha)),
                 ..OpOutcome::ok(undo)
@@ -430,11 +430,12 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         GitOpRequest::Squash { range, branch, head } => {
             let (squashed_commit, squashed_head) = super::rewrite::squash(repo, &range, &branch, &head)?;
             let original_commit = range.newest().to_owned();
+            let undo = HistoryChange::rewrite(
+                branch, head, squashed_head, original_commit.clone(), squashed_commit.clone(),
+            );
             Ok(OpOutcome {
-                rewritten_commit: Some((original_commit.clone(), squashed_commit.clone())),
-                ..OpOutcome::ok(Some(UndoAction::Squash {
-                    branch, original_head: head, squashed_head, original_commit, squashed_commit,
-                }))
+                rewritten_commit: Some((original_commit, squashed_commit)),
+                ..OpOutcome::ok(undo)
             })
         }
         GitOpRequest::StashSave {
@@ -528,20 +529,6 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
         UndoAction::MoveRef(ref change) => {
             let rewritten_commit = change.apply(repo, redo)?;
             Ok(OpOutcome { rewritten_commit, ..OpOutcome::undo_redo(Some(act), redo) })
-        }
-        UndoAction::Squash {
-            ref branch, ref original_head, ref squashed_head, ref original_commit, ref squashed_commit,
-        } => {
-            let (from_head, to_head, from_commit, to_commit) = if redo {
-                (original_head, squashed_head, original_commit, squashed_commit)
-            } else {
-                (squashed_head, original_head, squashed_commit, original_commit)
-            };
-            super::rewrite::restore_squash(repo, branch, from_head, to_head, redo)?;
-            Ok(OpOutcome {
-                rewritten_commit: Some((from_commit.clone(), to_commit.clone())),
-                ..OpOutcome::undo_redo(Some(act), redo)
-            })
         }
         UndoAction::DropStash(ref backup) => {
             if redo {
