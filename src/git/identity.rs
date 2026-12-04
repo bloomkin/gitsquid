@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::config::Profile;
 
-use super::{git_read, git_write, run_cmd, sanitize_git_env};
+use super::{git_cli, git_read, git_write, run_cmd};
 
 const IDENTITY_FILE: &str = "gitsquid-identity.config";
 
@@ -311,8 +311,7 @@ pub fn clone_with_identity(
     destination: &str,
     profile: &Profile,
 ) -> Result<(String, Result<(), String>), String> {
-    let mut cmd = std::process::Command::new("git");
-    sanitize_git_env(&mut cmd);
+    let mut cmd = git_cli();
     if let Some(command) = ssh_command(profile) {
         cmd.env("GIT_SSH_COMMAND", command);
     }

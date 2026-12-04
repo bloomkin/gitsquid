@@ -1,4 +1,4 @@
-use std::process::Command;
+use super::{git_cli, tool_command};
 
 pub struct SigningKey {
     pub fingerprint: String,
@@ -6,7 +6,7 @@ pub struct SigningKey {
 }
 
 pub fn list_keys() -> Result<Vec<SigningKey>, String> {
-    let program = Command::new("git")
+    let program = git_cli()
         .args(["config", "--global", "--includes", "--get-regexp", r"^gpg\.(openpgp\.)?program$"])
         .output()
         .ok()
@@ -17,20 +17,7 @@ pub fn list_keys() -> Result<Vec<SigningKey>, String> {
                 .find_map(|line| line.split_once(' ').map(|(_, program)| program.to_owned()))
         })
         .unwrap_or_else(|| "gpg".into());
-    let mut command = Command::new(&program);
-    #[cfg(target_os = "macos")]
-    {
-        use std::{env, path::PathBuf};
-
-        // Finder launches may omit Homebrew's binary directories from PATH.
-        let inherited_path = env::var_os("PATH");
-        let homebrew_paths = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
-        let paths = inherited_path.as_ref().into_iter().flat_map(env::split_paths);
-        let path = env::join_paths(paths.chain(homebrew_paths))
-            .map_err(|error| format!("Could not build GPG search path: {error}"))?;
-        command.env("PATH", path);
-    }
-    let output = command
+    let output = tool_command(&program)
         .args(["--batch", "--no-tty", "--with-colons", "--with-fingerprint", "--list-secret-keys"])
         .output()
         .map_err(|error| format!("Could not run GPG ({program}): {error}"))?;

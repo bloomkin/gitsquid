@@ -341,19 +341,36 @@ pub enum UndoAction {
     ChangeStash(Box<stash::StashChange>),
 }
 
-fn sanitize_git_env(cmd: &mut Command) {
+fn tool_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    if cfg!(target_os = "macos") {
+        use std::{env, path::PathBuf};
+
+        // Apps launched from Finder may omit Homebrew's binary directories.
+        let inherited_path = env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+        let homebrew_paths = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+        let paths = env::split_paths(&inherited_path).chain(homebrew_paths);
+        if let Ok(path) = env::join_paths(paths) {
+            cmd.env("PATH", path);
+        }
+    }
+    cmd
+}
+
+fn git_cli() -> Command {
+    let mut cmd = tool_command("git");
     cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_CONFIG");
+    cmd
 }
 
 fn git_command(repo: &str) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = git_cli();
     cmd.arg("-C").arg(repo);
-    sanitize_git_env(&mut cmd);
     cmd
 }
 
