@@ -475,7 +475,8 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         }
         GitOpRequest::StashApply(sel) => run(&["stash", "apply", &sel]),
         GitOpRequest::StashDrop { selector, sha } => {
-            stash_change(repo, "drop", &selector, &sha)
+            let backup = super::stash::drop(repo, &selector, &sha)?;
+            Ok(OpOutcome::ok(Some(UndoAction::DropStash(backup))))
         }
         GitOpRequest::CreateTag {
             name,
@@ -589,6 +590,10 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
                 rewritten_commit: Some((from_commit.clone(), to_commit.clone())),
                 ..OpOutcome::undo_redo(Some(act), redo)
             })
+        }
+        UndoAction::DropStash(ref backup) => {
+            backup.restore(repo, redo)?;
+            Ok(OpOutcome::undo_redo(Some(act), redo))
         }
     }
 }
@@ -720,22 +725,36 @@ mod tests {
     }
 
     #[test]
-    fn stash_drop_refuses_a_selector_that_changed() {
+    fn stash_drop_undo_recovers_untracked_files_after_pruning() {
         let repo = TestRepo::with_author();
         repo.git(&["commit", "--allow-empty", "-m", "root"]);
         for value in ["first", "second"] {
             std::fs::write(Path::new(repo.path()).join("file"), value).unwrap();
             repo.git(&["stash", "push", "--include-untracked", "-m", value]);
         }
-        let drop_first = GitOpRequest::StashDrop {
+        let first = repo.oid("stash@{1}");
+        let second = repo.oid("stash@{0}");
+        let stale = GitOpRequest::StashDrop {
             selector: "stash@{0}".into(),
-            sha: repo.oid("stash@{1}"),
+            sha: first.clone(),
         };
-        assert!(execute_op(repo.path(), drop_first.clone()).is_err());
+        assert!(execute_op(repo.path(), stale).is_err());
         assert_eq!(repo.git(&["stash", "list"]).lines().count(), 2);
+        let undo = repo.run(GitOpRequest::StashDrop {
+            selector: "stash@{1}".into(),
+            sha: first.clone(),
+        }).undo.unwrap();
+        repo.git(&["gc", "--prune=now"]);
+        assert!(git_read(repo.path(), &["cat-file", "-e", &first]).is_err());
+        let redo = GitOpRequest::Redo(repo.run(GitOpRequest::Undo(undo)).undo.unwrap());
+        assert_eq!(repo.oid("stash@{0}"), first);
+        assert_eq!(repo.oid("stash@{1}"), second);
+        assert_eq!(repo.git(&["show", "stash@{0}^3:file"]), "first");
+        repo.git(&["stash", "store", "-m", "Intervening stash", &second]);
+        assert!(execute_op(repo.path(), redo.clone()).is_err());
         repo.git(&["stash", "drop", "stash@{0}"]);
-        repo.run(drop_first);
-        assert!(repo.git(&["stash", "list"]).is_empty());
+        repo.run(redo);
+        assert_eq!(repo.git(&["stash", "list", "--format=%H"]), second);
     }
 
     #[test]

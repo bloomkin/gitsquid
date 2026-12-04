@@ -4,6 +4,7 @@ pub mod identity;
 pub mod ops;
 pub mod repo;
 mod rewrite;
+mod stash;
 pub mod signing;
 #[cfg(test)]
 pub mod test_repo;
@@ -308,6 +309,7 @@ pub enum UndoAction {
         original_commit: String,
         squashed_commit: String,
     },
+    DropStash(stash::DroppedStash),
 }
 
 fn sanitize_git_env(cmd: &mut Command) {
