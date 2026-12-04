@@ -481,14 +481,21 @@ fn worktree_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
     let mut wt_items = Vec::new();
     for wt in &repo.worktrees {
         let dir_name = repo_display_name(&wt.path);
-        let branch_lbl = wt.branch.as_deref().unwrap_or("detached");
+        let branch_lbl = if wt.available {
+            wt.branch.as_deref().unwrap_or("detached")
+        } else {
+            "Unavailable"
+        };
         let open_path = wt.path.clone();
         let ctx_path = wt.path.clone();
         let is_main = wt.is_main;
+        let available = wt.available;
         wt_items.push(
             sidebar_row(theme, format!("wt-{}", wt.path), 18.0)
                 .on_double_press(move |s: &mut AppState| {
-                    s.add_and_open_repo(&open_path);
+                    if available {
+                        s.add_and_open_repo(&open_path);
+                    }
                 })
                 .on_secondary_press(move |s: &mut AppState, p, _| {
                     s.context_menu = Some(ContextMenuState {

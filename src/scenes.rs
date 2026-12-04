@@ -211,11 +211,13 @@ pub(super) fn fixture_state(with_wip: bool, bind_profile: bool) -> AppState {
                 path: "/repos/papertrail-notes".into(),
                 branch: Some("staging".into()),
                 is_main: true,
+                ..WorktreeEntry::default()
             },
             WorktreeEntry {
                 path: "/repos/papertrail-notes-hotfix".into(),
                 branch: Some("hotfix/import".into()),
                 is_main: false,
+                ..WorktreeEntry::default()
             },
         ],
         submodules: vec![SubmoduleEntry {

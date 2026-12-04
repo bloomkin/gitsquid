@@ -436,7 +436,7 @@ fn snapshot_bytes(repo: &RepoData) -> usize {
         + allocation(&repo.remotes)
         + repo.remotes.iter().map(|r| strings([&r.name, &r.url])).sum::<usize>()
         + allocation(&repo.worktrees)
-        + repo.worktrees.iter().map(|w| w.path.capacity() + optional(&w.branch)).sum::<usize>()
+        + repo.worktrees.iter().map(|w| w.path.capacity() + optional(&w.branch) + optional(&w.head_sha)).sum::<usize>()
         + allocation(&repo.submodules)
         + repo.submodules.iter().map(|s| s.path.capacity()).sum::<usize>()
 }
@@ -1377,6 +1377,7 @@ impl AppState {
         let fingerprint = repo.change_fingerprint;
         let has_remotes = !repo.remotes.is_empty();
         let sidebar_loaded = repo.sidebar_loaded;
+        let worktrees = repo.worktrees.clone();
         self.repo = Some(repo);
         self.repo_loading = false;
         self.load_gen += 1;
@@ -1395,6 +1396,7 @@ impl AppState {
                 fingerprint,
                 has_remotes,
                 sidebar_loaded,
+                worktrees,
             });
         }
         self.ensure_profile_for_active_repo();
@@ -1441,6 +1443,21 @@ impl AppState {
             return;
         }
         self.open_repo_path(top);
+    }
+
+    pub fn open_worktree_wip(&mut self, path: &str) {
+        let path = canonical_repo_path(path);
+        if !Path::new(&path).join(".git").exists() {
+            self.notify(format!("Worktree is unavailable: {path}"), true);
+            return;
+        }
+        self.open_repo_path(path);
+        self.close_file_history();
+        self.close_diff();
+        if !self.repo_loading && self.repo.as_ref().is_some_and(|repo| repo.total_wip_changes() == 0) {
+            self.request_load_active_repo();
+        }
+        self.select_commit("__wip__".into());
     }
 
     fn open_repo_path(&mut self, top: String) {
@@ -1975,6 +1992,14 @@ impl AppState {
     pub fn on_repo_sidebar_loaded(&mut self, epoch: u64, sidebar: crate::git::repo::RepoSidebar) {
         if epoch == self.load_gen && let Some(repo) = &mut self.repo {
             sidebar.apply(repo);
+            self.graph_version += 1;
+        }
+    }
+
+    pub fn on_worktree_statuses_loaded(&mut self, epoch: u64, worktrees: Vec<crate::git::WorktreeEntry>) {
+        if epoch == self.load_gen && let Some(repo) = &mut self.repo {
+            crate::git::repo::apply_worktree_statuses(repo, worktrees);
+            self.graph_version += 1;
         }
     }
 
@@ -2255,6 +2280,9 @@ impl AppState {
         let matches = self.repo.as_ref().filter(|_| !q.is_empty()).map(|repo| {
             repo.graph.rows.iter().enumerate().filter_map(|(row, graph)| {
                 let c = repo.commits.get(graph.commit_idx)?;
+                if c.linked_worktree_path().is_some() {
+                    return None;
+                }
                 let is_match = c.subject.to_lowercase().contains(&q)
                     || c.body.to_lowercase().contains(&q)
                     || c.author_name.to_lowercase().contains(&q)
@@ -2311,7 +2339,15 @@ impl AppState {
             rows.iter().position(|row| repo.commits[row.commit_idx].sha == sha)
         });
         let next = current.map_or(0, |row| row.saturating_add_signed(delta).min(rows.len() - 1));
-        self.jump_to_graph_row(next, tx);
+        let selectable = |&row: &usize| repo.commits[rows[row].commit_idx].linked_worktree_path().is_none();
+        let target = if delta < 0 && current.is_some() {
+            (0..=next).rev().find(selectable)
+        } else {
+            (next..rows.len()).find(selectable)
+        };
+        if let Some(target) = target {
+            self.jump_to_graph_row(target, tx);
+        }
     }
 
     fn history_limit(&self) -> usize {
@@ -2332,7 +2368,16 @@ impl AppState {
                 repo: repo.path.clone(), max_commits, epoch: self.load_gen,
             }).is_ok();
         }
-        self.jump_to_graph_row(if bottom { repo.graph.rows.len() - 1 } else { 0 }, tx);
+        let target = if bottom {
+            Some(repo.graph.rows.len() - 1)
+        } else {
+            repo.graph.rows.iter().position(|row| {
+                repo.commits[row.commit_idx].linked_worktree_path().is_none()
+            })
+        };
+        if let Some(target) = target {
+            self.jump_to_graph_row(target, tx);
+        }
     }
 
     pub fn on_history_extended(

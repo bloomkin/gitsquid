@@ -181,7 +181,7 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
     for (commit_idx, c) in commits
         .iter()
         .enumerate()
-        .filter(|(_, c)| c.stash_index.is_none())
+        .filter(|(_, c)| !c.is_graph_attachment())
     {
         let matching = find_active_lane(&active, &c.sha);
         let (node_lane, node_color) = matching.unwrap_or_else(|| {
@@ -211,54 +211,50 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
             }
         }
 
-        // The loader places stashes immediately above their base commit.
-        // Insert them once that commit has a lane, without touching lane allocation.
+        // Stashes and linked WIP rows sit above their base without claiming a history lane.
         if rows.len() < commit_idx {
             let mut tracks = pass_through.clone();
-            tracks.extend(
-                top_links
-                    .iter()
-                    .map(|seg| (seg.from_lane, seg.color, seg.dashed)),
-            );
-            let (stash_lane, stash_color) = if matching.is_none() {
-                (node_lane, node_color)
-            } else {
-                let lane = (node_lane + 1..active.len())
-                    .find(|&lane| active[lane].is_none())
-                    .unwrap_or(active.len());
-                (lane, node_color % 7 + 1)
-            };
-            max_lanes = max_lanes.max(stash_lane + 1);
-            let dashed = stash_lane != node_lane;
-            let stash_link = LaneSegment {
-                from_lane: stash_lane,
-                to_lane: stash_lane,
-                color: stash_color,
-                dashed,
-            };
-            let mut first_link = Some(stash_link);
-            for stash_idx in rows.len()..commit_idx {
-                let bottom_link = first_link.take();
+            tracks.extend(top_links.iter().map(|seg| (seg.from_lane, seg.color, seg.dashed)));
+            let mut free_lanes = (node_lane + 1..)
+                .filter(|&lane| active.get(lane).is_none_or(Option::is_none));
+            let mut color = node_color;
+            let mut stash_lane = None;
+            for (index, attachment) in commits.iter().enumerate().take(commit_idx).skip(rows.len()) {
+                let stash = attachment.stash_index.is_some();
+                let new_link = !stash || stash_lane.is_none();
+                let (lane, lane_color) = if stash {
+                    *stash_lane.get_or_insert_with(|| {
+                        if matching.is_none() {
+                            (node_lane, node_color)
+                        } else {
+                            color = color % 7 + 1;
+                            (free_lanes.next().unwrap(), color)
+                        }
+                    })
+                } else {
+                    color = color % 7 + 1;
+                    (free_lanes.next().unwrap(), color)
+                };
+                max_lanes = max_lanes.max(lane + 1);
+                let dashed = lane != node_lane;
+                let link = LaneSegment { from_lane: lane, to_lane: lane, color: lane_color, dashed };
                 rows.push(GraphRow {
-                    commit_idx: stash_idx,
-                    node_lane: stash_lane,
-                    node_color: stash_color,
-                    node_kind: GraphNodeKind::Stash,
+                    commit_idx: index,
+                    node_lane: lane,
+                    node_color: lane_color,
+                    node_kind: if stash { GraphNodeKind::Stash } else { GraphNodeKind::Wip },
                     initials: String::new(),
                     containing_ref: None,
                     pass_through: tracks.clone(),
                     top_links: Vec::new(),
-                    bottom_links: bottom_link.into_iter().collect(),
+                    bottom_links: new_link.then_some(link).into_iter().collect(),
                     time_bucket: None,
                 });
-                if bottom_link.is_some() {
-                    tracks.push((stash_lane, stash_color, dashed));
+                if new_link {
+                    tracks.push((lane, lane_color, dashed));
+                    top_links.push(LaneSegment { to_lane: node_lane, ..link });
                 }
             }
-            top_links.push(LaneSegment {
-                to_lane: node_lane,
-                ..stash_link
-            });
         }
 
         // Clear slots terminating at this commit.

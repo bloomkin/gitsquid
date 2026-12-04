@@ -57,6 +57,32 @@ pub struct Commit {
     pub stash_index: Option<usize>,
 }
 
+pub(crate) fn file_change_counts<'a>(files: impl IntoIterator<Item = &'a FileChange>) -> [usize; 4] {
+    let mut counts = [0; 4];
+    for file in files {
+        let index = match file.status {
+            FileStatus::Added | FileStatus::Untracked => 0,
+            FileStatus::Modified | FileStatus::Conflicted => 1,
+            FileStatus::Deleted => 2,
+            FileStatus::Renamed | FileStatus::Copied => 3,
+        };
+        counts[index] += 1;
+    }
+    counts
+}
+
+const LINKED_WIP_PREFIX: &str = "__worktree_wip__:";
+
+impl Commit {
+    pub fn linked_worktree_path(&self) -> Option<&str> {
+        self.sha.strip_prefix(LINKED_WIP_PREFIX)
+    }
+
+    pub(super) fn is_graph_attachment(&self) -> bool {
+        self.stash_index.is_some() || self.linked_worktree_path().is_some()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CommitMetadata {
     pub message: String,
@@ -135,11 +161,14 @@ impl StashEntry {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorktreeEntry {
     pub path: String,
     pub branch: Option<String>,
     pub is_main: bool,
+    pub head_sha: Option<String>,
+    pub available: bool,
+    pub changes: Option<[usize; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +238,16 @@ pub struct RepoData {
 }
 
 impl RepoData {
+    pub fn branch_worktree(&self, reference: &RefInfo) -> Option<&WorktreeEntry> {
+        if reference.kind != RefKind::LocalBranch || reference.is_head {
+            return None;
+        }
+        self.worktrees.iter().find(|tree| {
+            tree.available && tree.branch.as_deref() == Some(reference.name.as_str())
+                && tree.head_sha.as_deref() == Some(reference.target_sha.as_str())
+        })
+    }
+
     pub fn first_parent_range(&self, a: &str, b: &str) -> Option<CommitRange> {
         if a == b {
             return None;
@@ -480,6 +519,7 @@ pub enum GitJob {
         fingerprint: u64,
         has_remotes: bool,
         sidebar_loaded: bool,
+        worktrees: Vec<WorktreeEntry>,
     },
     LoadSidebar { repo: String, epoch: u64 },
     ExtendHistory { repo: String, max_commits: usize, epoch: u64 },
@@ -749,7 +789,8 @@ struct WatchedRepo {
     epoch: u64,
     fingerprint: u64,
     has_remotes: bool,
-    worktrees: Vec<String>,
+    worktrees: Vec<WorktreeEntry>,
+    last_worktree_scan: std::time::Instant,
     last_fetch: std::time::Instant,
 }
 
@@ -757,13 +798,16 @@ impl WatchedRepo {
     fn new(repo: String, max_commits: usize, epoch: u64, fingerprint: u64, has_remotes: bool) -> Self {
         Self {
             repo, max_commits, epoch, fingerprint, has_remotes,
-            profile: None, worktrees: Vec::new(), last_fetch: std::time::Instant::now(),
+            profile: None, worktrees: Vec::new(),
+            last_worktree_scan: std::time::Instant::now(), last_fetch: std::time::Instant::now(),
         }
     }
 
     fn observe(&mut self, data: &RepoData) {
         self.fingerprint = data.change_fingerprint;
         self.has_remotes = !data.remotes.is_empty();
+        self.worktrees.clone_from(&data.worktrees);
+        self.last_worktree_scan = std::time::Instant::now();
     }
 }
 
@@ -860,6 +904,18 @@ fn refresh_watch(handle: &AppHandle<AppState>, watch: &mut WatchedRepo, visible:
         }
         let epoch = watch.epoch;
         handle.update(move |s, _| s.on_repo_loaded(epoch, res));
+    } else if watch.worktrees.len() > 1
+        && watch.last_worktree_scan.elapsed() >= std::time::Duration::from_secs(3)
+        && visible.load(Ordering::Acquire)
+    {
+        watch.last_worktree_scan = std::time::Instant::now();
+        if let Ok(worktrees) = repo::load_worktree_statuses(&watch.repo)
+            && worktrees != watch.worktrees
+        {
+            watch.worktrees.clone_from(&worktrees);
+            let epoch = watch.epoch;
+            handle.update(move |s, _| s.on_worktree_statuses_loaded(epoch, worktrees));
+        }
     }
 }
 
@@ -914,7 +970,8 @@ fn publish_repo(
 
 fn publish_sidebar(handle: &AppHandle<AppState>, watch: &mut WatchedRepo) {
     let sidebar = repo::RepoSidebar::load(&watch.repo);
-    watch.worktrees = sidebar.worktree_paths().map(crate::config::canonical_repo_path).collect();
+    watch.worktrees = sidebar.worktrees().to_vec();
+    watch.last_worktree_scan = std::time::Instant::now();
     let epoch = watch.epoch;
     handle.update(move |s, _| s.on_repo_sidebar_loaded(epoch, sidebar));
 }
@@ -931,18 +988,17 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
             {
                 watch.max_commits = max_commits;
                 watch.observe(data);
-                watch.worktrees = data.worktrees.iter()
-                    .map(|w| crate::config::canonical_repo_path(&w.path)).collect();
             }
             handle.update(move |s, tx| s.on_history_extended(epoch, max_commits, result, tx));
         }
         GitJob::WatchCachedRepo {
-            repo, max_commits, epoch, fingerprint, has_remotes, sidebar_loaded,
+            repo, max_commits, epoch, fingerprint, has_remotes, sidebar_loaded, worktrees,
         } => {
             if repo::compute_change_fingerprint(&repo) != fingerprint {
                 *watched = publish_repo(handle, &repo, max_commits, epoch);
             } else {
                 let mut watch = WatchedRepo::new(repo, max_commits, epoch, fingerprint, has_remotes);
+                watch.worktrees = worktrees;
                 if !sidebar_loaded {
                     publish_sidebar(handle, &mut watch);
                 }
@@ -961,7 +1017,8 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
         }
         GitJob::ResolveIdentity { repo, epoch, check } => {
             if let Some(watch) = watched.as_mut().filter(|watch| watch.repo == repo && watch.epoch == epoch) {
-                let paths = std::mem::take(&mut watch.worktrees);
+                let paths: Vec<_> = watch.worktrees.iter()
+                    .map(|tree| crate::config::canonical_repo_path(&tree.path)).collect();
                 let result = check.resolve_with_worktrees(&repo, Some(&paths));
                 handle.update(move |s, _| s.on_identity_resolved(repo, epoch, check.revision, result));
             }

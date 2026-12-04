@@ -14,7 +14,7 @@ use rune::{Color, Cursor, Cx, Drag, El, Phase, Transition, Tx, col, el, row};
 use rune_kit::root;
 
 use crate::config::default_sidebar_width;
-use crate::git::{FileChange, FileStatus, GitOpRequest, RefInfo, RefKind};
+use crate::git::{GitOpRequest, RefInfo, RefKind, file_change_counts};
 use crate::state::{
     ActiveDivider, AppState, BusyOp, CenterView, ContextMenuState, ContextTarget, DEFAULT_INSPECTOR_WIDTH,
     MAX_INSPECTOR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_INSPECTOR_WIDTH, MIN_SIDEBAR_WIDTH,
@@ -74,20 +74,6 @@ fn stage_file_button(
         });
     }
     (button, loading)
-}
-
-fn file_change_counts<'a>(files: impl IntoIterator<Item = &'a FileChange>) -> [usize; 4] {
-    let mut counts = [0; 4];
-    for file in files {
-        let index = match file.status {
-            FileStatus::Added | FileStatus::Untracked => 0,
-            FileStatus::Modified | FileStatus::Conflicted => 1,
-            FileStatus::Deleted => 2,
-            FileStatus::Renamed | FileStatus::Copied => 3,
-        };
-        counts[index] += 1;
-    }
-    counts
 }
 
 fn segmented_bar(bar: El, separator: Option<Color>, items: impl IntoIterator<Item = El>) -> El {

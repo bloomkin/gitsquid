@@ -7,7 +7,7 @@ use super::graph::compute_graph;
 use super::{
     BlameCommit, BlameLine, BlamedFile, Commit, DiffTarget, FileChange, FileRevision, FileStatus, RefInfo, RefKind,
     RemoteEntry, RepoData, StashEntry,
-    SubmoduleEntry, SubmoduleState, WorktreeEntry, git_read, take_fields,
+    SubmoduleEntry, SubmoduleState, WorktreeEntry, LINKED_WIP_PREFIX, file_change_counts, git_read, take_fields,
 };
 
 const MAX_FILE_VIEW_BYTES: usize = 2 * 1024 * 1024;
@@ -27,16 +27,21 @@ pub(super) fn load_repo_graph(repo: &str, max_commits: usize) -> Result<RepoData
         let refs = scope.spawn(|| read_refs(repo, REF_DETAILS));
         let stashes = scope.spawn(|| load_stashes(repo));
         let remotes = scope.spawn(|| load_remotes(repo));
+        let worktrees = scope.spawn(|| worktree_list(repo).unwrap_or_default());
         let status = read_status(repo)?;
         let mut data = RepoData { path: repo.into(), ..Default::default() };
         load_status_into(&status, &mut data);
         data.stashes = stashes.join().unwrap();
         data.remotes = remotes.join().unwrap();
-        let mut commits = load_commits(repo, max_commits.saturating_add(1), data.head_sha.is_some(), &data.stashes)?;
+        let worktrees = worktrees.join().unwrap();
+        data.worktrees = parse_worktrees(&worktrees);
+        let mut commits = load_commits(
+            repo, max_commits.saturating_add(1), data.head_sha.is_some(), &data.stashes, &data.worktrees,
+        )?;
         data.has_more_commits = commits.len() > max_commits;
         commits.truncate(max_commits);
         let refs = refs.join().unwrap();
-        data.change_fingerprint = change_fingerprint(repo, Some(&status), &refs);
+        data.change_fingerprint = change_fingerprint(repo, Some(&status), &refs, &worktrees);
         data.refs = parse_refs(&refs, data.head_branch.as_deref());
         Ok::<_, String>((data, commits))
     })?;
@@ -121,7 +126,9 @@ pub fn fingerprint_while(repo: &str, active: impl Fn() -> bool) -> Option<u64> {
     if !active() {
         return None;
     }
-    Some(change_fingerprint(repo, status.as_deref(), &read_refs(repo, REF_IDS)))
+    Some(change_fingerprint(
+        repo, status.as_deref(), &read_refs(repo, REF_IDS), &worktree_list(repo).unwrap_or_default(),
+    ))
 }
 
 fn read_status(repo: &str) -> Result<String, String> {
@@ -137,11 +144,12 @@ fn read_status(repo: &str) -> Result<String, String> {
     )
 }
 
-fn change_fingerprint(repo: &str, status: Option<&str>, refs: &str) -> u64 {
+fn change_fingerprint(repo: &str, status: Option<&str>, refs: &str, worktrees: &str) -> u64 {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
 
     let mut h = DefaultHasher::new();
+    worktrees.hash(&mut h);
     if let Some(status) = status {
         status.hash(&mut h);
         for entry in status_entries(status) {
@@ -240,21 +248,61 @@ pub(crate) struct RepoSidebar {
 impl RepoSidebar {
     pub(super) fn load(repo: &str) -> Self {
         std::thread::scope(|scope| {
-            let worktrees = scope.spawn(|| load_worktrees(repo));
+            let worktrees = scope.spawn(|| load_worktree_statuses(repo).unwrap_or_default());
             let submodules = load_submodules(repo);
             Self { worktrees: worktrees.join().unwrap(), submodules }
         })
     }
 
-    pub(super) fn worktree_paths(&self) -> impl Iterator<Item = &str> {
-        self.worktrees.iter().map(|tree| tree.path.as_str())
+    pub(super) fn worktrees(&self) -> &[WorktreeEntry] {
+        &self.worktrees
     }
 
     pub(crate) fn apply(self, data: &mut RepoData) {
-        data.worktrees = self.worktrees;
+        apply_worktree_statuses(data, self.worktrees);
         data.submodules = self.submodules;
         data.sidebar_loaded = true;
     }
+}
+
+pub(crate) fn apply_worktree_statuses(data: &mut RepoData, worktrees: Vec<WorktreeEntry>) {
+    if data.worktrees == worktrees {
+        return;
+    }
+    let mut rows_by_head: HashMap<&str, Vec<Commit>> = HashMap::new();
+    for tree in &worktrees {
+        let (Some(head), Some(changes)) = (&tree.head_sha, tree.changes) else { continue };
+        if changes == [0; 4] {
+            continue;
+        }
+        rows_by_head.entry(head).or_default().push(Commit {
+            sha: format!("{LINKED_WIP_PREFIX}{}", tree.path),
+            short_sha: "WIP".into(),
+            parents: vec![head.clone()],
+            author_name: String::new(),
+            author_email: String::new(),
+            timestamp: 0,
+            subject: "// WIP".into(),
+            body: String::new(),
+            is_wip: true,
+            stash_index: None,
+        });
+    }
+    if !rows_by_head.is_empty() || data.commits.iter().any(|c| c.linked_worktree_path().is_some()) {
+        let mut commits = Vec::with_capacity(data.commits.len());
+        for commit in std::mem::take(&mut data.commits) {
+            if commit.linked_worktree_path().is_some() {
+                continue;
+            }
+            if let Some(rows) = rows_by_head.remove(commit.sha.as_str()) {
+                commits.extend(rows);
+            }
+            commits.push(commit);
+        }
+        data.graph = compute_graph(&commits, &data.refs, now_secs());
+        data.commits = commits;
+    }
+    data.worktrees = worktrees;
 }
 
 fn push_xy_status(xy: &str, path: &str, old_path: Option<&str>, data: &mut RepoData) {
@@ -381,6 +429,7 @@ fn load_commits(
     max_commits: usize,
     has_head: bool,
     stashes: &[StashEntry],
+    worktrees: &[WorktreeEntry],
 ) -> Result<Vec<Commit>, String> {
     let limit = format!("-n{max_commits}");
     let mut args = vec![
@@ -406,6 +455,11 @@ fn load_commits(
             .iter()
             .map(|stash| stash.parent_sha.as_str())
             .filter(|sha| !sha.is_empty() && bases.insert(*sha)),
+    );
+    args.extend(
+        worktrees.iter().filter(|tree| tree.available && tree.branch.is_none())
+            .filter_map(|tree| tree.head_sha.as_deref())
+            .filter(|sha| bases.insert(*sha)),
     );
     args.push("--");
     let out = git_read(repo, &args)?;
@@ -469,13 +523,47 @@ pub(super) fn worktree_records(output: &str) -> impl Iterator<Item = (&str, impl
     })
 }
 
-fn load_worktrees(repo: &str) -> Vec<WorktreeEntry> {
-    let output = worktree_list(repo).unwrap_or_default();
-    worktree_records(&output).enumerate().map(|(index, (path, mut fields))| {
-        let branch = fields.find_map(|field| field.strip_prefix("branch "))
-            .map(|branch| branch.strip_prefix("refs/heads/").unwrap_or(branch).into());
-        WorktreeEntry { path: path.into(), branch, is_main: index == 0 }
+fn parse_worktrees(output: &str) -> Vec<WorktreeEntry> {
+    worktree_records(output).enumerate().map(|(index, (path, fields))| {
+        let mut tree = WorktreeEntry {
+            path: path.into(), is_main: index == 0,
+            available: Path::new(path).join(".git").exists(),
+            ..WorktreeEntry::default()
+        };
+        for field in fields {
+            if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+                tree.branch = Some(branch.into());
+            } else if let Some(head) = field.strip_prefix("HEAD ")
+                && !head.bytes().all(|byte| byte == b'0')
+            {
+                tree.head_sha = Some(head.into());
+            } else if field == "bare" || field == "prunable" || field.starts_with("prunable ") {
+                tree.available = false;
+            }
+        }
+        tree
     }).collect()
+}
+
+pub(super) fn load_worktree_statuses(repo: &str) -> Result<Vec<WorktreeEntry>, String> {
+    let path = crate::config::canonical_repo_path(repo);
+    let mut trees = parse_worktrees(&worktree_list(repo)?);
+    for tree in &mut trees {
+        if !tree.available || crate::config::canonical_repo_path(&tree.path) == path {
+            continue;
+        }
+        match read_status(&tree.path) {
+            Ok(status) => {
+                let mut data = RepoData::default();
+                load_status_into(&status, &mut data);
+                tree.branch = data.head_branch;
+                tree.head_sha = data.head_sha;
+                tree.changes = Some(file_change_counts(data.staged.iter().chain(&data.unstaged)));
+            }
+            Err(_) => tree.available = false,
+        }
+    }
+    Ok(trees)
 }
 
 fn load_submodules(repo: &str) -> Vec<SubmoduleEntry> {
@@ -763,6 +851,69 @@ mod tests {
                 first.as_str(),
                 root.as_str()
             ])
+        );
+    }
+
+    #[test]
+    fn linked_worktree_rows_share_a_base_without_sharing_a_lane() {
+        use crate::git::graph::GraphNodeKind;
+        use crate::git::test_repo::git_at;
+
+        let fixture = TestRepo::with_author();
+        let trees = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let first = trees.path().join("first tree");
+        let second = trees.path().join("second");
+        let detached = trees.path().join("detached");
+        fixture.git(&["commit", "--allow-empty", "-m", "base"]);
+        let base = fixture.oid("HEAD");
+        fixture.git(&["commit", "--allow-empty", "-m", "main"]);
+        fixture.git(&["worktree", "add", "-b", "first", first.to_str().unwrap(), &base]);
+        fixture.git(&["worktree", "add", "-b", "second", second.to_str().unwrap(), &base]);
+        fixture.git(&["worktree", "add", "--detach", detached.to_str().unwrap(), &base]);
+        git_at(&detached, &["commit", "--allow-empty", "-m", "detached tip"]);
+        let detached_head = git_at(&detached, &["rev-parse", "HEAD"]);
+        for tree in [&first, &second, &detached] {
+            std::fs::write(tree.join("change.txt"), "added").unwrap();
+        }
+        git_at(&first, &["add", "change.txt"]);
+
+        let history = load_repo_graph(fixture.path(), 50).unwrap();
+        assert_eq!(history.change_fingerprint, compute_change_fingerprint(fixture.path()));
+        let mut repo = load_repo(fixture.path(), 50).unwrap();
+        let locate = |repo: &RepoData, sha: &str| {
+            repo.graph.rows.iter().position(|row| repo.commits[row.commit_idx].sha == sha).unwrap()
+        };
+        let row = locate(&repo, &base);
+        let [first_wip, second_wip, at_base] = &repo.graph.rows[row - 2..=row] else { unreachable!() };
+        assert_eq!(first_wip.node_kind, GraphNodeKind::Wip);
+        assert_eq!(second_wip.node_kind, GraphNodeKind::Wip);
+        assert_ne!(first_wip.node_lane, second_wip.node_lane);
+        for wip in [first_wip, second_wip] {
+            assert_ne!(wip.node_lane, at_base.node_lane);
+            assert!(at_base.top_links.iter().any(|link| {
+                link.dashed && link.from_lane == wip.node_lane && link.to_lane == at_base.node_lane
+            }));
+        }
+        let detached_row = locate(&repo, &detached_head);
+        assert_eq!(
+            repo.commits[repo.graph.rows[detached_row - 1].commit_idx].linked_worktree_path(),
+            detached.to_str()
+        );
+        for sha in [&fixture.oid("HEAD"), &base, &detached_head] {
+            let before = &history.graph.rows[locate(&history, sha)];
+            let after = &repo.graph.rows[locate(&repo, sha)];
+            assert_eq!((before.node_lane, before.node_color), (after.node_lane, after.node_color));
+        }
+
+        let first_id = format!("{LINKED_WIP_PREFIX}{}", first.display());
+        let second_id = format!("{LINKED_WIP_PREFIX}{}", second.display());
+        std::fs::remove_file(second.join("change.txt")).unwrap();
+        apply_worktree_statuses(&mut repo, load_worktree_statuses(fixture.path()).unwrap());
+        assert!(repo.commit_by_sha(&first_id).is_some());
+        assert!(repo.commit_by_sha(&second_id).is_none());
+        assert_eq!(repo.worktrees.iter().find(|tree| tree.path == first.to_str().unwrap()).unwrap().changes, Some([1, 0, 0, 0]));
+        assert_eq!(
+            load_repo(first.to_str().unwrap(), 50).unwrap().total_wip_changes(), 1
         );
     }
 

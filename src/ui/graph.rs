@@ -9,14 +9,14 @@ use rune::{
 use rune_kit::{Placement, ScrollBar, TextInput, popover};
 
 use crate::git::graph::{GraphNodeKind, GraphRow};
-use crate::git::{BranchDrop, Commit, GitOpRequest, RefInfo, RefKind, RepoData, ResetMode};
+use crate::git::{BranchDrop, Commit, GitOpRequest, RefInfo, RefKind, RepoData, ResetMode, WorktreeEntry};
 use crate::state::{
     AppState, CenterView, ContextMenuState, ContextTarget, GraphBranchDrag, GraphDropTarget, ModalState,
 };
 
 use super::theme::{
     ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_CHECK, ICON_CLOSE, ICON_LAPTOP, ICON_MINUS, ICON_PENCIL,
-    ICON_PLUS, ICON_REMOTE, ICON_SEARCH, ICON_STASH, ICON_TAG, Theme, ui_font, ui_text,
+    ICON_PLUS, ICON_REMOTE, ICON_SEARCH, ICON_STASH, ICON_TAG, ICON_WORKTREE, Theme, ui_font, ui_text,
 };
 
 const ROW_H: f32 = 30.0;
@@ -257,7 +257,8 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
         return None;
     }
     let sha = s.graph_ref_hover.as_deref()?;
-    let refs = indexed_refs(s.repo.as_ref()?, sha);
+    let repo = s.repo.as_ref()?;
+    let refs = indexed_refs(repo, sha);
     let primary = refs.clone().min_by_key(|r| ref_priority(r))?;
     let (remote, extra) = ref_label_overflow(primary, refs.clone());
     if extra == 0 {
@@ -274,6 +275,7 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
         let is_primary = reference.full_name == primary.full_name;
         let fg = if is_primary { theme.graph.head_text } else { theme.graph.ref_text };
         let glyph = match reference.kind {
+            RefKind::LocalBranch if repo.branch_worktree(reference).is_some() => &ICON_WORKTREE,
             RefKind::LocalBranch => &ICON_LAPTOP,
             RefKind::RemoteBranch => &ICON_REMOTE,
             RefKind::Tag => &ICON_TAG,
@@ -437,7 +439,9 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 let avatar = s
                     .avatar_for_email(&c.author_email)
                     .filter(|img| img.is_ready());
-                let wip = c.is_wip.then(|| {
+                let linked_wip = c.linked_worktree_path()
+                    .and_then(|path| repo.worktrees.iter().find(|tree| tree.path == path));
+                let wip = (c.is_wip && linked_wip.is_none()).then(|| {
                     let counts = super::file_change_counts(repo.unstaged.iter().chain(&repo.staged));
                     (&s.tab.wip_inline_summary, counts)
                 });
@@ -449,7 +453,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 let drop_target = s.graph_branch_drag.as_ref().and_then(|drag| drag.target.as_ref())
                     .filter(|target| target.sha == c.sha);
                 let drop_label = drop_target.and_then(|target| target.label_key.as_deref());
-                let branch_cell = build_branch_cell(theme, gr, &c.sha, refs, ghost_ref, single_selected, drop_label);
+                let branch_cell = build_branch_cell(theme, gr, &c.sha, refs, ghost_ref, single_selected, drop_label, repo);
                 build_graph_row(
                     theme,
                     row_idx,
@@ -460,6 +464,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     selected,
                     avatar,
                     wip,
+                    linked_wip,
                     drop_target,
                 )
             },
@@ -601,6 +606,7 @@ fn build_graph_row(
     selected: bool,
     avatar: Option<&Image>,
     wip: Option<(&TextEdit, [usize; 4])>,
+    linked_wip: Option<&WorktreeEntry>,
     drop_target: Option<&GraphDropTarget>,
 ) -> El {
     let sha = c.sha.clone();
@@ -612,11 +618,18 @@ fn build_graph_row(
         .h(ROW_H)
         .hover_group()
         .fill(Color::TRANSPARENT)
-        .center_y()
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .center_y();
+    row_el = if let Some(tree) = linked_wip {
+        let path = tree.path.clone();
+        row_el.hit().cursor(Cursor::Pointer)
+            .label(format!("Open worktree {} (double-click)", tree.path))
+            .on_double_press(move |s: &mut AppState| s.open_worktree_wip(&path))
+    } else {
+        row_el.on_press_tx(move |s: &mut AppState, tx| {
             tx.blur();
             s.select_graph_commit(sha.clone(), tx.mods().shift);
-        });
+        })
+    };
 
     if is_real_commit {
         let sha_ctx = c.sha.clone();
@@ -664,7 +677,7 @@ fn build_graph_row(
     };
     let message = row().grow(1.0).min_w(0.0).h(ROW_H - 4.0)
         .pl(10.0).pr(right_pad).fill(msg_bg).hover(msg_hover).center_y();
-    let msg_cell = if let Some((edit, [added, modified, deleted, renamed])) = wip {
+    let msg_cell = if let Some((edit, counts)) = wip {
         let inline_w = (edit.text.chars().count() as f32 * 7.6 + 32.0).clamp(124.0, 560.0);
         let wip_input = TextInput::new(edit)
             .plain()
@@ -687,7 +700,7 @@ fn build_graph_row(
             .build(&theme.kit)
             .key("wip-inline-input");
 
-        let mut wip_row = message.gap(10.0)
+        let wip_row = message.gap(10.0)
             .child(
                 row()
                     .key("wip-inline-box")
@@ -712,35 +725,19 @@ fn build_graph_row(
                     })
                     .child(wip_input),
             );
-        if added > 0 {
-            wip_row = wip_row.child(wip_count_chip(
-                theme,
-                icon(&ICON_PLUS, 11.5).color(theme.green),
-                added,
-            ));
-        }
-        if modified > 0 {
-            wip_row = wip_row.child(wip_count_chip(
-                theme,
-                icon(&ICON_PENCIL, 11.0).color(theme.amber),
-                modified,
-            ));
-        }
-        if deleted > 0 {
-            wip_row = wip_row.child(wip_count_chip(
-                theme,
-                icon(&ICON_MINUS, 11.5).color(theme.red),
-                deleted,
-            ));
-        }
-        if renamed > 0 {
-            wip_row = wip_row.child(wip_count_chip(
-                theme,
-                ui_text("R", 11.5, 700.0, theme.blue),
-                renamed,
-            ));
-        }
-        wip_row.child(row().grow(1.0))
+        with_wip_counts(wip_row, theme, counts).child(row().grow(1.0))
+    } else if let Some(tree) = linked_wip {
+        let name = tree.branch.as_deref().unwrap_or_else(|| {
+            std::path::Path::new(&tree.path).file_name()
+                .and_then(|name| name.to_str()).unwrap_or(&tree.path)
+        });
+        with_wip_counts(
+            message.gap(10.0).child(ui_text("// WIP", 12.5, 400.0, theme.text_muted)),
+            theme,
+            tree.changes.unwrap_or_default(),
+        )
+        .child(ui_text(name, 12.0, 400.0, theme.graph.message_body).shrink().min_w(0.0).truncate())
+        .child(row().grow(1.0))
     } else {
         let subject_color = if selected { theme.text_emphasis } else { theme.graph.message_text };
         let cell = message.gap(8.0)
@@ -789,6 +786,18 @@ fn wip_count_chip(theme: &'static Theme, glyph: El, count: usize) -> El {
     row().gap(4.0).center_y().child(glyph).child(ui_text(count.to_string(), 12.0, 600.0, theme.graph.wip_chip))
 }
 
+fn with_wip_counts(row: El, theme: &'static Theme, counts: [usize; 4]) -> El {
+    let glyphs = [
+        icon(&ICON_PLUS, 11.5).color(theme.green),
+        icon(&ICON_PENCIL, 11.0).color(theme.amber),
+        icon(&ICON_MINUS, 11.5).color(theme.red),
+        ui_text("R", 11.5, 700.0, theme.blue),
+    ];
+    counts.into_iter().zip(glyphs).filter(|(count, _)| *count > 0)
+        .fold(row, |row, (count, glyph)| row.child(wip_count_chip(theme, glyph, count)))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_branch_cell<'a>(
     theme: &'static Theme,
     gr: &GraphRow,
@@ -797,6 +806,7 @@ fn build_branch_cell<'a>(
     ghost_ref: Option<&RefInfo>,
     single_selected: bool,
     drop_label: Option<&str>,
+    repo: &RepoData,
 ) -> (El, Option<Color>) {
     let base = row()
         .w(BRANCH_COL_W)
@@ -892,6 +902,7 @@ fn build_branch_cell<'a>(
         pill = pill.child(icon(&ICON_CHECK, REF_ICON_SIZE).color(theme.graph.head_mark));
     }
 
+    let ic = if repo.branch_worktree(primary).is_some() { &ICON_WORKTREE } else { ic };
     pill = pill
         .child(ref_label_text(primary, pill_fg).truncate())
         .child(icon(ic, REF_ICON_SIZE).color(pill_fg));
@@ -1042,7 +1053,12 @@ fn activate_branch_ref(s: &mut AppState, reference: &str) {
     };
     match target.kind {
         RefKind::LocalBranch if !target.is_head => {
-            s.dispatch_op(GitOpRequest::Checkout(target.name.clone()));
+            if let Some(tree) = repo.branch_worktree(target) {
+                let path = tree.path.clone();
+                s.add_and_open_repo(&path);
+            } else {
+                s.dispatch_op(GitOpRequest::Checkout(target.name.clone()));
+            }
         }
         RefKind::RemoteBranch => {
             let Some(upstream) = reference.strip_prefix("refs/remotes/") else {
