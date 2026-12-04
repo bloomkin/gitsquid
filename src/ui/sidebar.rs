@@ -666,7 +666,7 @@ fn section_header(theme: &Theme, section: &SidebarSection) -> El {
         );
 
     if let Some((akey, afn)) = spec.add {
-        r.hover_group_pointer().child(
+        r = r.hover_group_pointer().child(
             row()
                 .key(akey)
                 .size(24.0, 24.0)
@@ -680,10 +680,9 @@ fn section_header(theme: &Theme, section: &SidebarSection) -> El {
                 .label(format!("Add {}", spec.title.to_lowercase()))
                 .on_press(afn)
                 .child(icon(&ICON_PLUS, 12.0).color(theme.text)),
-        )
-    } else {
-        r.child(ui_text(section.count.to_string(), 11.5, 600.0, theme.text_muted))
+        );
     }
+    r.child(ui_text(section.count.to_string(), 11.5, 600.0, theme.text_muted))
 }
 
 fn toggle_folder(set: &mut HashSet<String>, key: &str) {
