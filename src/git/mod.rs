@@ -295,6 +295,7 @@ pub enum UndoAction {
     LocalRef(Box<ref_undo::LocalRefUndo>),
     MoveRef(Box<history::Change>),
     DropStash(stash::SavedStash),
+    ChangeStash(Box<stash::StashChange>),
 }
 
 fn sanitize_git_env(cmd: &mut Command) {

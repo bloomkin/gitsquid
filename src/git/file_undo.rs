@@ -410,16 +410,7 @@ fn worktree_root(repo: &str) -> Result<PathBuf, String> {
 }
 
 fn recorded(action: Result<Option<Arc<FileAction>>, String>) -> OpOutcome {
-    match action {
-        Ok(action) => OpOutcome {
-            undo: action.map(UndoAction::Files),
-            ..OpOutcome::default()
-        },
-        Err(reason) => OpOutcome {
-            undo_notice: Some(format!("Undo unavailable. {reason}")),
-            ..OpOutcome::default()
-        },
-    }
+    OpOutcome::recorded(action.map(|action| action.map(UndoAction::Files)))
 }
 
 pub(super) fn stage(repo: &str, path: Option<&str>, stage: bool) -> Result<OpOutcome, String> {

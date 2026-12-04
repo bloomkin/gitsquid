@@ -30,6 +30,16 @@ impl OpOutcome {
         let direction = if redo { UndoDirection::Redo } else { UndoDirection::Undo };
         Self { undo, undo_direction: Some(direction), ..Self::default() }
     }
+
+    pub(super) fn recorded(action: Result<Option<UndoAction>, String>) -> Self {
+        match action {
+            Ok(action) => Self::ok(action),
+            Err(reason) => Self {
+                undo_notice: Some(format!("Undo unavailable. {reason}")),
+                ..Self::default()
+            },
+        }
+    }
 }
 
 fn current_head_sha(repo: &str) -> String {
@@ -405,23 +415,12 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         GitOpRequest::StashSave {
             message,
             include_untracked,
-        } => {
-            let mut args = vec!["stash", "push"];
-            if include_untracked {
-                args.push("-u");
-            }
-            if !message.trim().is_empty() {
-                args.push("-m");
-                args.push(&message);
-            }
-            run(&args)
-        }
+        } => super::stash::save(repo, &message, include_untracked),
         GitOpRequest::StashPop { selector, sha } => {
-            stash_change(repo, "pop", &selector, &sha)
+            super::stash::apply(repo, &selector, &sha, true)
         }
         GitOpRequest::StashApply { selector, sha } => {
-            super::stash::entry_message(repo, &selector, &sha)?;
-            run(&["stash", "apply", &sha])
+            super::stash::apply(repo, &selector, &sha, false)
         }
         GitOpRequest::StashDrop { selector, sha } => {
             let backup = super::stash::drop(repo, &selector, &sha)?;
@@ -475,15 +474,6 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
     }
 }
 
-fn stash_change(repo: &str, action: &str, selector: &str, sha: &str) -> Result<OpOutcome, String> {
-    let unchanged = git_read(repo, &["rev-parse", "--verify", "--end-of-options", selector])
-        .is_ok_and(|out| out.trim() == sha);
-    if !unchanged {
-        return Err("The stash list changed. Select the stash again.".into());
-    }
-    git_write(repo, &["stash", action, selector]).map(|_| OpOutcome::default())
-}
-
 fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, String> {
     match act {
         UndoAction::Files(ref action) => {
@@ -504,6 +494,10 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
             } else {
                 backup.store(repo)?;
             }
+            Ok(OpOutcome::undo_redo(Some(act), redo))
+        }
+        UndoAction::ChangeStash(ref change) => {
+            change.restore(repo, redo)?;
             Ok(OpOutcome::undo_redo(Some(act), redo))
         }
     }
@@ -739,6 +733,58 @@ mod tests {
         repo.git(&["stash", "drop", "stash@{0}"]);
         repo.run(redo);
         assert_eq!(repo.git(&["stash", "list", "--format=%H"]), second);
+    }
+
+    #[test]
+    fn stash_history_restores_index_and_files_without_reapplying_changes() {
+        let repo = TestRepo::with_author();
+        let root = Path::new(repo.path());
+        std::fs::write(root.join("tracked"), "base").unwrap();
+        repo.git(&["add", "tracked"]);
+        repo.git(&["commit", "-m", "root"]);
+        std::fs::write(root.join("tracked"), "staged").unwrap();
+        repo.git(&["add", "tracked"]);
+        std::fs::write(root.join("tracked"), "worktree").unwrap();
+        std::fs::write(root.join("new"), "untracked").unwrap();
+        let saved = repo.run(GitOpRequest::StashSave {
+            message: "partial changes".into(), include_untracked: true,
+        }).undo.unwrap();
+        let sha = repo.oid("stash@{0}");
+
+        repo.run(GitOpRequest::Undo(saved.clone()));
+        assert_eq!(repo.git(&["show", ":tracked"]), "staged");
+        assert_eq!(std::fs::read_to_string(root.join("tracked")).unwrap(), "worktree");
+        assert_eq!(std::fs::read_to_string(root.join("new")).unwrap(), "untracked");
+        assert!(repo.git(&["stash", "list"]).is_empty());
+        repo.run(GitOpRequest::Redo(saved));
+        assert_eq!(repo.oid("stash@{0}"), sha);
+        assert!(repo.git(&["status", "--porcelain"]).is_empty());
+
+        let applied = repo.run(GitOpRequest::StashApply {
+            selector: "stash@{0}".into(), sha: sha.clone(),
+        }).undo.unwrap();
+        let applied_status = repo.git(&["status", "--porcelain"]);
+        repo.run(GitOpRequest::Undo(applied.clone()));
+        assert!(!root.join("new").exists());
+        assert!(repo.git(&["status", "--porcelain"]).is_empty());
+        repo.run(GitOpRequest::Redo(applied.clone()));
+        assert_eq!(repo.git(&["status", "--porcelain"]), applied_status);
+        std::fs::write(root.join("tracked"), "newer edit").unwrap();
+        assert!(execute_op(repo.path(), GitOpRequest::Undo(applied.clone())).is_err());
+        assert_eq!(std::fs::read_to_string(root.join("tracked")).unwrap(), "newer edit");
+        std::fs::write(root.join("tracked"), "worktree").unwrap();
+        repo.run(GitOpRequest::Undo(applied));
+
+        let popped = repo.run(GitOpRequest::StashPop {
+            selector: "stash@{0}".into(), sha: sha.clone(),
+        }).undo.unwrap();
+        assert!(repo.git(&["stash", "list"]).is_empty());
+        repo.run(GitOpRequest::Undo(popped.clone()));
+        assert_eq!(repo.oid("stash@{0}"), sha);
+        assert!(repo.git(&["status", "--porcelain"]).is_empty());
+        repo.run(GitOpRequest::Redo(popped));
+        assert!(repo.git(&["stash", "list"]).is_empty());
+        assert_eq!(repo.git(&["status", "--porcelain"]), applied_status);
     }
 
     #[test]
