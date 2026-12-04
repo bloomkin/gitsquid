@@ -6,49 +6,59 @@ use std::sync::Arc;
 use super::{git_command, git_read, git_result, git_write, take_fields};
 
 #[derive(Clone, Debug)]
-pub struct DroppedStash {
+pub struct SavedStash {
     sha: String,
     message: String,
     pack: Arc<tempfile::TempPath>,
 }
 
-impl PartialEq for DroppedStash {
+impl PartialEq for SavedStash {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.pack, &other.pack)
     }
 }
 
-impl Eq for DroppedStash {}
+impl Eq for SavedStash {}
 
-pub(super) fn drop(repo: &str, selector: &str, sha: &str) -> Result<DroppedStash, String> {
-    let message = entry_message(repo, selector, sha)?;
-    let pack = pack_stash(repo, sha)?;
+pub(super) fn drop(repo: &str, selector: &str, sha: &str) -> Result<SavedStash, String> {
+    let backup = SavedStash::capture(repo, selector, sha)?;
     // Packing can take a while, so recheck the positional selector immediately before deleting it.
-    entry_message(repo, selector, sha)?;
-    git_write(repo, &["stash", "drop", selector])?;
-    Ok(DroppedStash { sha: sha.into(), message, pack: Arc::new(pack) })
+    backup.remove(repo, selector)?;
+    Ok(backup)
 }
 
-impl DroppedStash {
-    pub(super) fn restore(&self, repo: &str, redo: bool) -> Result<(), String> {
-        if redo {
-            if entry_message(repo, "stash@{0}", &self.sha)? != self.message {
-                return Err("The restored stash is no longer at the top of the stash list.".into());
-            }
-            git_write(repo, &["stash", "drop", "stash@{0}"])?;
-        } else {
-            let path: &Path = self.pack.as_ref().as_ref();
-            let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-            let output = git_command(repo).args(["index-pack", "--stdin"])
-                .stdin(file).output().map_err(|error| error.to_string())?;
-            git_result(output)?;
-            git_write(repo, &["stash", "store", "-m", &self.message, &self.sha])?;
+impl SavedStash {
+    fn capture(repo: &str, selector: &str, sha: &str) -> Result<Self, String> {
+        let message = entry_message(repo, selector, sha)?;
+        let pack = pack_stash(repo, sha)?;
+        Ok(Self { sha: sha.into(), message, pack: Arc::new(pack) })
+    }
+
+    fn verify(&self, repo: &str, selector: &str) -> Result<(), String> {
+        if entry_message(repo, selector, &self.sha)? != self.message {
+            return Err("The stash list changed. Select the stash again.".into());
         }
+        Ok(())
+    }
+
+    pub(super) fn remove(&self, repo: &str, selector: &str) -> Result<(), String> {
+        self.verify(repo, selector)?;
+        git_write(repo, &["stash", "drop", selector])?;
+        Ok(())
+    }
+
+    pub(super) fn store(&self, repo: &str) -> Result<(), String> {
+        let path: &Path = self.pack.as_ref().as_ref();
+        let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+        let output = git_command(repo).args(["index-pack", "--stdin"])
+            .stdin(file).output().map_err(|error| error.to_string())?;
+        git_result(output)?;
+        git_write(repo, &["stash", "store", "-m", &self.message, &self.sha])?;
         Ok(())
     }
 }
 
-fn entry_message(repo: &str, selector: &str, sha: &str) -> Result<String, String> {
+pub(super) fn entry_message(repo: &str, selector: &str, sha: &str) -> Result<String, String> {
     let entries = git_read(repo, &["stash", "list", "--format=%gd%x00%H%x00%gs"])?;
     entries.lines().find_map(|line| {
         let [name, oid, message] = take_fields(&mut line.splitn(3, '\0'))?;

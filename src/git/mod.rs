@@ -309,7 +309,7 @@ pub enum UndoAction {
         original_commit: String,
         squashed_commit: String,
     },
-    DropStash(stash::DroppedStash),
+    DropStash(stash::SavedStash),
 }
 
 fn sanitize_git_env(cmd: &mut Command) {
@@ -694,7 +694,7 @@ pub enum GitOpRequest {
         include_untracked: bool,
     },
     StashPop { selector: String, sha: String },
-    StashApply(String),
+    StashApply { selector: String, sha: String },
     StashDrop { selector: String, sha: String },
     CreateTag {
         name: String,

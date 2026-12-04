@@ -473,7 +473,10 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         GitOpRequest::StashPop { selector, sha } => {
             stash_change(repo, "pop", &selector, &sha)
         }
-        GitOpRequest::StashApply(sel) => run(&["stash", "apply", &sel]),
+        GitOpRequest::StashApply { selector, sha } => {
+            super::stash::entry_message(repo, &selector, &sha)?;
+            run(&["stash", "apply", &sha])
+        }
         GitOpRequest::StashDrop { selector, sha } => {
             let backup = super::stash::drop(repo, &selector, &sha)?;
             Ok(OpOutcome::ok(Some(UndoAction::DropStash(backup))))
@@ -592,7 +595,11 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
             })
         }
         UndoAction::DropStash(ref backup) => {
-            backup.restore(repo, redo)?;
+            if redo {
+                backup.remove(repo, "stash@{0}")?;
+            } else {
+                backup.store(repo)?;
+            }
             Ok(OpOutcome::undo_redo(Some(act), redo))
         }
     }

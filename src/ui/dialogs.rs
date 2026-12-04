@@ -392,7 +392,9 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                 .item(git_item(format!("Pop {selector}..."), GitOpRequest::StashPop {
                     selector: selector.clone(), sha: sha.clone(),
                 }).icon(&ICON_POP))
-                .item(git_item(format!("Apply {selector}"), GitOpRequest::StashApply(selector.clone())).icon(&ICON_STASH))
+                .item(git_item(format!("Apply {selector}"), GitOpRequest::StashApply {
+                    selector: selector.clone(), sha: sha.clone(),
+                }).icon(&ICON_STASH))
                 .separator()
                 .item(git_item(format!("Drop {selector}..."), GitOpRequest::StashDrop {
                     selector: selector.clone(), sha: sha.clone(),

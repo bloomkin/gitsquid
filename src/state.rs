@@ -489,7 +489,7 @@ fn busy_op_for(op: &GitOpRequest) -> BusyOp {
         | GitOpRequest::Merge { .. }
         | GitOpRequest::Rebase { .. } => BusyOp::Branch,
         GitOpRequest::StashSave { .. } => BusyOp::Stash,
-        GitOpRequest::StashPop { .. } | GitOpRequest::StashApply(_) | GitOpRequest::StashDrop { .. } => {
+        GitOpRequest::StashPop { .. } | GitOpRequest::StashApply { .. } | GitOpRequest::StashDrop { .. } => {
             BusyOp::StashPop
         }
         GitOpRequest::Undo(_) => BusyOp::Undo,
