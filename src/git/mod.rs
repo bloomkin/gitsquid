@@ -1,5 +1,6 @@
 pub mod diff;
 pub mod graph;
+mod history;
 pub mod identity;
 pub mod ops;
 mod ref_undo;
@@ -290,9 +291,7 @@ impl RepoData {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UndoAction {
     LocalRef(Box<ref_undo::LocalRefUndo>),
-    MoveRef {
-        prev_sha: String,
-    },
+    MoveRef(Box<history::Change>),
     Squash {
         branch: String,
         original_head: String,

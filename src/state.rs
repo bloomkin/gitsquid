@@ -2533,7 +2533,13 @@ mod tests {
             1,
             "/one".into(),
             Ok(OpOutcome {
-                undo: Some(UndoAction::MoveRef { prev_sha: "previous".into() }),
+                undo: Some(UndoAction::Squash {
+                    branch: "main".into(),
+                    original_head: "previous".into(),
+                    squashed_head: "current".into(),
+                    original_commit: "previous".into(),
+                    squashed_commit: "current".into(),
+                }),
                 undo_direction: None,
                 clear_commit_form: false,
                 rewritten_commit: None,

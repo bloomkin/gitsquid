@@ -9,12 +9,12 @@ pub fn message(
     branch: &str,
     head: &str,
     message: &str,
-) -> Result<String, String> {
+) -> Result<(String, String), String> {
     let rewrite = Rewrite::new(repo, branch, head)?;
     let commit = read_commit(repo, sha)?;
     let new = rewrite.commit(&commit, commit.parents(), message)?;
-    rewrite.finish(sha, sha, &new, &[], "gitsquid: edit commit message")?;
-    Ok(new)
+    let new_head = rewrite.finish(sha, sha, &new, &[], "gitsquid: edit commit message")?;
+    Ok((new, new_head))
 }
 
 pub fn squash(repo: &str, range: &CommitRange, branch: &str, head: &str) -> Result<(String, String), String> {
@@ -58,7 +58,7 @@ pub fn restore_squash(repo: &str, branch: &str, from: &str, to: &str, redo: bool
     move_head(repo, &reference, from, to, reflog)
 }
 
-fn ensure_idle(repo: &str) -> Result<(), String> {
+pub(super) fn ensure_idle(repo: &str) -> Result<(), String> {
     let operations = git_read(repo, &[
         "rev-parse", "--path-format=absolute",
         "--git-path", "MERGE_HEAD", "--git-path", "CHERRY_PICK_HEAD",

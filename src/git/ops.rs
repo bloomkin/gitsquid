@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use super::history::{Change as HistoryChange, Effect};
 use super::{
     BranchDrop, BranchDropAction, ForcePushTarget, GitOpRequest, UndoAction,
     git_read, git_result, git_write, git_write_output,
@@ -256,11 +257,9 @@ fn push_tag(repo: &str, name: &str, remote: &str) -> Result<OpOutcome, String> {
 pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
     let run = |args: &[&str]| git_write(repo, args).map(|_| OpOutcome::default());
     let has_head = || git_read(repo, &["rev-parse", "--verify", "HEAD"]).is_ok();
-    let move_head = |args: &[&str], undoable: bool| {
-        let prev_sha = current_head_sha(repo);
-        git_write(repo, args)?;
-        Ok(OpOutcome::ok((undoable && !prev_sha.is_empty())
-            .then_some(UndoAction::MoveRef { prev_sha })))
+    let move_head = |args: &[&str], effect| {
+        HistoryChange::record(repo, effect, || git_write(repo, args).map(|_| ()))
+            .map(OpOutcome::ok)
     };
     match op {
         GitOpRequest::Checkout(target) => ref_undo::checkout(repo, &target).map(OpOutcome::ok),
@@ -283,10 +282,10 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             run(&["push", "--no-follow-tags", "--", &remote, &refspec])
         }
         GitOpRequest::Merge { branch, no_ff } => {
-            if no_ff { move_head(&["merge", "--no-ff", &branch], true) }
-            else { move_head(&["merge", &branch], true) }
+            if no_ff { move_head(&["merge", "--no-ff", &branch], Effect::Worktree) }
+            else { move_head(&["merge", &branch], Effect::Worktree) }
         }
-        GitOpRequest::Rebase { onto } => move_head(&["rebase", &onto], true),
+        GitOpRequest::Rebase { onto } => move_head(&["rebase", &onto], Effect::Worktree),
         GitOpRequest::BranchDrop { mut drop, action } => {
             validate_branch_drop(repo, &drop)?;
             if !drop.source.is_head {
@@ -303,10 +302,7 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             }
             match action {
                 BranchDropAction::FastForward => {
-                    git_write(repo, &["merge", "--ff-only", &drop.target_sha])?;
-                    Ok(OpOutcome::ok(Some(UndoAction::MoveRef {
-                        prev_sha: drop.source.target_sha,
-                    })))
+                    move_head(&["merge", "--ff-only", &drop.target_sha], Effect::Worktree)
                 }
                 BranchDropAction::Merge => execute_op(repo, GitOpRequest::Merge {
                     branch: drop.target_sha, no_ff: true,
@@ -341,7 +337,10 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
                 return Err(format!("Check out {name} before pulling."));
             }
             let [strategy, fast_forward] = mode.flags();
-            run(&["pull", "--no-edit", strategy, fast_forward, "--", &remote, &remote_ref])
+            move_head(
+                &["pull", "--no-edit", strategy, fast_forward, "--", &remote, &remote_ref],
+                Effect::Worktree,
+            )
         }
         GitOpRequest::PushBranch { name, remote } => {
             let (remote, remote_ref, has_upstream) = match remote {
@@ -417,20 +416,15 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             } else {
                 args.extend(["--no-edit", "--cleanup=verbatim", "--allow-empty-message"]);
             }
-            git_write(repo, &args)?;
-            Ok(OpOutcome {
-                undo: (!prev.is_empty() && amend_head.is_none()).then(|| UndoAction::MoveRef {
-                    prev_sha: prev,
-                }),
-                clear_commit_form: true,
-                ..OpOutcome::default()
-            })
+            let undo = HistoryChange::record(repo, Effect::Index, || git_write(repo, &args).map(|_| ()))?;
+            Ok(OpOutcome { undo, clear_commit_form: true, ..OpOutcome::default() })
         }
         GitOpRequest::RewriteMessage { sha, branch, head, message } => {
-            let new_sha = super::rewrite::message(repo, &sha, &branch, &head, &message)?;
+            let (new_sha, new_head) = super::rewrite::message(repo, &sha, &branch, &head, &message)?;
+            let undo = HistoryChange::message(branch, head, new_head, sha.clone(), new_sha.clone());
             Ok(OpOutcome {
-                rewritten_commit: Some((sha, new_sha)),
-                ..OpOutcome::ok(None)
+                rewritten_commit: (sha != new_sha).then_some((sha, new_sha)),
+                ..OpOutcome::ok(undo)
             })
         }
         GitOpRequest::Squash { range, branch, head } => {
@@ -473,11 +467,13 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         }
         GitOpRequest::DeleteTag(name) => ref_undo::delete_tag(repo, &name).map(OpOutcome::ok),
         GitOpRequest::PushTag { name, remote } => push_tag(repo, &name, &remote),
-        GitOpRequest::CherryPick(sha) => move_head(&["cherry-pick", &sha], true),
-        GitOpRequest::RevertCommit(sha) => move_head(&["revert", "--no-edit", &sha], true),
-        GitOpRequest::Reset { sha, mode } => {
-            move_head(&["reset", mode.flag(), &sha], mode != super::ResetMode::Hard)
-        }
+        GitOpRequest::CherryPick(sha) => move_head(&["cherry-pick", &sha], Effect::Worktree),
+        GitOpRequest::RevertCommit(sha) => move_head(&["revert", "--no-edit", &sha], Effect::Worktree),
+        GitOpRequest::Reset { sha, mode } => match mode {
+            super::ResetMode::Soft => move_head(&["reset", mode.flag(), &sha], Effect::Ref),
+            super::ResetMode::Mixed => move_head(&["reset", mode.flag(), &sha], Effect::Index),
+            super::ResetMode::Hard => run(&["reset", mode.flag(), &sha]),
+        },
         GitOpRequest::AddRemote { name, url } => run(&["remote", "add", &name, &url]),
         GitOpRequest::RemoveRemote(name) => run(&["remote", "remove", &name]),
         GitOpRequest::AddWorktree { path, branch, create_branch: true } => {
@@ -529,11 +525,9 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
             change.apply(repo, redo)?;
             Ok(OpOutcome::undo_redo(Some(act), redo))
         }
-        UndoAction::MoveRef { prev_sha } => {
-            let cur = current_head_sha(repo);
-            git_write(repo, &["reset", "--mixed", &prev_sha])?;
-            let undo = (!cur.is_empty()).then_some(UndoAction::MoveRef { prev_sha: cur });
-            Ok(OpOutcome::undo_redo(undo, redo))
+        UndoAction::MoveRef(ref change) => {
+            let rewritten_commit = change.apply(repo, redo)?;
+            Ok(OpOutcome { rewritten_commit, ..OpOutcome::undo_redo(Some(act), redo) })
         }
         UndoAction::Squash {
             ref branch, ref original_head, ref squashed_head, ref original_commit, ref squashed_commit,
@@ -570,6 +564,73 @@ mod tests {
         fn run(&self, op: GitOpRequest) -> OpOutcome {
             execute_op(self.path(), op).unwrap()
         }
+    }
+
+    #[test]
+    fn first_commit_and_amend_preserve_the_index_and_worktree() {
+        let repo = TestRepo::with_author();
+        let file = Path::new(repo.path()).join("file");
+        std::fs::write(&file, "first staged contents").unwrap();
+        repo.git(&["add", "file"]);
+        let first = repo.run(GitOpRequest::Commit { message: Some("first".into()), amend_head: None });
+        let first_tip = repo.oid("HEAD");
+        std::fs::write(&file, "edited after commit").unwrap();
+
+        let redo = repo.run(GitOpRequest::Undo(first.undo.unwrap())).undo.unwrap();
+        assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/main");
+        assert!(git_read(repo.path(), &["rev-parse", "--verify", "HEAD"]).is_err());
+        assert_eq!(repo.git(&["show", ":file"]), "first staged contents");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "edited after commit");
+        repo.run(GitOpRequest::Redo(redo));
+        assert_eq!(repo.oid("HEAD"), first_tip);
+
+        repo.git(&["add", "file"]);
+        let amended = repo.run(GitOpRequest::Commit {
+            message: None,
+            amend_head: Some(first_tip.clone()),
+        });
+        let amended_tip = repo.oid("HEAD");
+        let redo = repo.run(GitOpRequest::Undo(amended.undo.unwrap())).undo.unwrap();
+        assert_eq!(repo.oid("HEAD"), first_tip);
+        assert_eq!(repo.git(&["show", ":file"]), "edited after commit");
+        repo.run(GitOpRequest::Redo(redo));
+        assert_eq!(repo.oid("HEAD"), amended_tip);
+    }
+
+    #[test]
+    fn mixed_reset_restores_staging_and_blocks_a_stale_index_or_checkout() {
+        let repo = TestRepo::with_author();
+        let file = Path::new(repo.path()).join("file");
+        std::fs::write(&file, "original").unwrap();
+        repo.git(&["add", "file"]);
+        repo.git(&["commit", "-m", "original"]);
+        let root = repo.oid("HEAD");
+        repo.git(&["commit", "--allow-empty", "-m", "next"]);
+        let next = repo.oid("HEAD");
+        std::fs::write(&file, "staged before reset").unwrap();
+        repo.git(&["add", "file"]);
+        std::fs::write(&file, "unstaged before reset").unwrap();
+        let undo = GitOpRequest::Undo(repo.run(GitOpRequest::Reset {
+            sha: root.clone(),
+            mode: super::super::ResetMode::Mixed,
+        }).undo.unwrap());
+
+        repo.git(&["add", "file"]);
+        assert!(execute_op(repo.path(), undo.clone()).unwrap_err().contains("index changed"));
+        assert_eq!(repo.oid("HEAD"), root);
+        assert_eq!(repo.git(&["show", ":file"]), "unstaged before reset");
+        repo.git(&["restore", "--staged", "file"]);
+        repo.git(&["switch", "-c", "different"]);
+        assert!(execute_op(repo.path(), undo.clone()).unwrap_err().contains("branch"));
+        repo.git(&["switch", "main"]);
+
+        let redo = repo.run(undo).undo.unwrap();
+        assert_eq!(repo.oid("HEAD"), next);
+        assert_eq!(repo.git(&["show", ":file"]), "staged before reset");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "unstaged before reset");
+        repo.run(GitOpRequest::Redo(redo));
+        assert_eq!(repo.oid("HEAD"), root);
+        assert_eq!(repo.git(&["show", ":file"]), "original");
     }
 
     #[test]
@@ -758,11 +819,38 @@ mod tests {
         std::fs::write(Path::new(server.path()).join("remote.txt"), "added upstream").unwrap();
         server.git(&["add", "remote.txt"]);
         server.git(&["commit", "-m", "remote update"]);
-        local.run(GitOpRequest::PullBranch {
+        let before_pull = local.oid("HEAD");
+        let pull = GitOpRequest::PullBranch {
             name: "main".into(),
             mode: PullMode::FastForwardOnly,
-        });
-        assert_eq!(local.oid("HEAD"), server.oid("upstream-main"));
+        };
+        let staged = Path::new(local.path()).join("staged.txt");
+        std::fs::write(&staged, "unrelated staged change").unwrap();
+        local.git(&["add", "staged.txt"]);
+        let pull_undo = local.run(pull.clone()).undo.unwrap();
+        let after_pull = server.oid("upstream-main");
+        assert_eq!(local.oid("HEAD"), after_pull);
+        assert!(local.run(pull).undo.is_none());
+        let remote_file = Path::new(local.path()).join("remote.txt");
+        std::fs::write(&remote_file, "local edit after pull").unwrap();
+        assert!(execute_op(local.path(), GitOpRequest::Undo(pull_undo.clone())).is_err());
+        assert_eq!(local.oid("HEAD"), after_pull);
+        assert_eq!(std::fs::read_to_string(&remote_file).unwrap(), "local edit after pull");
+        local.git(&["restore", "remote.txt"]);
+        let pull_redo = local.run(GitOpRequest::Undo(pull_undo)).undo.unwrap();
+        assert_eq!(local.oid("HEAD"), before_pull);
+        assert_eq!(local.git(&["show", ":staged.txt"]), "unrelated staged change");
+        assert_eq!(local.oid("origin/upstream-main"), after_pull);
+        std::fs::write(&remote_file, "untracked after undo").unwrap();
+        assert!(execute_op(local.path(), GitOpRequest::Redo(pull_redo.clone())).is_err());
+        assert_eq!(std::fs::read_to_string(&remote_file).unwrap(), "untracked after undo");
+        assert_eq!(local.oid("HEAD"), before_pull);
+        std::fs::remove_file(&remote_file).unwrap();
+        local.run(GitOpRequest::Redo(pull_redo));
+        assert_eq!(local.oid("HEAD"), after_pull);
+        assert_eq!(std::fs::read_to_string(&remote_file).unwrap(), "added upstream");
+        assert_eq!(local.git(&["show", ":staged.txt"]), "unrelated staged change");
+        local.git(&["rm", "-f", "staged.txt"]);
 
         std::fs::write(Path::new(local.path()).join("local.txt"), "added locally").unwrap();
         local.git(&["add", "local.txt"]);
@@ -781,15 +869,22 @@ mod tests {
             .is_err()
         );
         assert_eq!(local.oid("HEAD"), previous);
-        local.run(GitOpRequest::PullBranch {
+        let undo = local.run(GitOpRequest::PullBranch {
             name: "main".into(),
             mode: PullMode::Rebase,
-        });
+        }).undo.unwrap();
+        let rebased = local.oid("HEAD");
         assert_eq!(local.oid("HEAD^"), server.oid("upstream-main"));
         assert_eq!(
             local.git(&["show", "-s", "--format=%s", "HEAD"]).trim(),
             "local update"
         );
+        let redo = local.run(GitOpRequest::Undo(undo)).undo.unwrap();
+        assert_eq!(local.oid("HEAD"), previous);
+        assert_eq!(std::fs::read_to_string(&remote_file).unwrap(), "added upstream");
+        local.run(GitOpRequest::Redo(redo));
+        assert_eq!(local.oid("HEAD"), rebased);
+        assert_eq!(std::fs::read_to_string(&remote_file).unwrap(), "second remote update");
     }
 
     #[test]
@@ -865,7 +960,7 @@ mod tests {
         let rewrite = GitOpRequest::RewriteMessage {
             sha: old.clone(),
             branch: "main".into(),
-            head,
+            head: head.clone(),
             message: "new subject\n\nnew body\n".into(),
         };
         let outcome = repo.run(rewrite.clone());
@@ -890,5 +985,14 @@ mod tests {
             "unstaged"
         );
         assert!(execute_op(repo.path(), rewrite).is_err());
+        let rewritten_head = repo.oid("HEAD");
+        let undo = repo.run(GitOpRequest::Undo(outcome.undo.unwrap()));
+        assert_eq!(undo.rewritten_commit, Some((new_sha.clone(), old)));
+        assert_eq!(repo.oid("HEAD"), head);
+        assert_eq!(repo.git(&["status", "--porcelain"]), status);
+        let redo = repo.run(GitOpRequest::Redo(undo.undo.unwrap()));
+        assert_eq!(redo.rewritten_commit, Some((old_sha, new_sha)));
+        assert_eq!(repo.oid("HEAD"), rewritten_head);
+        assert_eq!(repo.git(&["status", "--porcelain"]), status);
     }
 }
