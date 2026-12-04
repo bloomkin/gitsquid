@@ -302,6 +302,13 @@ pub enum UndoAction {
         prev_sha: String,
         label: String,
     },
+    Squash {
+        branch: String,
+        original_head: String,
+        squashed_head: String,
+        original_commit: String,
+        squashed_commit: String,
+    },
 }
 
 fn sanitize_git_env(cmd: &mut Command) {

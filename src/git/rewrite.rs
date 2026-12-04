@@ -17,7 +17,7 @@ pub fn message(
     Ok(new)
 }
 
-pub fn squash(repo: &str, range: &CommitRange, branch: &str, head: &str) -> Result<String, String> {
+pub fn squash(repo: &str, range: &CommitRange, branch: &str, head: &str) -> Result<(String, String), String> {
     let rewrite = Rewrite::new(repo, branch, head)?;
     if range.commits.len() < 2 {
         return Err("Select at least two commits to squash.".into());
@@ -45,8 +45,47 @@ pub fn squash(repo: &str, range: &CommitRange, branch: &str, head: &str) -> Resu
     let mut combined = commits.pop().unwrap();
     combined.tree = std::mem::take(&mut commits[0].tree);
     let new = rewrite.commit(&combined, combined.parents(), &combined_message)?;
-    rewrite.finish(range.oldest(), range.newest(), &new, &range.commits[1..], "gitsquid: squash commits")?;
-    Ok(new)
+    let new_head = rewrite.finish(
+        range.oldest(), range.newest(), &new, &range.commits[1..], "gitsquid: squash commits",
+    )?;
+    Ok((new, new_head))
+}
+
+pub fn restore_squash(repo: &str, branch: &str, from: &str, to: &str, redo: bool) -> Result<(), String> {
+    let reference = format!("refs/heads/{branch}");
+    ensure_idle(repo)?;
+    let reflog = if redo { "gitsquid: redo squash" } else { "gitsquid: undo squash" };
+    move_head(repo, &reference, from, to, reflog)
+}
+
+fn ensure_idle(repo: &str) -> Result<(), String> {
+    let operations = git_read(repo, &[
+        "rev-parse", "--path-format=absolute",
+        "--git-path", "MERGE_HEAD", "--git-path", "CHERRY_PICK_HEAD",
+        "--git-path", "REVERT_HEAD", "--git-path", "rebase-merge",
+        "--git-path", "rebase-apply", "--git-path", "sequencer",
+    ])?;
+    if operations.lines().any(|path| Path::new(path).exists()) {
+        return Err("Finish the Git operation in progress before rewriting history.".into());
+    }
+    Ok(())
+}
+
+fn verify_checkout(repo: &str, reference: &str, head: &str) -> Result<(), String> {
+    let current = git_read(repo, &["symbolic-ref", "-q", "HEAD"]);
+    if !current.is_ok_and(|out| out.trim() == reference)
+        || git_read(repo, &["rev-parse", "--verify", "HEAD"])?.trim() != head
+    {
+        return Err("The checked-out branch or its tip changed.".into());
+    }
+    Ok(())
+}
+
+fn move_head(repo: &str, reference: &str, from: &str, to: &str, reflog: &str) -> Result<(), String> {
+    verify_checkout(repo, reference, from)?;
+    // Both tips have the same tree, so switching between them preserves the index and worktree.
+    git_write(repo, &["update-ref", "--no-deref", "-m", reflog, reference, to, from])?;
+    Ok(())
 }
 
 struct Commit {
@@ -93,16 +132,8 @@ impl<'a> Rewrite<'a> {
             sign: git_read(repo, &["config", "--type=bool", "--get", "commit.gpgsign"])
                 .is_ok_and(|out| out.trim() == "true"),
         };
-        rewrite.verify_checkout()?;
-        let operations = git_read(repo, &[
-            "rev-parse", "--path-format=absolute",
-            "--git-path", "MERGE_HEAD", "--git-path", "CHERRY_PICK_HEAD",
-            "--git-path", "REVERT_HEAD", "--git-path", "rebase-merge",
-            "--git-path", "rebase-apply", "--git-path", "sequencer",
-        ])?;
-        if operations.lines().any(|path| Path::new(path).exists()) {
-            return Err("Finish the Git operation in progress before rewriting history.".into());
-        }
+        verify_checkout(repo, &rewrite.reference, head)?;
+        ensure_idle(repo)?;
         Ok(rewrite)
     }
 
@@ -133,7 +164,7 @@ impl<'a> Rewrite<'a> {
         replacement: &str,
         removed: &[String],
         reflog: &str,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         git_read(self.repo, &["--no-replace-objects", "merge-base", "--is-ancestor", replaced, self.head])
             .map_err(|_| "Check out a branch containing these commits before rewriting history.".to_owned())?;
         let range = format!("{oldest}..{}", self.head);
@@ -152,19 +183,8 @@ impl<'a> Rewrite<'a> {
             let new = self.commit(&commit, parents, &commit.message)?;
             rewritten.insert(oid, new);
         }
-        let new_head = rewritten.get(self.head).ok_or("Could not reconstruct the branch tip.")?;
-        self.verify_checkout()?;
-        git_write(self.repo, &["update-ref", "--no-deref", "-m", reflog, &self.reference, new_head, self.head])?;
-        Ok(())
-    }
-
-    fn verify_checkout(&self) -> Result<(), String> {
-        let current = git_read(self.repo, &["symbolic-ref", "-q", "HEAD"]);
-        if !current.is_ok_and(|out| out.trim() == self.reference)
-            || git_read(self.repo, &["rev-parse", "--verify", "HEAD"])?.trim() != self.head
-        {
-            return Err("The checked-out branch changed. Retry from the current graph.".into());
-        }
-        Ok(())
+        let new_head = rewritten.remove(self.head).ok_or("Could not reconstruct the branch tip.")?;
+        move_head(self.repo, &self.reference, self.head, &new_head, reflog)?;
+        Ok(new_head)
     }
 }

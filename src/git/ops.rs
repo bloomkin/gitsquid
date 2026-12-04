@@ -9,10 +9,16 @@ use super::{
 #[derive(Clone, Debug, Default)]
 pub struct OpOutcome {
     pub undo: Option<UndoAction>,
-    pub is_undo_redo: bool,
+    pub undo_direction: Option<UndoDirection>,
     pub clear_commit_form: bool,
     pub rewritten_commit: Option<(String, String)>,
     pub force_push: Option<ForcePushTarget>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum UndoDirection {
+    Undo,
+    Redo,
 }
 
 impl OpOutcome {
@@ -20,8 +26,9 @@ impl OpOutcome {
         Self { undo, ..Self::default() }
     }
 
-    fn undo_redo(undo: Option<UndoAction>) -> Self {
-        Self { undo, is_undo_redo: true, ..Self::default() }
+    fn undo_redo(undo: Option<UndoAction>, redo: bool) -> Self {
+        let direction = if redo { UndoDirection::Redo } else { UndoDirection::Undo };
+        Self { undo, undo_direction: Some(direction), ..Self::default() }
     }
 }
 
@@ -444,10 +451,13 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             })
         }
         GitOpRequest::Squash { range, branch, head } => {
-            let new_sha = super::rewrite::squash(repo, &range, &branch, &head)?;
+            let (squashed_commit, squashed_head) = super::rewrite::squash(repo, &range, &branch, &head)?;
+            let original_commit = range.newest().to_owned();
             Ok(OpOutcome {
-                rewritten_commit: Some((range.newest().to_owned(), new_sha)),
-                ..OpOutcome::default()
+                rewritten_commit: Some((original_commit.clone(), squashed_commit.clone())),
+                ..OpOutcome::ok(Some(UndoAction::Squash {
+                    branch, original_head: head, squashed_head, original_commit, squashed_commit,
+                }))
             })
         }
         GitOpRequest::StashSave {
@@ -546,7 +556,7 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
             Ok(OpOutcome::undo_redo(Some(UndoAction::CheckoutBranch {
                 prev_target,
                 new_target,
-            })))
+            }), redo))
         }
         UndoAction::CreateBranch { name, .. } => {
             let sha = git_read(repo, &["rev-parse", &format!("refs/heads/{name}")])
@@ -555,13 +565,14 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
             git_write(repo, &["branch", "-D", &name])?;
             Ok(OpOutcome::undo_redo(
                 (!sha.is_empty()).then_some(UndoAction::DeleteBranch { name, sha }),
+                redo,
             ))
         }
         UndoAction::DeleteBranch { name, sha, .. } => {
             git_write(repo, &["branch", &name, &sha])?;
             Ok(OpOutcome::undo_redo(Some(UndoAction::CreateBranch {
                 name,
-            })))
+            }), redo))
         }
         UndoAction::MoveRef {
             prev_sha, label, ..
@@ -569,7 +580,21 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
             let cur = current_head_sha(repo);
             git_write(repo, &["reset", "--mixed", &prev_sha])?;
             let undo = (!cur.is_empty()).then_some(UndoAction::MoveRef { prev_sha: cur, label });
-            Ok(OpOutcome::undo_redo(undo))
+            Ok(OpOutcome::undo_redo(undo, redo))
+        }
+        UndoAction::Squash {
+            ref branch, ref original_head, ref squashed_head, ref original_commit, ref squashed_commit,
+        } => {
+            let (from_head, to_head, from_commit, to_commit) = if redo {
+                (original_head, squashed_head, original_commit, squashed_commit)
+            } else {
+                (squashed_head, original_head, squashed_commit, original_commit)
+            };
+            super::rewrite::restore_squash(repo, branch, from_head, to_head, redo)?;
+            Ok(OpOutcome {
+                rewritten_commit: Some((from_commit.clone(), to_commit.clone())),
+                ..OpOutcome::undo_redo(Some(act), redo)
+            })
         }
     }
 }

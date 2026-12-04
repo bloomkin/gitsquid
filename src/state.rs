@@ -20,7 +20,7 @@ use crate::config::{
 use crate::git::diff::DiffFile;
 use crate::ui::diff::DiffPresentation;
 use crate::git::identity;
-use crate::git::ops::OpOutcome;
+use crate::git::ops::{OpOutcome, UndoDirection};
 use crate::git::{
     BlameLine, BlamedFile, BranchDrop, BranchDropAction, BranchDropRelation, CommitMetadata, CommitRange,
     CommitSignature, DiffTarget, FileChange, FileRevision, GitJob,
@@ -340,23 +340,35 @@ impl TabViewState {
                 self.expanded_inspector_folders.clear();
                 rewrote_selection = true;
             }
-            self.undo_stack.clear();
-            self.redo_stack.clear();
-        }
-        if !out.is_undo_redo {
-            if let Some(u) = out.undo {
-                self.undo_stack.push(u);
-                if self.undo_stack.len() > 25 {
-                    self.undo_stack.remove(0);
-                }
+            if out.undo.is_none() {
+                self.undo_stack.clear();
                 self.redo_stack.clear();
             }
-            if out.clear_commit_form {
-                self.commit_summary = TextEdit::default();
-                self.wip_inline_summary = TextEdit::default();
-                self.commit_desc = TextEdit::default();
-                self.amend_draft = None;
+        }
+        match out.undo_direction {
+            Some(UndoDirection::Undo) => {
+                self.undo_stack.pop();
+                self.redo_stack.extend(out.undo);
             }
+            Some(UndoDirection::Redo) => {
+                self.redo_stack.pop();
+                self.undo_stack.extend(out.undo);
+            }
+            None => {
+                if let Some(u) = out.undo {
+                    self.undo_stack.push(u);
+                    if self.undo_stack.len() > 25 {
+                        self.undo_stack.remove(0);
+                    }
+                    self.redo_stack.clear();
+                }
+            }
+        }
+        if out.clear_commit_form {
+            self.commit_summary = TextEdit::default();
+            self.wip_inline_summary = TextEdit::default();
+            self.commit_desc = TextEdit::default();
+            self.amend_draft = None;
         }
         rewrote_selection
     }
@@ -1922,6 +1934,16 @@ impl AppState {
                 format!("This will move HEAD to redo {label}."),
                 "Redo",
             ),
+            GitOpRequest::Undo(UndoAction::Squash { branch, .. }) => (
+                "Undo squash?",
+                format!("Restore the original commits on {branch}."),
+                "Undo",
+            ),
+            GitOpRequest::Redo(UndoAction::Squash { branch, .. }) => (
+                "Redo squash?",
+                format!("Restore the squashed history on {branch}."),
+                "Redo",
+            ),
             _ => return None,
         })
     }
@@ -1952,15 +1974,8 @@ impl AppState {
             None
         };
         match &op {
-            GitOpRequest::Undo(action) if self.tab.undo_stack.last() == Some(action) => {
-                self.tab.undo_stack.pop();
-                self.tab.redo_stack.push(action.clone());
-            }
-            GitOpRequest::Redo(action) if self.tab.redo_stack.last() == Some(action) => {
-                self.tab.redo_stack.pop();
-                self.tab.undo_stack.push(action.clone());
-            }
-            GitOpRequest::Undo(_) | GitOpRequest::Redo(_) => return,
+            GitOpRequest::Undo(action) if self.tab.undo_stack.last() != Some(action) => return,
+            GitOpRequest::Redo(action) if self.tab.redo_stack.last() != Some(action) => return,
             _ => {}
         }
         self.op_seq += 1;
@@ -2545,7 +2560,7 @@ mod tests {
             "/one".into(),
             Ok(OpOutcome {
                 undo: Some(UndoAction::MoveRef { prev_sha: "previous".into(), label: "Undo".into() }),
-                is_undo_redo: false,
+                undo_direction: None,
                 clear_commit_form: false,
                 rewritten_commit: None,
                 force_push: None,

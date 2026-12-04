@@ -277,7 +277,7 @@ fn shift_selected_commits_show_the_net_diff_and_squash_from_any_selected_row() {
     repo.git(&["branch", "side"]);
     std::fs::write(root.join("temporary"), "temporary change\n").unwrap();
     repo.git(&["add", "temporary"]);
-    repo.git(&["commit", "-m", "First change"]);
+    repo.git(&["commit", "-m", "First change", "-m", "Temporary file for the next step."]);
     let first = repo.oid("HEAD");
     repo.git(&["switch", "side"]);
     repo.git(&["commit", "--allow-empty", "-m", "Side change"]);
@@ -289,9 +289,10 @@ fn shift_selected_commits_show_the_net_diff_and_squash_from_any_selected_row() {
     repo.git(&["rm", "temporary"]);
     let edited = content.replace("original", "updated");
     std::fs::write(root.join("after"), &edited).unwrap();
-    repo.git(&["commit", "-am", "Finish change"]);
+    repo.git(&["commit", "-am", "Finish change", "-m", "Keep this detail.\n\nRefs: #42"]);
     let last = repo.oid("HEAD");
     repo.git(&["commit", "--allow-empty", "-m", "Keep this descendant"]);
+    let original_head = repo.oid("HEAD");
     let tree = repo.oid("HEAD^{tree}");
     std::fs::write(root.join("after"), format!("{edited}staged\n")).unwrap();
     repo.git(&["add", "after"]);
@@ -367,7 +368,8 @@ fn shift_selected_commits_show_the_net_diff_and_squash_from_any_selected_row() {
     assert_eq!(repo.oid("HEAD^{tree}"), tree);
     assert_eq!(repo.oid("side"), side);
     assert_eq!(repo.git(&["show", "-s", "--format=%s", "HEAD"]), "Keep this descendant");
-    assert_eq!(repo.git(&["show", "-s", "--format=%B", squashed]), "First change\n\nRename file\n\nFinish change");
+    let combined = "First change\n\nTemporary file for the next step.\n\nRename file\n\nFinish change\n\nKeep this detail.\n\nRefs: #42\n";
+    assert_eq!(repo.git_raw(&["show", "-s", "--format=format:%B", squashed]), combined);
     assert_eq!(repo.git(&["show", ":after"]), format!("{edited}staged"));
     assert_eq!(std::fs::read_to_string(root.join("after")).unwrap(), format!("{edited}unstaged\n"));
     let squashed = squashed.clone();
@@ -375,6 +377,48 @@ fn shift_selected_commits_show_the_net_diff_and_squash_from_any_selected_row() {
     rt.update(|s, _| s.on_op_finished(op_id, repo.path().into(), Ok(outcome), reloaded));
     assert!(rt.state.tab.commit_range.is_none());
     assert_eq!(rt.state.tab.selected_commit.as_deref(), Some(squashed.as_str()));
+    let squashed_head = repo.oid("HEAD");
+    rt.frame(FRAME);
+
+    let finish_history_action = |rt: &mut Runtime<AppState>| {
+        let (op_id, op) = jobs.try_iter().find_map(|job| match job {
+            git::GitJob::RunOp { op_id, op, .. } => Some((op_id, op)),
+            _ => None,
+        }).unwrap();
+        let outcome = git::ops::execute_op(repo.path(), op);
+        let success = outcome.is_ok();
+        let reloaded = git::repo::load_repo(repo.path(), 50);
+        rt.update(|s, _| s.on_op_finished(op_id, repo.path().into(), outcome, reloaded));
+        rt.frame(FRAME);
+        success
+    };
+
+    // HEAD can have the expected SHA while a different branch is checked out.
+    repo.git(&["switch", "-c", "same-tip"]);
+    click(&mut rt, "tb-undo");
+    click(&mut rt, "dlg-confirm");
+    assert!(!finish_history_action(&mut rt));
+    assert_eq!(repo.oid("HEAD"), squashed_head);
+    assert_eq!(rt.state.tab.undo_stack.len(), 1);
+    assert!(rt.state.tab.redo_stack.is_empty());
+
+    repo.git(&["switch", "main"]);
+    click(&mut rt, "tb-undo");
+    click(&mut rt, "dlg-confirm");
+    assert!(finish_history_action(&mut rt));
+    assert_eq!(repo.oid("HEAD"), original_head);
+    assert_eq!(rt.state.tab.selected_commit.as_deref(), Some(range.newest()));
+    assert!(rt.state.tab.undo_stack.is_empty());
+
+    click(&mut rt, "tb-redo");
+    click(&mut rt, "dlg-confirm");
+    assert!(finish_history_action(&mut rt));
+    assert_eq!(repo.oid("HEAD"), squashed_head);
+    assert_eq!(rt.state.tab.selected_commit.as_deref(), Some(squashed.as_str()));
+    assert_eq!(rt.state.tab.undo_stack.len(), 1);
+    assert!(rt.state.tab.redo_stack.is_empty());
+    assert_eq!(repo.git(&["show", ":after"]), format!("{edited}staged"));
+    assert_eq!(std::fs::read_to_string(root.join("after")).unwrap(), format!("{edited}unstaged\n"));
 }
 
 #[test]
