@@ -395,7 +395,8 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         s.config.settings.theme,
         s.graph_version,
         s.avatar_version,
-        s.tab.selected_commit.clone(),
+        &s.tab.selected_commit,
+        s.tab.commit_range.as_ref().map(|range| (range.newest(), range.oldest())),
         s.search_open,
         s.search_query.text.clone(),
         s.graph_branch_drag.as_ref().and_then(|drag| drag.target.clone()),
@@ -429,7 +430,10 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     return el().h(ROW_H);
                 };
                 let refs = indexed_refs(repo, &c.sha);
-                let selected = s.tab.selected_commit.as_deref() == Some(c.sha.as_str());
+                let selected = s.tab.commit_range.as_ref().map_or_else(
+                    || s.tab.selected_commit.as_deref() == Some(c.sha.as_str()),
+                    |range| range.commits.contains(&c.sha),
+                );
                 let avatar = s
                     .avatar_for_email(&c.author_email)
                     .filter(|img| img.is_ready());
@@ -610,7 +614,7 @@ fn build_graph_row<'a>(
         .center_y()
         .on_press_tx(move |s: &mut AppState, tx| {
             tx.blur();
-            s.select_commit(sha.clone());
+            s.select_graph_commit(sha.clone(), tx.mods().shift);
         });
 
     if is_real_commit {

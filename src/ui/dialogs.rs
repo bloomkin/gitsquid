@@ -479,6 +479,19 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                 .item(git_item("Sync Submodule URL", GitOpRequest::SubmoduleSync(Some(path.clone()))));
         }
         ContextTarget::Commit { sha, short } => {
+            if let Some(op) = s.squash_request(sha)
+                && let GitOpRequest::Squash { range, .. } = &op
+            {
+                let has_identity = s.active_repo_path().is_some_and(|path| s.identity_ready(path));
+                let mut squash = git_item(format!("Squash {} commits", range.commits.len()), op)
+                    .key("commit-squash").danger(true).disabled(s.is_op_busy() || !has_identity);
+                if !has_identity {
+                    squash = squash.description("Sync the repository profile to squash commits");
+                }
+                menu = menu
+                    .item(squash)
+                    .separator();
+            }
             let s_br = sha.clone();
             let s_tag = sha.clone();
             let s_rst = sha.clone();

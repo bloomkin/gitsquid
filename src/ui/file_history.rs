@@ -113,7 +113,7 @@ fn revision_list(s: &AppState, history: &FileHistoryState, width: f32, theme: &'
         DiffTarget::WipUnstaged(_) => Some("Working tree"),
         DiffTarget::WipStaged(_) => Some("Staged version"),
         DiffTarget::StashFile { .. } => Some("Stashed version"),
-        DiffTarget::CommitFile { .. } => None,
+        DiffTarget::CommitFile { .. } | DiffTarget::RangeFile { .. } => None,
     };
     if let Some(label) = source_label {
         list = list.child(

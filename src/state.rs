@@ -22,7 +22,7 @@ use crate::ui::diff::DiffPresentation;
 use crate::git::identity;
 use crate::git::ops::OpOutcome;
 use crate::git::{
-    BlameLine, BlamedFile, BranchDrop, BranchDropAction, BranchDropRelation, CommitMetadata,
+    BlameLine, BlamedFile, BranchDrop, BranchDropAction, BranchDropRelation, CommitMetadata, CommitRange,
     CommitSignature, DiffTarget, FileChange, FileRevision, GitJob,
     ForcePushTarget, GitOpRequest, PullMode, ReadSlot, RefInfo, RepoData, RepoRead, ResetMode, UndoAction,
 };
@@ -291,6 +291,7 @@ pub struct CachedTabState {
 #[derive(Default)]
 pub struct TabViewState {
     pub selected_commit: Option<String>,
+    pub commit_range: Option<Arc<CommitRange>>,
     history_limit: Option<usize>,
     pub center_view: CenterView,
     pub selected_file_path: Option<String>,
@@ -329,8 +330,11 @@ impl TabViewState {
     fn apply_outcome(&mut self, out: OpOutcome) -> bool {
         let mut rewrote_selection = false;
         if let Some((old, new)) = out.rewritten_commit {
-            if self.selected_commit.as_ref() == Some(&old) {
+            if self.selected_commit.as_ref() == Some(&old)
+                || self.commit_range.as_ref().is_some_and(|range| range.newest() == old)
+            {
                 self.selected_commit = Some(new);
+                self.commit_range = None;
                 self.center_view = CenterView::Graph;
                 self.selected_file_path = None;
                 self.expanded_inspector_folders.clear();
@@ -461,7 +465,7 @@ fn busy_op_for(op: &GitOpRequest) -> BusyOp {
             BusyOp::Push
         }
         GitOpRequest::Commit { amend_head, .. } => BusyOp::Commit { amend: amend_head.is_some() },
-        GitOpRequest::RewriteMessage { .. } => BusyOp::Other,
+        GitOpRequest::RewriteMessage { .. } | GitOpRequest::Squash { .. } => BusyOp::Other,
         GitOpRequest::CreateBranch { .. }
         | GitOpRequest::Checkout(_)
         | GitOpRequest::CheckoutTracking { .. }
@@ -1368,7 +1372,7 @@ impl AppState {
         self.diff_version += 1;
         self.request_missing_avatars();
         if let Some(sha) = self.tab.selected_commit.clone() {
-            self.select_commit(sha);
+            self.request_selected_commit_files(sha);
         }
         self.reload_active_diff();
         if let Some(tx) = &self.worker {
@@ -1477,7 +1481,11 @@ impl AppState {
     }
 
     pub fn select_commit(&mut self, sha: String) {
-        if self.tab.selected_commit.as_deref() == Some(sha.as_str()) {
+        let had_range = self.tab.commit_range.take().is_some();
+        if had_range {
+            self.close_diff();
+        }
+        if !had_range && self.tab.selected_commit.as_deref() == Some(sha.as_str()) {
             if sha == "__wip__" || self.commit_files_sha.as_deref() == Some(sha.as_str()) {
                 return;
             }
@@ -1495,6 +1503,50 @@ impl AppState {
             return;
         }
         self.request_commit_files(sha);
+    }
+
+    pub fn select_graph_commit(&mut self, sha: String, extend: bool) {
+        if extend
+            && let Some(anchor) = self.tab.selected_commit.as_deref()
+            && let Some(range) = self.repo.as_ref().and_then(|repo| repo.first_parent_range(anchor, &sha))
+        {
+            if self.tab.commit_range.as_deref() != Some(&range) {
+                self.close_file_history();
+                self.close_diff();
+                self.tab.commit_range = Some(Arc::new(range));
+                self.tab.expanded_inspector_folders.clear();
+                self.commit_metadata = None;
+                self.message_edit = None;
+                self.commit_files.clear();
+                self.commit_files_sha = None;
+                self.request_selected_commit_files(sha);
+            }
+        } else {
+            self.select_commit(sha);
+        }
+    }
+
+    pub fn squash_request(&self, clicked: &str) -> Option<GitOpRequest> {
+        let range = self.tab.commit_range.as_ref()?;
+        if !range.commits.iter().any(|sha| sha == clicked) {
+            return None;
+        }
+        let repo = self.repo.as_ref()?;
+        let (branch, head) = repo.head_branch.as_ref().zip(repo.head_sha.as_ref())?;
+        if (head != range.newest() && repo.first_parent_range(head, range.newest()).is_none())
+            || range.has_merge
+        {
+            return None;
+        }
+        Some(GitOpRequest::Squash { range: range.clone(), branch: branch.clone(), head: head.clone() })
+    }
+
+    fn request_selected_commit_files(&mut self, sha: String) {
+        if let Some(range) = &self.tab.commit_range {
+            self.request_repo_read(&self.inspector_read, RepoRead::RangeFiles(range.clone()));
+        } else if sha != "__wip__" {
+            self.request_commit_files(sha);
+        }
     }
 
     fn request_commit_files(&mut self, sha: String) {
@@ -1566,7 +1618,7 @@ impl AppState {
     }
 
     pub fn edit_selected_message(&mut self, tx: &mut Tx) {
-        if self.is_op_busy() {
+        if self.is_op_busy() || self.tab.commit_range.is_some() {
             return;
         }
         let (Some(repo), Some(sha), Some(metadata)) = (
@@ -1958,12 +2010,22 @@ impl AppState {
             });
         let refresh_selection = selected == previous && selected != Some("__wip__");
         let selected = selected.map(str::to_owned);
+        if self.tab.commit_range.as_ref().is_some_and(|range| {
+            // The history is topological, so the first-parent chain between loaded endpoints is loaded too.
+            data.commit_by_sha(range.newest()).is_none() || data.commit_by_sha(range.oldest()).is_none()
+        }) {
+            self.tab.commit_range = None;
+            self.commit_files.clear();
+            self.commit_files_sha = None;
+            self.tab.expanded_inspector_folders.clear();
+            self.close_diff();
+        }
 
         self.repo = Some(data);
         self.graph_version += 1;
         self.request_missing_avatars();
         match selected {
-            Some(sha) if refresh_selection => self.request_commit_files(sha),
+            Some(sha) if refresh_selection => self.request_selected_commit_files(sha),
             Some(sha) => self.select_commit(sha),
             None => {
                 self.tab.selected_commit = None;
@@ -2008,7 +2070,9 @@ impl AppState {
         res: Result<Vec<FileChange>, String>,
         metadata: Option<CommitMetadata>,
     ) {
-        if epoch != self.load_gen || self.tab.selected_commit.as_deref() != Some(sha.as_str()) {
+        if epoch != self.load_gen || self.tab.commit_range.is_some()
+            || self.tab.selected_commit.as_deref() != Some(sha.as_str())
+        {
             return;
         }
         self.commit_metadata = metadata;
@@ -2021,6 +2085,20 @@ impl AppState {
                 self.commit_files_sha = Some(sha);
             }
             Err(e) => self.notify(e, true),
+        }
+    }
+
+    pub fn on_range_files_loaded(&mut self, epoch: u64, res: Result<Vec<FileChange>, String>) {
+        if epoch == self.load_gen && self.tab.commit_range.is_some() {
+            match res {
+                Ok(files) => {
+                    if self.commit_files != files {
+                        self.inspector_files.invalidate_commit();
+                        self.commit_files = files;
+                    }
+                }
+                Err(error) => self.notify(error, true),
+            }
         }
     }
 
@@ -2337,6 +2415,7 @@ pub fn op_requires_profile(op: &GitOpRequest) -> bool {
         op,
         GitOpRequest::Commit { .. }
             | GitOpRequest::RewriteMessage { .. }
+            | GitOpRequest::Squash { .. }
             | GitOpRequest::Merge { .. }
             | GitOpRequest::Rebase { .. }
             | GitOpRequest::BranchDrop { action: BranchDropAction::Merge | BranchDropAction::Rebase, .. }

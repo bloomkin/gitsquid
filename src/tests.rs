@@ -266,6 +266,118 @@ fn destructive_ref_actions_wait_for_confirmation() {
 }
 
 #[test]
+fn shift_selected_commits_show_the_net_diff_and_squash_from_any_selected_row() {
+    let repo = git::test_repo::TestRepo::with_author();
+    let root = std::path::Path::new(repo.path());
+    let content = "original first line\n".to_owned() + &"unchanged content\n".repeat(12);
+    std::fs::write(root.join("before"), &content).unwrap();
+    repo.git(&["add", "before"]);
+    repo.git(&["commit", "-m", "Base"]);
+    let base = repo.oid("HEAD");
+    repo.git(&["branch", "side"]);
+    std::fs::write(root.join("temporary"), "temporary change\n").unwrap();
+    repo.git(&["add", "temporary"]);
+    repo.git(&["commit", "-m", "First change"]);
+    let first = repo.oid("HEAD");
+    repo.git(&["switch", "side"]);
+    repo.git(&["commit", "--allow-empty", "-m", "Side change"]);
+    let side = repo.oid("HEAD");
+    repo.git(&["switch", "main"]);
+    repo.git(&["mv", "before", "after"]);
+    repo.git(&["commit", "-m", "Rename file"]);
+    let middle = repo.oid("HEAD");
+    repo.git(&["rm", "temporary"]);
+    let edited = content.replace("original", "updated");
+    std::fs::write(root.join("after"), &edited).unwrap();
+    repo.git(&["commit", "-am", "Finish change"]);
+    let last = repo.oid("HEAD");
+    repo.git(&["commit", "--allow-empty", "-m", "Keep this descendant"]);
+    let tree = repo.oid("HEAD^{tree}");
+    std::fs::write(root.join("after"), format!("{edited}staged\n")).unwrap();
+    repo.git(&["add", "after"]);
+    std::fs::write(root.join("after"), format!("{edited}unstaged\n")).unwrap();
+
+    let (worker, jobs) = std::sync::mpsc::channel();
+    let mut state = AppState::from_config(AppConfig::default());
+    state.config.add_repo_to_active_group(repo.path());
+    state.config.add_or_update_profile(config::Profile {
+        id: "test".into(),
+        name: "Test".into(),
+        git_name: "Test Author".into(),
+        git_email: "test@example.com".into(),
+        ssh_key: String::new(),
+        sign_commits: false,
+        signing_key: None,
+        color: config::PROFILE_COLORS[0].into(),
+    });
+    state.config.bind_repo_profile(repo.path(), "test");
+    state.identity_status.insert(repo.path().into(), Ok(()));
+    state.repo = Some(git::repo::load_repo(repo.path(), 50).unwrap());
+    assert!(state.repo.as_ref().unwrap().first_parent_range(&side, &last).is_none());
+    let from_root = state.repo.as_ref().unwrap().first_parent_range(&base, &last).unwrap();
+    let root_files = git::repo::load_range_files(repo.path(), &from_root).unwrap();
+    assert_eq!(root_files.len(), 1);
+    assert_eq!(root_files[0].status, git::FileStatus::Added);
+    state.worker = Some(worker);
+
+    let mut rt = runtime(state);
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    click(&mut rt, &format!("gr-{first}"));
+    rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods { shift: true, ..Default::default() }));
+    rt.frame(FRAME);
+    click(&mut rt, &format!("gr-{last}"));
+    rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
+    rt.frame(FRAME);
+    let range = rt.state.tab.commit_range.clone().unwrap();
+    assert_eq!(range.commits, [last, middle.clone(), first]);
+    assert!(jobs.try_iter().any(|job| matches!(job, git::GitJob::Read {
+        kind: git::RepoRead::RangeFiles(requested), ..
+    } if requested == range)));
+    assert!(rt.find("range-inspector-header").is_some());
+    assert!(rt.find(&format!("range-commit-{side}")).is_none());
+    let files = git::repo::load_range_files(repo.path(), &range).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].old_path.as_deref(), Some("before"));
+    rt.update(|s, _| s.on_range_files_loaded(s.load_gen, Ok(files)));
+    rt.frame(FRAME);
+    click(&mut rt, "cfile-after");
+    let CenterView::Diff(panel) = &rt.state.tab.center_view else { panic!("combined diff did not open") };
+    let diff = git::diff::load_diff(repo.path(), &panel.target, false, config::DiffViewMode::Unified).unwrap();
+    assert_eq!(diff.old_path, "before");
+    assert!(diff.hunks.iter().flat_map(|hunk| &hunk.lines).any(|line| {
+        line.kind == git::diff::DiffLineKind::Add && line.text == "updated first line"
+    }));
+
+    press(&mut rt, Key::Left);
+    let (x, y) = rt.find(&format!("gr-{middle}")).unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(FRAME);
+    click(&mut rt, "commit-squash");
+    assert!(rt.state.modal.is_none());
+    let (op_id, op) = jobs.try_iter().find_map(|job| match job {
+        git::GitJob::RunOp { op_id, op: op @ git::GitOpRequest::Squash { .. }, .. } => Some((op_id, op)),
+        _ => None,
+    }).unwrap();
+    let outcome = git::ops::execute_op(repo.path(), op).unwrap();
+    let (_, squashed) = outcome.rewritten_commit.as_ref().unwrap();
+    assert_eq!(repo.oid("HEAD^"), *squashed);
+    assert_eq!(repo.oid("HEAD^^"), base);
+    assert_eq!(repo.oid("HEAD^{tree}"), tree);
+    assert_eq!(repo.oid("side"), side);
+    assert_eq!(repo.git(&["show", "-s", "--format=%s", "HEAD"]), "Keep this descendant");
+    assert_eq!(repo.git(&["show", "-s", "--format=%B", squashed]), "First change\n\nRename file\n\nFinish change");
+    assert_eq!(repo.git(&["show", ":after"]), format!("{edited}staged"));
+    assert_eq!(std::fs::read_to_string(root.join("after")).unwrap(), format!("{edited}unstaged\n"));
+    let squashed = squashed.clone();
+    let reloaded = git::repo::load_repo(repo.path(), 50);
+    rt.update(|s, _| s.on_op_finished(op_id, repo.path().into(), Ok(outcome), reloaded));
+    assert!(rt.state.tab.commit_range.is_none());
+    assert_eq!(rt.state.tab.selected_commit.as_deref(), Some(squashed.as_str()));
+}
+
+#[test]
 fn profile_signing_picker_enables_save_and_configures_assigned_repositories() {
     let first = git::test_repo::TestRepo::new();
     let second = git::test_repo::TestRepo::new();

@@ -443,6 +443,13 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
                 ..OpOutcome::ok(None)
             })
         }
+        GitOpRequest::Squash { range, branch, head } => {
+            let new_sha = super::rewrite::squash(repo, &range, &branch, &head)?;
+            Ok(OpOutcome {
+                rewritten_commit: Some((range.newest().to_owned(), new_sha)),
+                ..OpOutcome::default()
+            })
+        }
         GitOpRequest::StashSave {
             message,
             include_untracked,

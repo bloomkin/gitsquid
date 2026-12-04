@@ -205,6 +205,25 @@ pub struct RepoData {
 }
 
 impl RepoData {
+    pub fn first_parent_range(&self, a: &str, b: &str) -> Option<CommitRange> {
+        if a == b {
+            return None;
+        }
+        let mut history = self.commits.iter().filter(|c| !c.is_wip && c.stash_index.is_none());
+        let newest = history.find(|c| c.sha == a || c.sha == b)?;
+        let end = if newest.sha == a { b } else { a };
+        let mut commits = vec![newest.sha.clone()];
+        let mut has_merge = newest.parents.len() > 1;
+        let mut current = newest;
+        while current.sha != end {
+            let parent = current.parents.first()?;
+            current = history.find(|c| c.sha == *parent)?;
+            commits.push(current.sha.clone());
+            has_merge |= current.parents.len() > 1;
+        }
+        Some(CommitRange { commits, base: current.parents.first().cloned(), has_merge })
+    }
+
     pub fn total_wip_changes(&self) -> usize {
         self.unstaged.len() + self.staged.len()
     }
@@ -487,6 +506,7 @@ pub enum GitJob {
 
 pub enum RepoRead {
     CommitFiles(String),
+    RangeFiles(Arc<CommitRange>),
     Diff { target: DiffTarget, ignore_ws: bool, mode: DiffViewMode },
     File(DiffTarget),
     FileHistory { target: DiffTarget, include_revisions: bool },
@@ -524,11 +544,38 @@ pub enum BranchDropAction {
     Reset(ResetMode),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct CommitRange {
+    // Newest to oldest along the first-parent chain.
+    pub commits: Vec<String>,
+    pub base: Option<String>,
+    pub has_merge: bool,
+}
+
+impl CommitRange {
+    pub fn newest(&self) -> &str {
+        &self.commits[0]
+    }
+
+    pub fn oldest(&self) -> &str {
+        &self.commits[self.commits.len() - 1]
+    }
+
+    fn diff_base(&self, repo: &str) -> Result<String, String> {
+        match &self.base {
+            Some(base) => Ok(base.clone()),
+            None => git_write_stdin(repo, &["hash-object", "-t", "tree", "--stdin"], b"")
+                .map(|oid| oid.trim().to_owned()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DiffTarget {
     WipUnstaged(String),
     WipStaged(String),
     CommitFile { sha: String, path: String },
+    RangeFile { range: Arc<CommitRange>, path: String, old_path: Option<String> },
     StashFile { selector: String, path: String },
 }
 
@@ -543,6 +590,7 @@ impl DiffTarget {
     pub fn revision(&self) -> Option<&str> {
         match self {
             Self::CommitFile { sha, .. } => Some(sha),
+            Self::RangeFile { range, .. } => Some(range.newest()),
             Self::StashFile { selector, .. } => Some(selector),
             _ => None,
         }
@@ -551,7 +599,8 @@ impl DiffTarget {
     pub fn path(&self) -> &str {
         match self {
             Self::WipUnstaged(path) | Self::WipStaged(path)
-            | Self::CommitFile { path, .. } | Self::StashFile { path, .. } => path,
+            | Self::CommitFile { path, .. } | Self::RangeFile { path, .. }
+            | Self::StashFile { path, .. } => path,
         }
     }
 }
@@ -631,6 +680,7 @@ pub enum GitOpRequest {
         amend_head: Option<String>,
     },
     RewriteMessage { sha: String, branch: String, head: String, message: String },
+    Squash { range: Arc<CommitRange>, branch: String, head: String },
     StashSave {
         message: String,
         include_untracked: bool,
@@ -940,6 +990,10 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
                     let metadata = (!sha.starts_with("__stash_"))
                         .then(|| repo::load_commit_metadata(&repo, &sha).ok()).flatten();
                     request.deliver(handle, move |s| s.on_commit_files_loaded(epoch, sha, files, metadata));
+                }
+                RepoRead::RangeFiles(range) => {
+                    let files = repo::load_range_files(&repo, &range);
+                    request.deliver(handle, move |s| s.on_range_files_loaded(epoch, files));
                 }
                 RepoRead::Diff { target, ignore_ws, mode } => {
                     let diff = diff::load_diff(&repo, &target, ignore_ws, mode);

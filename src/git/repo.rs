@@ -559,6 +559,18 @@ pub fn load_commit_files(repo: &str, sha: &str) -> Result<Vec<FileChange>, Strin
             sha,
         ],
     )?;
+    Ok(parse_changed_files(&out))
+}
+
+pub fn load_range_files(repo: &str, range: &super::CommitRange) -> Result<Vec<FileChange>, String> {
+    let base = range.diff_base(repo)?;
+    let out = git_read(repo, &[
+        "diff", "--name-status", "--find-renames", "-z", &base, range.newest(), "--",
+    ])?;
+    Ok(parse_changed_files(&out))
+}
+
+fn parse_changed_files(out: &str) -> Vec<FileChange> {
     let mut tokens = out.split('\0');
     let mut files = Vec::new();
     while let Some(status) = tokens.find_map(|token| token.chars().next()) {
@@ -567,7 +579,7 @@ pub fn load_commit_files(repo: &str, sha: &str) -> Result<Vec<FileChange>, Strin
             files.push(file_change(path, old_path, char_to_status(status)));
         }
     }
-    Ok(files)
+    files
 }
 
 pub fn load_file_content(repo: &str, path: &str, sha: Option<&str>) -> Result<String, String> {
@@ -654,6 +666,7 @@ fn parse_blame(raw: &str) -> Vec<BlameLine> {
 pub fn load_file_history(repo: &str, target: &DiffTarget, max: usize) -> Result<Vec<FileRevision>, String> {
     let base = match target {
         DiffTarget::CommitFile { sha, .. } => sha.clone(),
+        DiffTarget::RangeFile { range, .. } => range.newest().to_owned(),
         DiffTarget::StashFile { selector, .. } => format!("{selector}^1"),
         _ => {
             if git_read(repo, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {

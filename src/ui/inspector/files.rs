@@ -281,7 +281,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme, section: Section) -> El
                         build_commit_file_row(
                             theme,
                             file,
-                            s.tab.selected_commit.as_deref().unwrap_or_default(),
+                            s.commit_file_target(file),
                             selected,
                             padding,
                             path_mode,
@@ -345,6 +345,14 @@ fn build_folder(s: &AppState, theme: &'static Theme, folder: &FolderRow) -> El {
 }
 
 impl AppState {
+    fn commit_file_target(&self, file: &FileChange) -> DiffTarget {
+        if let Some(range) = &self.tab.commit_range {
+            DiffTarget::RangeFile { range: range.clone(), path: file.path.clone(), old_path: file.old_path.clone() }
+        } else {
+            DiffTarget::for_commit(self.tab.selected_commit.as_deref().unwrap_or_default(), file.path.clone())
+        }
+    }
+
     pub fn enter_selected_commit_diff(&mut self, tx: &mut Tx) {
         self.move_inspector_selection(None, tx);
     }
@@ -412,7 +420,7 @@ impl AppState {
         }
         let (section, path) = files.nth(index)?;
         Some(match section {
-            Section::Commit => DiffTarget::for_commit(sha, path.to_owned()),
+            Section::Commit => self.commit_file_target(first_files.iter().find(|file| file.path == path)?),
             Section::Staged => DiffTarget::WipStaged(path.to_owned()),
             Section::Unstaged => DiffTarget::WipUnstaged(path.to_owned()),
         })

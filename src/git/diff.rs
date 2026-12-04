@@ -94,13 +94,19 @@ fn load_diff_with_context(
     full_context: bool,
 ) -> Result<DiffFile, String> {
     let path = target.path();
-    let mut args = Vec::with_capacity(11);
+    let mut args = Vec::with_capacity(14);
+    let base;
     let revision = match target {
         DiffTarget::WipUnstaged(_) => { args.push("diff"); None }
         DiffTarget::WipStaged(_) => { args.extend(["diff", "--cached"]); None }
         DiffTarget::CommitFile { sha, .. } => {
             args.extend(["show", "--format=", "--root"]);
             Some(sha.as_str())
+        }
+        DiffTarget::RangeFile { range, .. } => {
+            base = range.diff_base(repo)?;
+            args.extend(["--literal-pathspecs", "diff", "--find-renames", &base]);
+            Some(range.newest())
         }
         DiffTarget::StashFile { selector, .. } => {
             args.extend(["stash", "show", "-p", "--include-untracked"]);
@@ -113,6 +119,9 @@ fn load_diff_with_context(
         args.push("-w");
     }
     args.extend(["--", path]);
+    if let DiffTarget::RangeFile { old_path: Some(old_path), .. } = target {
+        args.push(old_path);
+    }
 
     let bytes = git_read_prefix(repo, &args, MAX_DIFF_BYTES + 4)?;
     let stdout = String::from_utf8_lossy(&bytes);

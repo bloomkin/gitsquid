@@ -3,8 +3,10 @@ mod message;
 
 pub(crate) use files::InspectorFiles;
 
-use rune::{Color, Cursor, El, Span, Tx, col, el, icon, row};
-use rune_kit::{Checkbox, Spinner, TextArea, TextInput};
+use std::borrow::Cow;
+
+use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Span, Tx, col, el, icon, row};
+use rune_kit::{Checkbox, ScrollBar, Spinner, TextArea, TextInput};
 
 use crate::config::initials_of;
 use crate::git::{DiffTarget, FileChange, FileStatus, GitOpRequest};
@@ -61,6 +63,9 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     };
     if sel_sha == "__wip__" {
         return build_wip_inspector(s, theme, repo);
+    }
+    if let Some(range) = &s.tab.commit_range {
+        return build_range_inspector(base, s, theme, range);
     }
     let Some(commit) = repo.commit_by_sha(sel_sha) else {
         return empty(base, "Commit not loaded");
@@ -215,18 +220,59 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 .child(message::build(s, theme, commit))
                 .child(author_row),
         )
-        .child(
-            col()
-                .w_full()
-                .px(12.0)
-                .pt(16.0)
-                .pb(7.0)
-                .gap(12.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.border)
-                .child(summarize_changes(theme, &s.commit_files))
-                .child(mode_bar),
-        )
+        .child(commit_file_controls(theme, &s.commit_files, mode_bar))
         .child(files::build(s, theme, files::Section::Commit))
+}
+
+fn build_range_inspector(
+    base: El,
+    s: &AppState,
+    theme: &'static Theme,
+    range: &crate::git::CommitRange,
+) -> El {
+    const ROW_HEIGHT: f32 = 34.0;
+    let list = col().key("range-commit-rows").w_full().growth(GrowthSpec::default())
+        .virtual_rows_version((s.config.settings.theme, s.graph_version, range.newest(), range.oldest()))
+        .virtual_rows(
+            range.commits.len(), ROW_HEIGHT,
+            |s: &AppState, index| {
+                let sha = s.tab.commit_range.as_ref().and_then(|range| range.commits.get(index));
+                Cow::Owned(match sha {
+                    Some(sha) => format!("range-commit-{sha}"),
+                    None => format!("range-commit-index-{index}"),
+                })
+            },
+            move |s: &AppState, index| {
+                let commit = s.tab.commit_range.as_ref().and_then(|range| range.commits.get(index))
+                    .and_then(|sha| s.repo.as_ref()?.commit_by_sha(sha));
+                let item = row().w_full().h(ROW_HEIGHT).px(10.0).gap(8.0).center_y()
+                    .border_sides([0.0, 0.0, 1.0, 0.0], theme.border);
+                let Some(commit) = commit else { return item };
+                item.child(ui_text(&commit.subject, 12.0, 500.0, theme.text).grow(1.0).min_w(0.0).truncate())
+                    .child(mono_text(&commit.short_sha, 11.0, 400.0, theme.text_muted))
+            },
+        );
+    base.child(
+        row().key("range-inspector-header").w_full().h(34.0).center()
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme.border)
+            .child(ui_text(format!("{} commits selected", range.commits.len()), 12.0, 600.0, theme.text)),
+    )
+    .child(
+        col().key("range-commits").w_full().h((range.commits.len().min(5) as f32) * ROW_HEIGHT)
+            .fill(theme.inset).scroll(ScrollSpec::default()).child(list).scroll_bar(&theme.kit),
+    )
+    .child(commit_file_controls(
+        theme, &s.commit_files,
+        row().w_full().center().child(view_mode_switch(theme, "insp", s.inspector_mode)),
+    ))
+    .child(files::build(s, theme, files::Section::Commit))
+}
+
+fn commit_file_controls(theme: &'static Theme, files: &[FileChange], mode_bar: El) -> El {
+    col().w_full().px(12.0).pt(16.0).pb(7.0).gap(12.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.border)
+        .child(summarize_changes(theme, files))
+        .child(mode_bar)
 }
 
 fn view_mode_switch(theme: &'static Theme, scope: &str, mode: InspectorViewMode) -> El {
@@ -350,12 +396,11 @@ fn changed_file_row(theme: &'static Theme, file: &FileChange, selected: bool, pl
 fn build_commit_file_row(
     theme: &'static Theme,
     f: &FileChange,
-    sha: &str,
+    target: DiffTarget,
     selected: bool,
     pl: f32,
     show_dir: bool,
 ) -> El {
-    let target = DiffTarget::for_commit(sha, f.path.clone());
     changed_file_row(theme, f, selected, pl, show_dir)
         .on_press_tx(move |s: &mut AppState, tx| {
             tx.blur();

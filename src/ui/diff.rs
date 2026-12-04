@@ -634,7 +634,7 @@ fn build_hunk_header_row(
         ],
         DiffTarget::WipStaged(_) => &[("unstage", "Unstage Hunk", "Unstaging...", true, true)],
         DiffTarget::CommitFile { .. } => &[("revert", "Revert Hunk", "Reverting...", false, true)],
-        DiffTarget::StashFile { .. } => &[],
+        DiffTarget::StashFile { .. } | DiffTarget::RangeFile { .. } => &[],
     };
     for &(name, label, progress, cached, reverse) in actions {
         let key = format!("{name}-hunk-{hunk_idx}");
