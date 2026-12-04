@@ -12,6 +12,7 @@ use crate::state::{AppState, SettingsTab};
 use super::controls::{
     action_btn, close_button, ghost_btn, neutral_control, primary_btn, raised_btn, raised_control,
 };
+use super::dialogs::focus_on_mount;
 #[cfg(not(target_os = "macos"))]
 use super::theme::ICON_BRANCH;
 use super::theme::{
@@ -1176,8 +1177,9 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
     col()
         .w_full()
         .gap(10.0)
-        .children(fields.into_iter().map(|(label, placeholder, edit, mono, on_edit)| {
+        .children(fields.into_iter().enumerate().map(|(index, (label, placeholder, edit, mono, on_edit))| {
             let input = styled_input(theme, edit, placeholder, label, mono, on_edit);
+            let input = if index == 0 { focus_on_mount(input, "profile-display-name") } else { input };
             labeled_field(theme, label, None, input)
         }))
         .child(
@@ -1371,8 +1373,8 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
         &s.settings_edits.new_group, "New group name", "New group name", false, |s| &mut s.settings_edits.new_group,
     )
         .on_submit(create_group_inline)
-        .build(&theme.kit)
-        .key("settings-new-group-input");
+        .build(&theme.kit);
+    let new_input = focus_on_mount(new_input, "settings-new-group-input");
 
     let mut add_btn = primary_btn(theme, "set-grp-add", "Add group", can_add);
     if can_add {

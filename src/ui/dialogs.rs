@@ -501,14 +501,13 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                     MenuItem::new("Create tag here...")
                         .key("commit-create-tag")
                         .icon(&ICON_TAG)
-                        .on_select_tx(move |s: &mut AppState, tx| {
+                        .on_select(move |s: &mut AppState| {
                             s.context_menu = None;
                             s.dialog_input1 = TextEdit::default();
                             s.dialog_input2 = TextEdit::default();
                             s.modal = Some(ModalState::CreateTag {
                                 target_sha: s_tag.clone(),
                             });
-                            tx.focus_when_shown("tag-name-input", true);
                         }),
                 )
                 .item(git_item("Checkout this commit", GitOpRequest::Checkout(sha.clone())))
@@ -761,18 +760,11 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             let t1 = target_sha.clone();
             let t2 = target_sha.clone();
             let short = &target_sha[..target_sha.len().min(7)];
-            let name = field(First, "Tag name", "v1.0.0", true);
-            let name_input = name.input.build(&theme.kit).key("tag-name-input");
             ModalShell::new("dlg-tag", "Create tag")
                 .width(440.0)
                 .lead_icon(&ICON_TAG, theme.ui_accent())
                 .child(modal_reference(theme, "At commit", text(short)))
-                .child(labeled_field(
-                    theme,
-                    "Tag name",
-                    None,
-                    wrap_input_box(theme, name.focused, name_input),
-                ))
+                .child(field(First, "Tag name", "v1.0.0", true).build(theme, None))
                 .child(
                     field(Second, "Message", "Annotated tag message", false)
                         .submit(move |s| submit_create_tag(s, &t1))
@@ -1311,6 +1303,10 @@ fn modal_reference(theme: &Theme, label: &str, value: El) -> El {
         .child(value.font(mono_font(12.5, 500.0)).color(theme.text_dim))
 }
 
+pub(super) fn focus_on_mount(input: El, key: &'static str) -> El {
+    input.key(key).on_mount(move |_: &mut AppState, tx| tx.focus_when_shown(key, true))
+}
+
 #[derive(Clone, Copy)]
 enum DialogInput {
     First,
@@ -1334,6 +1330,7 @@ impl DialogInput {
             input: plain_input(edit, placeholder, label, mono, self.accessor()),
             label,
             focused: edit.focused,
+            primary: matches!(self, Self::First),
         }
     }
 }
@@ -1342,6 +1339,7 @@ struct DialogTextField {
     input: TextInput,
     label: &'static str,
     focused: bool,
+    primary: bool,
 }
 
 impl DialogTextField {
@@ -1351,8 +1349,17 @@ impl DialogTextField {
     }
 
     fn build(self, theme: &'static Theme, hint: Option<&'static str>) -> El {
+        labeled_field(theme, self.label, hint, self.build_box(theme))
+    }
+
+    fn build_box(self, theme: &'static Theme) -> El {
         let input = self.input.build(&theme.kit);
-        labeled_field(theme, self.label, hint, wrap_input_box(theme, self.focused, input))
+        let input = if self.primary {
+            focus_on_mount(input, "dialog-primary-input")
+        } else {
+            input
+        };
+        wrap_input_box(theme, self.focused, input)
     }
 }
 
@@ -1365,8 +1372,7 @@ fn folder_field(
     browse_key: &'static str,
     browse_title: &'static str,
 ) -> El {
-    let field = slot.field(s, label, placeholder, true);
-    let input = wrap_input_box(theme, field.focused, field.input.build(&theme.kit));
+    let input = slot.field(s, label, placeholder, true).build_box(theme);
     let input = browse_field(theme, input, browse_key, "Browse folder", move |_, tx| {
         let opts = FileDialogOptions { title: browse_title.into(), ..Default::default() };
         tx.open_folder(opts, move |s: &mut AppState, res, _| {

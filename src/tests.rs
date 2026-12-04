@@ -184,6 +184,55 @@ fn diff_code_selection_copies_across_virtualized_rows() {
 }
 
 #[test]
+fn input_dialogs_accept_typing_as_soon_as_they_open() {
+    let mut rt = runtime(fixture_state(false, true));
+    rt.on_key = Some(on_key);
+    rt.frame(0.0);
+    click(&mut rt, "group-switcher");
+    click(&mut rt, "grp-new-btn");
+    press(&mut rt, Key::Text("New workspace".into()));
+    assert_eq!(rt.state.dialog_input1.text, "New workspace");
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.config.active_group().name, "New workspace");
+
+    for modal in [
+        ModalState::CreateBranch { start_point: "HEAD".into() },
+        ModalState::CreateTag { target_sha: "HEAD".into() },
+        ModalState::AddRemote,
+        ModalState::AddWorktree,
+        ModalState::AddSubmodule,
+        ModalState::CloneRepo,
+    ] {
+        rt.update(|s, _| {
+            s.dialog_input1 = rune::TextEdit::default();
+            s.dialog_input2 = rune::TextEdit::default();
+            s.modal = Some(modal.clone());
+        });
+        rt.frame(FRAME);
+        press(&mut rt, Key::Text("primary".into()));
+        assert_eq!(rt.state.dialog_input1.text, "primary", "{modal:?}");
+        if modal == ModalState::CloneRepo {
+            press(&mut rt, Key::Tab);
+            press(&mut rt, Key::Text("destination".into()));
+            assert_eq!(rt.state.dialog_input2.text, "destination");
+        }
+        press(&mut rt, Key::Escape);
+    }
+
+    rt.update(|s, _| s.open_profile_picker_for_repo("/repos/example".into()));
+    rt.frame(FRAME);
+    click(&mut rt, "pick-create-new");
+    press(&mut rt, Key::Text("Profile name".into()));
+    assert_eq!(rt.state.profile_editor.name.text, "Profile name");
+    press(&mut rt, Key::Escape);
+
+    click(&mut rt, "group-switcher");
+    click(&mut rt, "grp-manage-btn");
+    press(&mut rt, Key::Text("Another workspace".into()));
+    assert_eq!(rt.state.settings_edits.new_group.text, "Another workspace");
+}
+
+#[test]
 fn destructive_ref_actions_wait_for_confirmation() {
     let (worker, jobs) = std::sync::mpsc::channel();
     let mut state = fixture_state(false, true);
