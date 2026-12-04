@@ -430,10 +430,10 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     return el().h(ROW_H);
                 };
                 let refs = indexed_refs(repo, &c.sha);
-                let selected = s.tab.commit_range.as_ref().map_or_else(
-                    || s.tab.selected_commit.as_deref() == Some(c.sha.as_str()),
-                    |range| range.commits.contains(&c.sha),
-                );
+                let single_selected = s.tab.commit_range.is_none()
+                    && s.tab.selected_commit.as_deref() == Some(c.sha.as_str());
+                let selected = single_selected
+                    || s.tab.commit_range.as_ref().is_some_and(|range| range.commits.contains(&c.sha));
                 let avatar = s
                     .avatar_for_email(&c.author_email)
                     .filter(|img| img.is_ready());
@@ -446,19 +446,21 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 } else {
                     None
                 };
+                let drop_target = s.graph_branch_drag.as_ref().and_then(|drag| drag.target.as_ref())
+                    .filter(|target| target.sha == c.sha);
+                let drop_label = drop_target.and_then(|target| target.label_key.as_deref());
+                let branch_cell = build_branch_cell(theme, gr, &c.sha, refs, ghost_ref, single_selected, drop_label);
                 build_graph_row(
                     theme,
                     row_idx,
                     gr,
                     c,
-                    refs,
-                    ghost_ref,
+                    branch_cell,
                     graph_w,
                     selected,
                     avatar,
                     wip,
-                    s.graph_branch_drag.as_ref().and_then(|drag| drag.target.as_ref())
-                        .filter(|target| target.sha == c.sha),
+                    drop_target,
                 )
             },
         );
@@ -589,13 +591,12 @@ fn build_search_popover(s: &AppState, theme: &'static Theme) -> El {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn build_graph_row<'a>(
+fn build_graph_row(
     theme: &'static Theme,
     row_idx: usize,
     gr: &GraphRow,
     c: &Commit,
-    refs: impl ExactSizeIterator<Item = &'a RefInfo> + Clone,
-    ghost_ref: Option<&RefInfo>,
+    (branch_cell, connector_color): (El, Option<Color>),
     graph_w: f32,
     selected: bool,
     avatar: Option<&Image>,
@@ -638,11 +639,7 @@ fn build_graph_row<'a>(
         row_el = row_el.border_sides([1.0, 0.0, 0.0, 0.0], theme.border);
     }
 
-    // 1. Branch / Tag column (left-aligned pill or hover/selected dimmed ancestor pill)
-    let drop_label = drop_target.and_then(|target| target.label_key.as_deref());
-    let (branch_cell, connector_color) = build_branch_cell(theme, gr, &c.sha, refs, ghost_ref, selected, drop_label);
-
-    // 2. Graph column (lane ribbon + 2px accent bar + GPU canvas tracks + avatar bubble)
+    // Graph column (lane ribbon + 2px accent bar + GPU canvas tracks + avatar bubble)
     let graph_cell = build_graph_cell(
         theme,
         gr,
@@ -653,7 +650,7 @@ fn build_graph_row<'a>(
         &c.author_email,
     );
 
-    // 3. Commit Message column (inset band for highlight matching GRAPH ribbon height)
+    // Commit Message column (inset band for highlight matching GRAPH ribbon height)
     let right_pad = if gr.time_bucket.is_some() { 90.0 } else { 10.0 };
     let msg_bg = if selected {
         theme.graph.message_selected
@@ -798,7 +795,7 @@ fn build_branch_cell<'a>(
     sha: &str,
     refs: impl ExactSizeIterator<Item = &'a RefInfo> + Clone,
     ghost_ref: Option<&RefInfo>,
-    selected: bool,
+    single_selected: bool,
     drop_label: Option<&str>,
 ) -> (El, Option<Color>) {
     let base = row()
@@ -816,6 +813,7 @@ fn build_branch_cell<'a>(
                 &ICON_LAPTOP
             };
             let mut pill = row()
+                .key(format!("branch-ghost-{sha}"))
                 .h(22.0)
                 .px(7.0)
                 .gap(5.0)
@@ -824,7 +822,7 @@ fn build_branch_cell<'a>(
                 .border(1.0, theme.graph.head_border.alpha(0.35))
                 .center_y()
                 .max_w(BRANCH_COL_W - 20.0);
-            if !selected {
+            if !single_selected {
                 pill = pill.group_opacity(0.0, 1.0);
             }
             if ghost.is_head {

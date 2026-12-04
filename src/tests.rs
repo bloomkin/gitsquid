@@ -325,11 +325,26 @@ fn shift_selected_commits_show_the_net_diff_and_squash_from_any_selected_row() {
     rt.on_key = Some(on_key);
     rt.frame(0.0);
     click(&mut rt, &format!("gr-{first}"));
+    let toolbar = rt.find("toolbar").unwrap();
+    rt.pointer_move(toolbar.0, toolbar.1);
+    rt.frame(0.3);
+    let first_ghost = format!("branch-ghost-{first}");
+    assert!(rt.presented(&first_ghost).unwrap().1 > 0.9);
+
     rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods { shift: true, ..Default::default() }));
     rt.frame(FRAME);
     click(&mut rt, &format!("gr-{last}"));
     rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
     rt.frame(FRAME);
+    rt.pointer_move(toolbar.0, toolbar.1);
+    rt.frame(0.3);
+    let middle_ghost = format!("branch-ghost-{middle}");
+    assert_eq!(rt.presented(&first_ghost).unwrap().1, 0.0);
+    assert_eq!(rt.presented(&middle_ghost).unwrap().1, 0.0);
+    let (x, y) = rt.find(&format!("gr-{middle}")).unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.3);
+    assert!(rt.presented(&middle_ghost).unwrap().1 > 0.9);
     let range = rt.state.tab.commit_range.clone().unwrap();
     assert_eq!(range.commits, [last, middle.clone(), first]);
     assert!(jobs.try_iter().any(|job| matches!(job, git::GitJob::Read {
