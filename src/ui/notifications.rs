@@ -1,4 +1,4 @@
-use rune::{Color, Curve, Easing, El, Spring, TextStyle, Transition, col, icon, row};
+use rune::{Curve, Easing, El, Spring, TextStyle, Transition, col, icon, row};
 
 use crate::state::{AppState, Notification, NotificationTone};
 
@@ -77,8 +77,7 @@ fn build_card(
         NotificationTone::Error => (theme.red, &ICON_ERROR_CIRCLE),
     };
 
-    let top_border = mix_color(theme.border_strong, tone_color, if dark { 0.24 } else { 0.28 });
-    let bottom_border = if dark { theme.border_strong } else { theme.control_border };
+    let border = if dark { theme.border_strong } else { theme.control_border };
     let detail_text = n.detail.as_deref().map(|d| clamp_chars(d, MAX_DETAIL_CHARS));
     let has_detail = detail_text.is_some();
 
@@ -172,11 +171,7 @@ fn build_card(
         .radius(10.0)
         .clip_rounded(10.0)
         .fill(theme.elevated)
-        .gradient(
-            tone_color.alpha(if dark { 0.085 } else { 0.055 }),
-            Color::TRANSPARENT,
-        )
-        .border_gradient(1.0, top_border, bottom_border);
+        .border(1.0, border);
 
     card = if has_detail { card.items_start() } else { card.center_y() };
 
@@ -195,16 +190,6 @@ fn build_card(
         )
         .transition_motion(enter_curve.clone(), exit_curve.clone())
         .motion(Spring::new(0.26, 0.0))
-}
-
-fn mix_color(a: Color, b: Color, t: f32) -> Color {
-    let u = 1.0 - t;
-    Color {
-        r: a.r * u + b.r * t,
-        g: a.g * u + b.g * t,
-        b: a.b * u + b.b * t,
-        a: a.a * u + b.a * t,
-    }
 }
 
 fn clamp_chars(text: &str, max_chars: usize) -> String {
