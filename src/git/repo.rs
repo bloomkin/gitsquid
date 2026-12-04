@@ -503,6 +503,14 @@ fn load_submodules(repo: &str) -> Vec<SubmoduleEntry> {
     }).collect()
 }
 
+pub fn load_commit_message(repo: &str, sha: &str) -> Result<String, String> {
+    git_read(repo, &[
+        "show", "-s", "--no-notes", "--no-show-signature", "--encoding=UTF-8",
+        "--format=format:%B", sha, "--",
+    ])
+    .map(|message| message.trim_end_matches('\n').to_owned())
+}
+
 pub fn load_commit_metadata(repo: &str, sha: &str) -> Result<super::CommitMetadata, String> {
     let out = git_read(repo, &[
         "show", "-s", "--no-notes", "--no-show-signature", "--encoding=UTF-8",

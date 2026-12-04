@@ -627,8 +627,8 @@ pub enum GitOpRequest {
         reverse: bool,
     },
     Commit {
-        message: String,
-        amend: bool,
+        message: Option<String>,
+        amend_head: Option<String>,
     },
     RewriteMessage { sha: String, branch: String, head: String, message: String },
     StashSave {

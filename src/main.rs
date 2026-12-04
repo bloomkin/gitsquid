@@ -216,7 +216,7 @@ fn handle_shortcut(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 s.close_repo_tab(s.config.active_group().active_repo);
             }
         }
-        Key::Enter if ev.mods.cmd && s.modal.is_none() => ui::inspector::submit_commit(s),
+        Key::Enter if ev.mods.cmd && s.modal.is_none() => s.submit_commit(),
         _ => return false,
     }
     true

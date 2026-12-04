@@ -412,15 +412,23 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             }
             git_write_stdin(repo, &args, patch.as_bytes()).map(|_| OpOutcome::default())
         }
-        GitOpRequest::Commit { message, amend } => {
+        GitOpRequest::Commit { message, amend_head } => {
             let prev = current_head_sha(repo);
-            let mut args = vec!["commit", "-m", &message];
-            if amend {
+            let mut args = vec!["commit"];
+            if let Some(head) = &amend_head {
+                if head != &prev {
+                    return Err("HEAD changed. Uncheck and reselect Amend previous commit.".into());
+                }
                 args.push("--amend");
+            }
+            if let Some(message) = &message {
+                args.extend(["-m", message]);
+            } else {
+                args.extend(["--no-edit", "--cleanup=verbatim", "--allow-empty-message"]);
             }
             git_write(repo, &args)?;
             Ok(OpOutcome {
-                undo: (!prev.is_empty() && !amend).then(|| UndoAction::MoveRef {
+                undo: (!prev.is_empty() && amend_head.is_none()).then(|| UndoAction::MoveRef {
                     prev_sha: prev,
                     label: "Commit".to_string(),
                 }),

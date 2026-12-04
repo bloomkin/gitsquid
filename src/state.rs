@@ -298,12 +298,34 @@ pub struct TabViewState {
     pub commit_summary: TextEdit,
     pub wip_inline_summary: TextEdit,
     pub commit_desc: TextEdit,
-    pub commit_amend: bool,
+    amend_draft: Option<AmendDraft>,
     pub undo_stack: Vec<UndoAction>,
     pub redo_stack: Vec<UndoAction>,
 }
 
+struct AmendDraft {
+    head: String,
+    message: String,
+    previous_summary: TextEdit,
+    previous_description: TextEdit,
+}
+
 impl TabViewState {
+    pub fn is_amending(&self) -> bool {
+        self.amend_draft.is_some()
+    }
+
+    pub fn keeps_amend_message(&self) -> bool {
+        self.amend_draft.as_ref().is_some_and(|draft| {
+            (self.commit_summary.text.as_str(), self.commit_desc.text.as_str())
+                == CommitMessageEdit::fields(&draft.message)
+        })
+    }
+
+    fn sync_inline_summary(&mut self) {
+        self.wip_inline_summary = TextEdit::new(self.commit_summary.text.clone());
+    }
+
     fn apply_outcome(&mut self, out: OpOutcome) -> bool {
         let mut rewrote_selection = false;
         if let Some((old, new)) = out.rewritten_commit {
@@ -329,7 +351,7 @@ impl TabViewState {
                 self.commit_summary = TextEdit::default();
                 self.wip_inline_summary = TextEdit::default();
                 self.commit_desc = TextEdit::default();
-                self.commit_amend = false;
+                self.amend_draft = None;
             }
         }
         rewrote_selection
@@ -438,7 +460,7 @@ fn busy_op_for(op: &GitOpRequest) -> BusyOp {
         | GitOpRequest::PushTag { .. } => {
             BusyOp::Push
         }
-        GitOpRequest::Commit { amend, .. } => BusyOp::Commit { amend: *amend },
+        GitOpRequest::Commit { amend_head, .. } => BusyOp::Commit { amend: amend_head.is_some() },
         GitOpRequest::RewriteMessage { .. } => BusyOp::Other,
         GitOpRequest::CreateBranch { .. }
         | GitOpRequest::Checkout(_)
@@ -1491,6 +1513,58 @@ impl AppState {
         }
     }
 
+    pub fn toggle_commit_amend(&mut self) {
+        if self.is_op_busy() {
+            return;
+        }
+        if let Some(draft) = self.tab.amend_draft.take() {
+            self.tab.commit_summary = draft.previous_summary;
+            self.tab.commit_desc = draft.previous_description;
+            self.tab.sync_inline_summary();
+            return;
+        }
+        let Some(repo) = &self.repo else { return };
+        let Some(head) = repo.head_sha.clone() else { return };
+        let message = match crate::git::repo::load_commit_message(&repo.path, &head) {
+            Ok(message) => message,
+            Err(error) => return self.notify(error, true),
+        };
+        let (summary, description) = CommitMessageEdit::fields(&message);
+        self.tab.amend_draft = Some(AmendDraft {
+            head,
+            previous_summary: std::mem::replace(&mut self.tab.commit_summary, TextEdit::new(summary)),
+            previous_description: std::mem::replace(&mut self.tab.commit_desc, TextEdit::new(description)),
+            message,
+        });
+        self.tab.sync_inline_summary();
+    }
+
+    pub fn submit_commit(&mut self) {
+        if self.is_op_busy() {
+            return;
+        }
+        let summary = self.tab.commit_summary.text.trim();
+        let keep_message = self.tab.keeps_amend_message();
+        if summary.is_empty() && !keep_message {
+            self.notify("Enter a commit summary first", true);
+            return;
+        }
+        let amend_head = self.tab.amend_draft.as_ref().map(|draft| draft.head.clone());
+        if amend_head.is_none() && self.repo.as_ref().is_none_or(|repo| repo.staged.is_empty()) {
+            self.notify("Stage at least one file before committing", true);
+            return;
+        }
+        let message = (!keep_message).then(|| {
+            let description = self.tab.commit_desc.text.trim();
+            if description.is_empty() {
+                summary.to_owned()
+            } else {
+                format!("{summary}\n\n{description}")
+            }
+        });
+        self.dispatch_op(GitOpRequest::Commit { message, amend_head });
+    }
+
     pub fn edit_selected_message(&mut self, tx: &mut Tx) {
         if self.is_op_busy() {
             return;
@@ -1757,7 +1831,7 @@ impl AppState {
                     ),
                 }
             }
-            GitOpRequest::Commit { amend: true, .. } => (
+            GitOpRequest::Commit { amend_head: Some(_), .. } => (
                 "Amend previous commit?",
                 "This will replace the previous commit with the staged changes and commit message.".into(),
                 "Amend commit",
@@ -2291,6 +2365,51 @@ pub fn op_requires_profile(op: &GitOpRequest) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amend_composer_reuses_head_message_and_only_includes_staged_changes() {
+        let repo = crate::git::test_repo::TestRepo::with_author();
+        repo.git(&["commit", "--allow-empty", "-m", "Root"]);
+        let parent = repo.oid("HEAD");
+        repo.git(&["commit", "--allow-empty", "--cleanup=verbatim", "-m",
+            "Previous subject\ncontinued subject\n\nBody line one\n\nBody line two  "]);
+        let head = repo.oid("HEAD");
+        let message = repo.git_raw(&["show", "-s", "--format=format:%B", "HEAD"]);
+        let path = Path::new(repo.path()).join("file");
+        std::fs::write(&path, "staged contents").unwrap();
+        repo.git(&["add", "file"]);
+        std::fs::write(&path, "unstaged contents").unwrap();
+
+        let mut state = AppState::from_config(AppConfig::default());
+        state.config.add_repo_to_active_group(repo.path());
+        state.repo = Some(crate::git::repo::load_repo(repo.path(), 1).unwrap());
+        state.tab.selected_commit = Some("__wip__".into());
+        state.tab.commit_summary = TextEdit::new("New commit draft");
+        state.tab.commit_desc = TextEdit::new("Draft description");
+        state.toggle_commit_amend();
+        assert_eq!(state.tab.commit_summary.text, "Previous subject");
+        assert_eq!(state.tab.wip_inline_summary.text, "Previous subject");
+        assert_eq!(state.tab.commit_desc.text, "continued subject\n\nBody line one\n\nBody line two  ");
+        state.toggle_commit_amend();
+        assert_eq!(state.tab.commit_summary.text, "New commit draft");
+        assert_eq!(state.tab.wip_inline_summary.text, "New commit draft");
+        assert_eq!(state.tab.commit_desc.text, "Draft description");
+
+        state.toggle_commit_amend();
+        state.submit_commit();
+        let Some(ModalState::ConfirmGitAction(action)) = state.modal.take() else {
+            panic!("Amend should ask for confirmation");
+        };
+        let outcome = crate::git::ops::execute_op(&action.repo, action.op.clone()).unwrap();
+        state.tab.apply_outcome(outcome);
+        assert!(!state.tab.is_amending());
+        assert_ne!(repo.oid("HEAD"), head);
+        assert_eq!(repo.oid("HEAD^"), parent);
+        assert_eq!(repo.git_raw(&["show", "-s", "--format=format:%B", "HEAD"]), message);
+        assert_eq!(repo.git(&["show", "HEAD:file"]), "staged contents");
+        assert_eq!(repo.git(&["status", "--porcelain"]), " M file");
+        assert!(crate::git::ops::execute_op(&action.repo, action.op).is_err());
+    }
 
     #[test]
     fn file_view_index_matches_rust_lines() {

@@ -682,7 +682,7 @@ fn build_graph_row<'a>(
                     s.select_commit("__wip__".to_string());
                 }
             })
-            .on_submit(|s: &mut AppState, _| super::inspector::submit_commit(s))
+            .on_submit(|s: &mut AppState, _| s.submit_commit())
             .build(&theme.kit)
             .key("wip-inline-input");
 

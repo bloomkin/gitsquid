@@ -458,7 +458,8 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
         None => ("Select profile".to_string(), theme.amber),
     };
 
-    let summary_ok = !s.tab.commit_summary.text.trim().is_empty();
+    let amending = s.tab.is_amending();
+    let summary_ok = !s.tab.commit_summary.text.trim().is_empty() || s.tab.keeps_amend_message();
     let has_staged = !repo.staged.is_empty();
     let has_unstaged = !repo.unstaged.is_empty();
     let remaining = 72_i32 - s.tab.commit_summary.text.chars().count() as i32;
@@ -470,7 +471,7 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
         theme.text_muted
     };
 
-    let can_commit = s.tab.commit_amend || has_staged;
+    let can_commit = amending || has_staged;
     let busy_label = match busy {
         Some(BusyOp::Commit { amend: true }) => Some("Amending..."),
         Some(BusyOp::Commit { amend: false }) => Some("Committing..."),
@@ -485,7 +486,7 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
         let fg = if can_commit && summary_ok {
             commit_btn = commit_btn.fill(theme.commit_cta);
             if !any_busy {
-                commit_btn = commit_btn.hover(theme.commit_cta_hover).on_press(submit_commit);
+                commit_btn = commit_btn.hover(theme.commit_cta_hover).on_press(AppState::submit_commit);
             }
             theme.on_commit
         } else {
@@ -496,7 +497,7 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
             }
             theme.commit.waiting_text
         };
-        let label = if s.tab.commit_amend {
+        let label = if amending {
             "Amend previous commit".into()
         } else if has_staged {
             let count = repo.staged.len();
@@ -608,7 +609,7 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
                         s.tab.wip_inline_summary = rune::TextEdit::new(t);
                     }
                 })
-                .on_submit(|s: &mut AppState, _| submit_commit(s))
+                .on_submit(|s: &mut AppState, _| s.submit_commit())
                 .build(&theme.kit),
         )
         .child(
@@ -634,10 +635,12 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
                 .padding(12.0)
                 .gap(10.0)
                 .child(
-                    Checkbox::new(s.tab.commit_amend)
+                    Checkbox::new(amending)
                         .label("Amend previous commit")
-                        .on_toggle(|s: &mut AppState| s.tab.commit_amend = !s.tab.commit_amend)
-                        .build(&theme.kit),
+                        .disabled(any_busy || (!amending && repo.head_sha.is_none()))
+                        .on_toggle(AppState::toggle_commit_amend)
+                        .build(&theme.kit)
+                        .key("commit-amend-checkbox"),
                 )
                 .child(msg_box)
                 .child(commit_btn),
@@ -703,32 +706,6 @@ fn build_wip_section(s: &AppState, theme: &'static Theme, staged: bool, count: u
         )
         .children(action);
     section.child(header).child(files::build(s, theme, file_section))
-}
-
-pub fn submit_commit(s: &mut AppState) {
-    if s.is_op_busy() {
-        return;
-    }
-    let summary = s.tab.commit_summary.text.trim();
-    if summary.is_empty() {
-        s.notify("Enter a commit summary first", true);
-        return;
-    }
-    let staged_empty = s.repo.as_ref().is_none_or(|r| r.staged.is_empty());
-    if staged_empty && !s.tab.commit_amend {
-        s.notify("Stage at least one file before committing", true);
-        return;
-    }
-    let desc = s.tab.commit_desc.text.trim();
-    let msg = if desc.is_empty() {
-        summary.to_string()
-    } else {
-        format!("{summary}\n\n{desc}")
-    };
-    s.dispatch_op(GitOpRequest::Commit {
-        message: msg,
-        amend: s.tab.commit_amend,
-    });
 }
 
 #[allow(clippy::too_many_arguments)]
