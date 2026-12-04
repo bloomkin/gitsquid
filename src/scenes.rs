@@ -404,6 +404,8 @@ fn theme_from_env() -> Option<config::ThemeId> {
         "abyssal" | "abyssal-ink" => config::ThemeId::AbyssalInk,
         "carbon" | "carbon-studio" => config::ThemeId::CarbonStudio,
         "drafting" | "drafting-paper" | "paper" => config::ThemeId::DraftingPaper,
+        "ink-bloom-dark" => config::ThemeId::InkBloomDark,
+        "ink-bloom-light" => config::ThemeId::InkBloomLight,
         _ => config::ThemeId::GitSquid,
     })
 }

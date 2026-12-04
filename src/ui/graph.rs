@@ -226,9 +226,10 @@ fn with_ref_activation(label: El, reference: &RefInfo) -> El {
 
 pub(super) fn build_drag_label(s: &AppState, theme: &'static Theme) -> Option<El> {
     let drag = s.graph_branch_drag.as_ref().filter(|drag| drag.started)?;
+    let [local_bg, local_fg] = theme.graph.local_ref.unwrap_or([theme.remote_bg, theme.graph.ref_text]);
     let (bg, fg, glyph) = match drag.source.kind {
         RefKind::LocalBranch if drag.source.is_head => (theme.cyan_bg, theme.graph.head_text, &ICON_LAPTOP),
-        RefKind::LocalBranch => (theme.remote_bg, theme.graph.ref_text, &ICON_LAPTOP),
+        RefKind::LocalBranch => (local_bg, local_fg, &ICON_LAPTOP),
         RefKind::RemoteBranch => (theme.remote_bg, theme.graph.ref_text, &ICON_REMOTE),
         RefKind::Tag => (theme.tag_bg, theme.tag_fg, &ICON_TAG),
     };
@@ -274,7 +275,11 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
         .and_then(|target| target.label_key.as_deref());
     let build_item = |reference: &RefInfo| {
         let is_primary = reference.full_name == primary.full_name;
-        let fg = if is_primary { theme.graph.head_text } else { theme.graph.ref_text };
+        let [bg, fg] = match (is_primary, reference.kind, theme.graph.local_ref) {
+            (true, _, _) => [theme.cyan_bg, theme.graph.head_text],
+            (false, RefKind::LocalBranch, Some(local)) => local,
+            _ => [theme.remote_bg, theme.graph.ref_text],
+        };
         let glyph = match reference.kind {
             RefKind::LocalBranch if repo.branch_worktree(reference).is_some_and(|tree| !tree.is_main) => &ICON_WORKTREE,
             RefKind::LocalBranch => &ICON_LAPTOP,
@@ -295,7 +300,7 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
             .py(3.0)
             .gap(5.0)
             .center_y()
-            .fill(if is_primary { theme.cyan_bg } else { theme.remote_bg })
+            .fill(bg)
             .hover(if is_primary { theme.cyan_bg } else { theme.row_selected })
             .on_press_tx(select_commit.clone());
         if reference.is_head {
@@ -863,6 +868,7 @@ fn build_branch_cell<'a>(
     let (remote, extra) = ref_label_overflow(primary, refs);
 
     let lane_col = theme.lane_color(gr.node_color);
+    let [local_bg, local_fg] = theme.graph.local_ref.unwrap_or([theme.remote_bg, theme.text]);
 
     let (pill_bg, pill_border, pill_fg, ic, conn_col) = match primary.kind {
         RefKind::LocalBranch if primary.is_head => (
@@ -873,9 +879,9 @@ fn build_branch_cell<'a>(
             lane_col,
         ),
         RefKind::LocalBranch => (
-            theme.remote_bg,
+            local_bg,
             lane_col,
-            theme.text,
+            local_fg,
             &ICON_LAPTOP,
             lane_col.alpha(0.85),
         ),
@@ -884,7 +890,7 @@ fn build_branch_cell<'a>(
             theme.graph.remote_border,
             theme.remote_fg,
             &ICON_REMOTE,
-            lane_col.alpha(0.65),
+            theme.graph.remote_connector.unwrap_or(lane_col.alpha(0.65)),
         ),
         RefKind::Tag => (
             theme.tag_bg,
@@ -1193,6 +1199,7 @@ fn build_graph_cell(
 
     // Node geometry (paint over tracks behind the marker)
     let fill_col = theme.canvas;
+    let diamond = theme.graph.branch_diamonds && gr.node_color != 0;
 
     match gr.node_kind {
         GraphNodeKind::Wip => {
@@ -1224,6 +1231,16 @@ fn build_graph_cell(
             let dot = push_circle_path(cx, mid_y, 6.8);
             shape = shape.fill_path(&dot, node_col);
         }
+        GraphNodeKind::Normal if diamond => {
+            let radius = 14.0;
+            let marker = Path::new()
+                .move_to([cx, mid_y - radius])
+                .line_to([cx + radius, mid_y])
+                .line_to([cx, mid_y + radius])
+                .line_to([cx - radius, mid_y])
+                .close();
+            shape = shape.fill_path(&marker, node_col);
+        }
         GraphNodeKind::Normal => {}
     }
 
@@ -1241,12 +1258,14 @@ fn build_graph_cell(
                 .child(icon(&ICON_STASH, 16.0).color(node_col)),
         );
     } else if gr.node_kind == GraphNodeKind::Normal {
-        let bubble = row().absolute(cx - 11.5, mid_y - 11.5).size(23.0, 23.0)
-            .radius(11.5).center();
+        let outer = if diamond { 17.0 } else { 23.0 };
+        let inner = outer - 4.0;
+        let bubble = row().absolute(cx - outer / 2.0, mid_y - outer / 2.0).size(outer, outer)
+            .radius(outer / 2.0).center();
         let bubble = if let Some(img) = avatar {
             bubble
                 .fill(node_col)
-                .child(el().size(19.0, 19.0).radius(9.5).pixels(img.pixels()))
+                .child(el().size(inner, inner).radius(inner / 2.0).pixels(img.pixels()))
         } else {
             bubble.fill(theme.author_tint(author_email)).border(2.4, node_col)
                 .child(

@@ -88,8 +88,12 @@ fn segmented_bar(bar: El, separator: Option<Color>, items: impl IntoIterator<Ite
     })
 }
 
-fn segmented_choice(key: impl Into<String>, active: bool, selected: Color) -> El {
-    row().key(key).fill(if active { selected } else { Color::TRANSPARENT })
+fn segmented_choice(theme: &Theme, key: impl Into<String>, active: bool, selected: Color) -> El {
+    let choice = row().key(key).fill(if active { selected } else { Color::TRANSPARENT });
+    match (active, theme.selection_edge) {
+        (true, Some(edge)) => choice.border_sides([0.0, 0.0, 2.0, 0.0], edge),
+        _ => choice,
+    }
 }
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {

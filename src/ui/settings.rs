@@ -745,7 +745,7 @@ pub(super) fn segmented_bar(theme: &'static Theme, items: Vec<El>) -> El {
 }
 
 fn settings_segment(theme: &Theme, key: impl Into<String>, active: bool) -> El {
-    super::segmented_choice(key, active, theme.row_selected)
+    super::segmented_choice(theme, key, active, theme.row_selected)
         .h_full()
         .hover(if active {
             theme.row_selected

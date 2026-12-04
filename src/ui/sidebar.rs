@@ -770,7 +770,7 @@ fn render_branch_tree(
                 row()
                     .size(14.0, 14.0)
                     .radius(3.0)
-                    .fill(theme.green)
+                    .fill(theme.selection_edge.unwrap_or(theme.green))
                     .center()
                     .child(icon(&ICON_CHECK, 9.5).color(theme.inset))
             } else {

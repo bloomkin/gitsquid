@@ -368,7 +368,7 @@ fn segmented_group(theme: &'static Theme, items: impl IntoIterator<Item = El>) -
 }
 
 fn diff_segment(theme: &Theme, key: &'static str, active: bool) -> El {
-    super::segmented_choice(key, active, theme.diff.selected)
+    super::segmented_choice(theme, key, active, theme.diff.selected)
         .hover(if active {
             theme.diff.selected_hover
         } else {

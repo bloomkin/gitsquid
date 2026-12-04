@@ -40,6 +40,7 @@ pub struct Theme {
     pub control_border: Color,
     pub row_hover: Color,
     pub row_selected: Color,
+    pub selection_edge: Option<Color>,
     pub branch_active_bg: Color,
     pub branch_active_fg: Color,
     pub text: Color,
@@ -47,6 +48,7 @@ pub struct Theme {
     pub text_muted: Color,
     pub text_emphasis: Color,
     pub text_disabled: Color,
+    pub file_path: Option<[Color; 2]>,
     pub cyan: Color,
     pub cyan_bg: Color,
     pub remote_bg: Color,
@@ -94,6 +96,9 @@ pub struct GraphColors {
     pub ribbon_opacity: [f32; 2],
     pub ref_text: Color,
     pub remote_border: Color,
+    pub remote_connector: Option<Color>,
+    pub local_ref: Option<[Color; 2]>,
+    pub branch_diamonds: bool,
     pub overflow_badge: Color,
 }
 
@@ -283,6 +288,7 @@ impl Theme {
             control_border,
             row_hover: rgb(spec.selection.row_hover),
             row_selected: rgb(spec.selection.row_selected),
+            selection_edge: spec.selection.edge.map(rgb),
             branch_active_bg,
             branch_active_fg: rgb(spec.refs.branch_active_fg),
             text,
@@ -290,6 +296,7 @@ impl Theme {
             text_muted: muted,
             text_emphasis,
             text_disabled,
+            file_path: spec.text.file_path.map(|colors| colors.map(rgb)),
             cyan,
             cyan_bg: rgb(spec.refs.head_bg),
             remote_bg,
@@ -327,6 +334,9 @@ impl Theme {
                 ribbon_opacity: spec.graph.ribbon_opacity,
                 ref_text: rgb(spec.text.ref_text),
                 remote_border,
+                remote_connector: spec.refs.remote_connector.map(rgb),
+                local_ref: spec.refs.local.map(|colors| colors.map(rgb)),
+                branch_diamonds: spec.graph.branch_diamonds,
                 overflow_badge: rgb(spec.refs.overflow_badge),
             },
             diff: DiffColors {
@@ -500,6 +510,20 @@ mod tests {
             check("danger_cta_hover", theme.on_danger, theme.danger_cta_hover, 4.5);
             check("add_mark/add_bg", theme.diff.add_mark, theme.diff.add_bg, 4.5);
             check("del_mark/del_bg", theme.diff.del_mark, theme.diff.del_bg, 4.5);
+
+            if let Some([directory, basename]) = theme.file_path {
+                for (name, fill) in [("panel", theme.panel), ("selection", theme.row_selected)] {
+                    check(&format!("directory/{name}"), directory, fill, 4.5);
+                    check(&format!("basename/{name}"), basename, fill, 7.0);
+                }
+            }
+            if let Some(edge) = theme.selection_edge {
+                check("selection edge/selection", edge, theme.row_selected, 3.0);
+                check("selection edge/active tab", edge, theme.tab_active, 3.0);
+            }
+            if let Some([background, foreground]) = theme.graph.local_ref {
+                check("local ref", foreground, background, 4.5);
+            }
 
             for (idx, lane) in theme.lanes.into_iter().enumerate() {
                 check(&format!("lane[{idx}]/canvas"), lane, theme.canvas, 4.5);

@@ -300,7 +300,7 @@ fn mode_chip(
 ) -> El {
     let active = mode == choice;
     let key = format!("{scope}-mode-{}", label.to_ascii_lowercase());
-    super::segmented_choice(key, active, theme.row_selected)
+    super::segmented_choice(theme, key, active, theme.row_selected)
         .h(27.0)
         .px(10.0)
         .gap(5.0)
@@ -362,29 +362,31 @@ fn sized_status_glyph(theme: &'static Theme, status: FileStatus, scale: f32) -> 
 }
 
 fn file_name_label(theme: &'static Theme, path: &str, show_dir: bool) -> El {
+    let [directory, basename] = theme.file_path.unwrap_or([theme.text_dim, theme.text]);
+    let weight: f32 = if theme.file_path.is_some() { 600.0 } else { 400.0 };
     if !show_dir {
         let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
-        return ui_text(name, files::NAME_SIZE, 500.0, theme.text).truncate().grow(1.0);
+        return ui_text(name, files::NAME_SIZE, weight.max(500.0), basename).truncate().grow(1.0);
     }
     let Some(slash) = path.rfind('/') else {
-        return ui_text(path, 14.0, 400.0, theme.text).truncate().grow(1.0);
+        return ui_text(path, 14.0, weight, basename).truncate().grow(1.0);
     };
     row()
         .center_y()
         .grow(1.0)
         .min_w(0.0)
         .clip_rounded(0.0)
-        .child(ui_text(&path[..slash], 14.0, 400.0, theme.text_dim).truncate())
+        .child(ui_text(&path[..slash], 14.0, 400.0, directory).truncate())
         // Keep the separator with the filename when the directory is shortened.
         .child(
-            ui_text(&path[slash..], 14.0, 400.0, theme.text)
-                .spans([Span::new(0, 1).color(theme.text_dim)])
+            ui_text(&path[slash..], 14.0, weight, basename)
+                .spans([Span::new(0, 1).color(directory)])
                 .nowrap(),
         )
 }
 
 fn changed_file_row(theme: &'static Theme, file: &FileChange, selected: bool, pl: f32, show_dir: bool) -> El {
-    row()
+    let row = row()
         .w_full()
         .h(files::ROW_HEIGHT)
         .pl(pl)
@@ -394,7 +396,11 @@ fn changed_file_row(theme: &'static Theme, file: &FileChange, selected: bool, pl
         .hover(if selected { theme.row_selected } else { theme.row_hover })
         .center_y()
         .child(row().w(18.0).center().child(sized_status_glyph(theme, file.status, 1.2)))
-        .child(file_name_label(theme, &file.path, show_dir))
+        .child(file_name_label(theme, &file.path, show_dir));
+    match (selected, theme.selection_edge) {
+        (true, Some(edge)) => row.border_sides([0.0, 0.0, 0.0, 2.0], edge),
+        _ => row,
+    }
 }
 
 fn build_commit_file_row(

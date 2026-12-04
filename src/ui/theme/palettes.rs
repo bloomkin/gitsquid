@@ -1,5 +1,7 @@
 use crate::config::ThemeId;
 
+mod ink_bloom;
+
 pub(super) struct ThemeSpec {
     pub surfaces: SurfaceSpec,
     pub borders: BorderSpec,
@@ -48,6 +50,7 @@ pub(super) struct TextSpec {
     pub ref_text: u32,
     pub wip_chip: u32,
     pub patch: u32,
+    pub file_path: Option<[u32; 2]>,
 }
 
 pub(super) struct SelectionSpec {
@@ -59,6 +62,7 @@ pub(super) struct SelectionSpec {
     pub diff_selected: u32,
     pub diff_selected_hover: u32,
     pub diff_selected_border: u32,
+    pub edge: Option<u32>,
 }
 
 pub(super) struct RefSpec {
@@ -71,6 +75,8 @@ pub(super) struct RefSpec {
     pub remote_bg: u32,
     pub remote_fg: u32,
     pub remote_border: u32,
+    pub remote_connector: Option<u32>,
+    pub local: Option<[u32; 2]>,
     pub tag_bg: u32,
     pub tag_fg: u32,
     pub stash_fg: u32,
@@ -134,6 +140,7 @@ pub(super) struct GraphSpec {
     pub ribbon_opacity: [f32; 2],
     pub lanes: [u32; 8],
     pub authors: [u32; 6],
+    pub branch_diamonds: bool,
 }
 
 pub(super) struct SyntaxSpec {
@@ -251,6 +258,7 @@ fn tuned(a: TunedArgs) -> ThemeSpec {
             ref_text: a.text,
             wip_chip: a.text,
             patch: a.text,
+            file_path: None,
         },
         selection: SelectionSpec {
             accent: a.accent,
@@ -261,6 +269,7 @@ fn tuned(a: TunedArgs) -> ThemeSpec {
             diff_selected: a.row_selected,
             diff_selected_hover: a.selected_hover,
             diff_selected_border: a.focus,
+            edge: None,
         },
         refs: RefSpec {
             head_bg: a.head_bg,
@@ -272,6 +281,8 @@ fn tuned(a: TunedArgs) -> ThemeSpec {
             remote_bg: a.remote_bg,
             remote_fg: a.remote_fg,
             remote_border: a.remote_border,
+            remote_connector: None,
+            local: None,
             tag_bg: a.tag_bg,
             tag_fg: a.tag_fg,
             stash_fg: a.stash_fg,
@@ -325,6 +336,7 @@ fn tuned(a: TunedArgs) -> ThemeSpec {
             ribbon_opacity: a.ribbon_opacity,
             lanes: a.lanes,
             authors: a.authors,
+            branch_diamonds: false,
         },
         syntax: Some(a.syntax),
     }
@@ -334,6 +346,8 @@ impl ThemeSpec {
     pub(super) fn for_theme(id: ThemeId) -> Self {
         match id {
             ThemeId::GitSquid => gitsquid(),
+            ThemeId::InkBloomDark => ink_bloom::palette(false),
+            ThemeId::InkBloomLight => ink_bloom::palette(true),
             ThemeId::AbyssalInk => tuned_theme(0),
             ThemeId::CarbonStudio => tuned_theme(1),
             ThemeId::DraftingPaper => tuned_theme(2),
@@ -378,6 +392,7 @@ fn gitsquid() -> ThemeSpec {
             ref_text: 0xdce2ec,
             wip_chip: 0xdce2ec,
             patch: 0xdce2eb,
+            file_path: None,
         },
         selection: SelectionSpec {
             accent: 0x38bdf8,
@@ -388,6 +403,7 @@ fn gitsquid() -> ThemeSpec {
             diff_selected: 0x283c5c,
             diff_selected_hover: 0x314a70,
             diff_selected_border: 0x3f5e8c,
+            edge: None,
         },
         refs: RefSpec {
             head_bg: 0x1a5c6c,
@@ -399,6 +415,8 @@ fn gitsquid() -> ThemeSpec {
             remote_bg: 0x213440,
             remote_fg: 0x9cd0e0,
             remote_border: 0x335364,
+            remote_connector: None,
+            local: None,
             tag_bg: 0x422d12,
             tag_fg: 0xfbbf24,
             stash_fg: 0xc084fc,
@@ -464,6 +482,7 @@ fn gitsquid() -> ThemeSpec {
                 0x1cc7d0, 0x2b82ff, 0x2ecc71, 0x9b5de5, 0xff8b00, 0xec4899, 0xeab308, 0x14b8a6,
             ],
             authors: [0x1e4d40, 0x1f3b5c, 0x4a295c, 0x52341b, 0x1c4a5c, 0x4c243b],
+            branch_diamonds: false,
         },
         syntax: None,
     }

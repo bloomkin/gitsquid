@@ -169,7 +169,10 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
                     }
                 }
             } else if active {
-                tab = tab.border(1.0, theme.border_strong);
+                tab = match theme.selection_edge {
+                    Some(edge) => tab.border_sides([0.0, 0.0, 2.0, 0.0], edge),
+                    None => tab.border(1.0, theme.border_strong),
+                };
             }
             tab
         });
