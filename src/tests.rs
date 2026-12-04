@@ -396,7 +396,7 @@ fn shift_selected_commits_show_the_net_diff_and_squash_from_any_selected_row() {
     // HEAD can have the expected SHA while a different branch is checked out.
     repo.git(&["switch", "-c", "same-tip"]);
     click(&mut rt, "tb-undo");
-    click(&mut rt, "dlg-confirm");
+    assert!(rt.state.modal.is_none());
     assert!(!finish_history_action(&mut rt));
     assert_eq!(repo.oid("HEAD"), squashed_head);
     assert_eq!(rt.state.tab.undo_stack.len(), 1);
@@ -404,14 +404,13 @@ fn shift_selected_commits_show_the_net_diff_and_squash_from_any_selected_row() {
 
     repo.git(&["switch", "main"]);
     click(&mut rt, "tb-undo");
-    click(&mut rt, "dlg-confirm");
     assert!(finish_history_action(&mut rt));
     assert_eq!(repo.oid("HEAD"), original_head);
     assert_eq!(rt.state.tab.selected_commit.as_deref(), Some(range.newest()));
     assert!(rt.state.tab.undo_stack.is_empty());
 
     click(&mut rt, "tb-redo");
-    click(&mut rt, "dlg-confirm");
+    assert!(rt.state.modal.is_none());
     assert!(finish_history_action(&mut rt));
     assert_eq!(repo.oid("HEAD"), squashed_head);
     assert_eq!(rt.state.tab.selected_commit.as_deref(), Some(squashed.as_str()));

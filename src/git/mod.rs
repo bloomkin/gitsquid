@@ -300,7 +300,6 @@ pub enum UndoAction {
     },
     MoveRef {
         prev_sha: String,
-        label: String,
     },
     Squash {
         branch: String,

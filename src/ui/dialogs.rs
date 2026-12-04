@@ -484,7 +484,7 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
             {
                 let has_identity = s.active_repo_path().is_some_and(|path| s.identity_ready(path));
                 let mut squash = git_item(format!("Squash {} commits", range.commits.len()), op)
-                    .key("commit-squash").danger(true).disabled(s.is_op_busy() || !has_identity);
+                    .key("commit-squash").disabled(s.is_op_busy() || !has_identity);
                 if !has_identity {
                     squash = squash.description("Sync the repository profile to squash commits");
                 }

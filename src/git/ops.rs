@@ -264,11 +264,11 @@ fn push_tag(repo: &str, name: &str, remote: &str) -> Result<OpOutcome, String> {
 pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
     let run = |args: &[&str]| git_write(repo, args).map(|_| OpOutcome::default());
     let has_head = || git_read(repo, &["rev-parse", "--verify", "HEAD"]).is_ok();
-    let move_head = |args: &[&str], label: String, undoable: bool| {
+    let move_head = |args: &[&str], undoable: bool| {
         let prev_sha = current_head_sha(repo);
         git_write(repo, args)?;
         Ok(OpOutcome::ok((undoable && !prev_sha.is_empty())
-            .then_some(UndoAction::MoveRef { prev_sha, label })))
+            .then_some(UndoAction::MoveRef { prev_sha })))
     };
     match op {
         GitOpRequest::Checkout(target) => {
@@ -299,12 +299,10 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             run(&["push", "--no-follow-tags", "--", &remote, &refspec])
         }
         GitOpRequest::Merge { branch, no_ff } => {
-            let args = ["merge", "--no-ff", &branch];
-            let label = format!("Merge {branch}");
-            if no_ff { move_head(&args, label, true) }
-            else { move_head(&["merge", &branch], label, true) }
+            if no_ff { move_head(&["merge", "--no-ff", &branch], true) }
+            else { move_head(&["merge", &branch], true) }
         }
-        GitOpRequest::Rebase { onto } => move_head(&["rebase", &onto], format!("Rebase onto {onto}"), true),
+        GitOpRequest::Rebase { onto } => move_head(&["rebase", &onto], true),
         GitOpRequest::BranchDrop { mut drop, action } => {
             validate_branch_drop(repo, &drop)?;
             if !drop.source.is_head {
@@ -324,7 +322,6 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
                     git_write(repo, &["merge", "--ff-only", &drop.target_sha])?;
                     Ok(OpOutcome::ok(Some(UndoAction::MoveRef {
                         prev_sha: drop.source.target_sha,
-                        label: "Fast-forward".into(),
                     })))
                 }
                 BranchDropAction::Merge => execute_op(repo, GitOpRequest::Merge {
@@ -437,7 +434,6 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             Ok(OpOutcome {
                 undo: (!prev.is_empty() && amend_head.is_none()).then(|| UndoAction::MoveRef {
                     prev_sha: prev,
-                    label: "Commit".to_string(),
                 }),
                 clear_commit_form: true,
                 ..OpOutcome::default()
@@ -494,10 +490,10 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         }
         GitOpRequest::DeleteTag(name) => run(&["tag", "--delete", "--", &name]),
         GitOpRequest::PushTag { name, remote } => push_tag(repo, &name, &remote),
-        GitOpRequest::CherryPick(sha) => move_head(&["cherry-pick", &sha], "Cherry-pick".into(), true),
-        GitOpRequest::RevertCommit(sha) => move_head(&["revert", "--no-edit", &sha], "Revert".into(), true),
+        GitOpRequest::CherryPick(sha) => move_head(&["cherry-pick", &sha], true),
+        GitOpRequest::RevertCommit(sha) => move_head(&["revert", "--no-edit", &sha], true),
         GitOpRequest::Reset { sha, mode } => {
-            move_head(&["reset", mode.flag(), &sha], "Reset".into(), mode != super::ResetMode::Hard)
+            move_head(&["reset", mode.flag(), &sha], mode != super::ResetMode::Hard)
         }
         GitOpRequest::AddRemote { name, url } => run(&["remote", "add", &name, &url]),
         GitOpRequest::RemoveRemote(name) => run(&["remote", "remove", &name]),
@@ -574,12 +570,10 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
                 name,
             }), redo))
         }
-        UndoAction::MoveRef {
-            prev_sha, label, ..
-        } => {
+        UndoAction::MoveRef { prev_sha } => {
             let cur = current_head_sha(repo);
             git_write(repo, &["reset", "--mixed", &prev_sha])?;
-            let undo = (!cur.is_empty()).then_some(UndoAction::MoveRef { prev_sha: cur, label });
+            let undo = (!cur.is_empty()).then_some(UndoAction::MoveRef { prev_sha: cur });
             Ok(OpOutcome::undo_redo(undo, redo))
         }
         UndoAction::Squash {

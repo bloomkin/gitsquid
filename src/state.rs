@@ -1844,12 +1844,6 @@ impl AppState {
                 format!("This will delete the local branch {name}."),
                 "Delete branch",
             ),
-            GitOpRequest::Undo(UndoAction::CreateBranch { name })
-            | GitOpRequest::Redo(UndoAction::CreateBranch { name }) => (
-                "Delete local branch?",
-                format!("This will delete {name} even if it has unmerged commits."),
-                "Delete branch",
-            ),
             GitOpRequest::DeleteRemoteBranch { remote, branch } => (
                 "Delete remote branch?",
                 format!("This will delete {branch} from {remote} for everyone using that remote."),
@@ -1923,26 +1917,6 @@ impl AppState {
                 "Pull with rebase?",
                 format!("Pulling with rebase can rewrite local commits on {name}."),
                 "Pull with rebase",
-            ),
-            GitOpRequest::Undo(UndoAction::MoveRef { label, .. }) => (
-                "Undo history change?",
-                format!("This will move HEAD to undo {label}."),
-                "Undo",
-            ),
-            GitOpRequest::Redo(UndoAction::MoveRef { label, .. }) => (
-                "Redo history change?",
-                format!("This will move HEAD to redo {label}."),
-                "Redo",
-            ),
-            GitOpRequest::Undo(UndoAction::Squash { branch, .. }) => (
-                "Undo squash?",
-                format!("Restore the original commits on {branch}."),
-                "Undo",
-            ),
-            GitOpRequest::Redo(UndoAction::Squash { branch, .. }) => (
-                "Redo squash?",
-                format!("Restore the squashed history on {branch}."),
-                "Redo",
             ),
             _ => return None,
         })
@@ -2559,7 +2533,7 @@ mod tests {
             1,
             "/one".into(),
             Ok(OpOutcome {
-                undo: Some(UndoAction::MoveRef { prev_sha: "previous".into(), label: "Undo".into() }),
+                undo: Some(UndoAction::MoveRef { prev_sha: "previous".into() }),
                 undo_direction: None,
                 clear_commit_form: false,
                 rewritten_commit: None,
