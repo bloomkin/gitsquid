@@ -2,6 +2,7 @@ pub mod diff;
 pub mod graph;
 pub mod identity;
 pub mod ops;
+mod ref_undo;
 pub mod repo;
 mod rewrite;
 mod stash;
@@ -288,17 +289,7 @@ impl RepoData {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UndoAction {
-    CheckoutBranch {
-        prev_target: String,
-        new_target: String,
-    },
-    CreateBranch {
-        name: String,
-    },
-    DeleteBranch {
-        name: String,
-        sha: String,
-    },
+    LocalRef(Box<ref_undo::LocalRefUndo>),
     MoveRef {
         prev_sha: String,
     },

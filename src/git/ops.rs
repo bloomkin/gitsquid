@@ -3,7 +3,7 @@ use std::path::Path;
 use super::{
     BranchDrop, BranchDropAction, ForcePushTarget, GitOpRequest, UndoAction,
     git_read, git_result, git_write, git_write_output,
-    git_write_stdin,
+    git_write_stdin, ref_undo::{self, BranchConfig},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -30,14 +30,6 @@ impl OpOutcome {
         let direction = if redo { UndoDirection::Redo } else { UndoDirection::Undo };
         Self { undo, undo_direction: Some(direction), ..Self::default() }
     }
-}
-
-fn current_head_ref_or_sha(repo: &str) -> String {
-    git_read(repo, &["symbolic-ref", "--short", "HEAD"])
-        .map(|out| out.trim().to_owned())
-        .ok()
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| current_head_sha(repo))
 }
 
 fn current_head_sha(repo: &str) -> String {
@@ -192,7 +184,7 @@ fn fast_forward_tag(repo: &str, drop: &BranchDrop) -> Result<OpOutcome, String> 
     {
         return Err("The branch changed. Drag the tag again.".into());
     }
-    let old = read_ref(&tag.full_name)?;
+    let old = ref_undo::direct_ref(repo, &tag.full_name)?.ok_or("The tag no longer exists.")?;
     if read_ref(&format!("{old}^{{commit}}"))? != drop.target_sha {
         return Err("The tag changed. Drag the tag again.".into());
     }
@@ -223,7 +215,7 @@ fn fast_forward_tag(repo: &str, drop: &BranchDrop) -> Result<OpOutcome, String> 
     let update = format!("verify {} {}\nupdate {} {new} {old}\n",
         drop.source.full_name, drop.source.target_sha, tag.full_name);
     git_write_stdin(repo, &["update-ref", "--no-deref", "--stdin"], update.as_bytes())?;
-    Ok(OpOutcome::ok(None))
+    Ok(OpOutcome::ok(ref_undo::tag_change(tag.full_name.clone(), Some(old), Some(new))))
 }
 
 fn push_tag(repo: &str, name: &str, remote: &str) -> Result<OpOutcome, String> {
@@ -271,29 +263,21 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             .then_some(UndoAction::MoveRef { prev_sha })))
     };
     match op {
-        GitOpRequest::Checkout(target) => {
-            let prev = current_head_ref_or_sha(repo);
-            git_write(repo, &["checkout", &target])?;
-            let undo = (!prev.is_empty() && prev != target).then_some(UndoAction::CheckoutBranch {
-                prev_target: prev,
-                new_target: target,
-            });
-            Ok(OpOutcome::ok(undo))
-        }
-        GitOpRequest::CheckoutTracking { name, upstream } => {
-            git_write(repo, &["checkout", "--track", "-b", &name, &upstream])?;
-            Ok(OpOutcome::ok(Some(UndoAction::CreateBranch { name })))
-        }
+        GitOpRequest::Checkout(target) => ref_undo::checkout(repo, &target).map(OpOutcome::ok),
+        GitOpRequest::CheckoutTracking { name, upstream } => ref_undo::branch(
+            repo, &name, BranchConfig::All, true, &["checkout", "--track", "-b", &name, &upstream],
+        ).map(OpOutcome::ok),
         GitOpRequest::CreateBranch { name, start_point, checkout } => {
-            let mut args = if checkout { vec!["checkout", "-b"] } else { vec!["branch"] };
+            let mut args = if checkout { vec!["checkout", "-b"] } else { vec!["branch", "--"] };
             args.push(&name);
             if !start_point.is_empty() {
                 args.push(&start_point);
             }
-            git_write(repo, &args)?;
-            Ok(OpOutcome::ok(Some(UndoAction::CreateBranch { name })))
+            ref_undo::branch(repo, &name, BranchConfig::All, checkout, &args).map(OpOutcome::ok)
         }
-        GitOpRequest::DeleteLocalBranch(name) => run(&["branch", "--delete", "--", &name]),
+        GitOpRequest::DeleteLocalBranch(name) => ref_undo::branch(
+            repo, &name, BranchConfig::All, false, &["branch", "--delete", "--", &name],
+        ).map(OpOutcome::ok),
         GitOpRequest::DeleteRemoteBranch { remote, branch } => {
             let refspec = format!(":refs/heads/{branch}");
             run(&["push", "--no-follow-tags", "--", &remote, &refspec])
@@ -372,7 +356,10 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             args.extend(["--", &remote, &refspec]);
             run(&args)
         }
-        GitOpRequest::SetUpstream { name, upstream } => run(&["branch", "--set-upstream-to", &upstream, "--", &name]),
+        GitOpRequest::SetUpstream { name, upstream } => ref_undo::branch(
+            repo, &name, BranchConfig::Upstream, false,
+            &["branch", "--set-upstream-to", &upstream, "--", &name],
+        ).map(OpOutcome::ok),
         GitOpRequest::StageFile(path) => run(&["add", "-A", "--", &path]),
         GitOpRequest::UnstageFile(path) if has_head() => run(&["reset", "HEAD", "--", &path]),
         GitOpRequest::UnstageFile(path) => run(&["rm", "--cached", "--", &path]),
@@ -481,18 +468,10 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             let backup = super::stash::drop(repo, &selector, &sha)?;
             Ok(OpOutcome::ok(Some(UndoAction::DropStash(backup))))
         }
-        GitOpRequest::CreateTag {
-            name,
-            target,
-            message,
-        } => {
-            if message.trim().is_empty() {
-                run(&["tag", &name, &target])
-            } else {
-                run(&["tag", "-a", &name, &target, "-m", &message])
-            }
+        GitOpRequest::CreateTag { name, target, message } => {
+            ref_undo::create_tag(repo, &name, &target, &message).map(OpOutcome::ok)
         }
-        GitOpRequest::DeleteTag(name) => run(&["tag", "--delete", "--", &name]),
+        GitOpRequest::DeleteTag(name) => ref_undo::delete_tag(repo, &name).map(OpOutcome::ok),
         GitOpRequest::PushTag { name, remote } => push_tag(repo, &name, &remote),
         GitOpRequest::CherryPick(sha) => move_head(&["cherry-pick", &sha], true),
         GitOpRequest::RevertCommit(sha) => move_head(&["revert", "--no-edit", &sha], true),
@@ -546,33 +525,9 @@ fn stash_change(repo: &str, action: &str, selector: &str, sha: &str) -> Result<O
 
 fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, String> {
     match act {
-        UndoAction::CheckoutBranch {
-            prev_target,
-            new_target,
-            ..
-        } => {
-            let target = if redo { &new_target } else { &prev_target };
-            git_write(repo, &["checkout", target])?;
-            Ok(OpOutcome::undo_redo(Some(UndoAction::CheckoutBranch {
-                prev_target,
-                new_target,
-            }), redo))
-        }
-        UndoAction::CreateBranch { name, .. } => {
-            let sha = git_read(repo, &["rev-parse", &format!("refs/heads/{name}")])
-                .map(|o| o.trim().to_string())
-                .unwrap_or_default();
-            git_write(repo, &["branch", "-D", &name])?;
-            Ok(OpOutcome::undo_redo(
-                (!sha.is_empty()).then_some(UndoAction::DeleteBranch { name, sha }),
-                redo,
-            ))
-        }
-        UndoAction::DeleteBranch { name, sha, .. } => {
-            git_write(repo, &["branch", &name, &sha])?;
-            Ok(OpOutcome::undo_redo(Some(UndoAction::CreateBranch {
-                name,
-            }), redo))
+        UndoAction::LocalRef(ref change) => {
+            change.apply(repo, redo)?;
+            Ok(OpOutcome::undo_redo(Some(act), redo))
         }
         UndoAction::MoveRef { prev_sha } => {
             let cur = current_head_sha(repo);
@@ -706,12 +661,17 @@ mod tests {
             let old = local.oid(&reference);
             let push = GitOpRequest::PushTag { name: name.into(), remote: "origin".into() };
             assert!(local.run(push.clone()).force_push.is_none());
-            local.run(GitOpRequest::FastForwardTag(Box::new(BranchDrop {
+            let moved = local.run(GitOpRequest::FastForwardTag(Box::new(BranchDrop {
                 repo: local.path().into(),
                 source: branch.clone(),
                 target_ref: graph.refs.iter().find(|r| r.full_name == reference).cloned(),
                 target_sha: initial_commit.clone(),
-            })));
+            }))).undo.unwrap();
+            let moved_oid = local.oid(&reference);
+            let redo = local.run(GitOpRequest::Undo(moved)).undo.unwrap();
+            assert_eq!(local.oid(&reference), old);
+            local.run(GitOpRequest::Redo(redo));
+            assert_eq!(local.oid(&reference), moved_oid);
             assert_eq!(local.oid(&format!("{reference}^{{commit}}")), next);
             assert_eq!(local.oid("HEAD"), next);
             if name == "release" {
