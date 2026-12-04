@@ -2195,6 +2195,9 @@ impl AppState {
         if self.active_repo_path() == Some(repo_path.as_str()) {
             match outcome {
                 Ok(out) => {
+                    if let Some(notice) = &out.undo_notice {
+                        self.notify(notice.clone(), false);
+                    }
                     if let Some(target) = &out.force_push {
                         self.modal = Some(ModalState::ForcePushConfirm(target.clone()));
                     }
@@ -2213,6 +2216,9 @@ impl AppState {
         } else {
             match outcome {
                 Ok(out) => {
+                    if let Some(notice) = &out.undo_notice {
+                        self.notify(notice.clone(), false);
+                    }
                     if let Some(target) = &out.force_push {
                         self.notify(format!(
                             "{} rejected the push. Reopen its tab and retry Push.",
@@ -2537,6 +2543,7 @@ mod tests {
                     "main".into(), "previous".into(), "current".into(), "previous".into(), "current".into(),
                 ),
                 undo_direction: None,
+                undo_notice: None,
                 clear_commit_form: false,
                 rewritten_commit: None,
                 force_push: None,

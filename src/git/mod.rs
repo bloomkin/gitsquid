@@ -1,4 +1,5 @@
 pub mod diff;
+pub(crate) mod file_undo;
 pub mod graph;
 pub(crate) mod history;
 pub mod identity;
@@ -290,6 +291,7 @@ impl RepoData {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UndoAction {
+    Files(Arc<file_undo::FileAction>),
     LocalRef(Box<ref_undo::LocalRefUndo>),
     MoveRef(Box<history::Change>),
     DropStash(stash::SavedStash),

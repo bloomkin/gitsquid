@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use super::history::{Change as HistoryChange, Effect};
 use super::{
     BranchDrop, BranchDropAction, ForcePushTarget, GitOpRequest, UndoAction,
@@ -11,6 +9,7 @@ use super::{
 pub struct OpOutcome {
     pub undo: Option<UndoAction>,
     pub undo_direction: Option<UndoDirection>,
+    pub undo_notice: Option<String>,
     pub clear_commit_form: bool,
     pub rewritten_commit: Option<(String, String)>,
     pub force_push: Option<ForcePushTarget>,
@@ -256,7 +255,6 @@ fn push_tag(repo: &str, name: &str, remote: &str) -> Result<OpOutcome, String> {
 
 pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
     let run = |args: &[&str]| git_write(repo, args).map(|_| OpOutcome::default());
-    let has_head = || git_read(repo, &["rev-parse", "--verify", "HEAD"]).is_ok();
     let move_head = |args: &[&str], effect| {
         HistoryChange::record(repo, effect, || git_write(repo, args).map(|_| ()))
             .map(OpOutcome::ok)
@@ -359,48 +357,14 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             repo, &name, BranchConfig::Upstream, false,
             &["branch", "--set-upstream-to", &upstream, "--", &name],
         ).map(OpOutcome::ok),
-        GitOpRequest::StageFile(path) => run(&["add", "-A", "--", &path]),
-        GitOpRequest::UnstageFile(path) if has_head() => run(&["reset", "HEAD", "--", &path]),
-        GitOpRequest::UnstageFile(path) => run(&["rm", "--cached", "--", &path]),
-        GitOpRequest::StageAll => run(&["add", "-A"]),
-        GitOpRequest::UnstageAll if has_head() => run(&["reset", "HEAD"]),
-        GitOpRequest::UnstageAll => run(&["rm", "-r", "--cached", "."]),
-        GitOpRequest::DiscardFile { path, untracked } => {
-            if untracked {
-                let abs = Path::new(repo).join(&path);
-                if abs.is_dir() {
-                    std::fs::remove_dir_all(&abs)
-                        .map_err(|e| format!("remove {}: {e}", abs.display()))?;
-                } else if abs.exists() {
-                    std::fs::remove_file(&abs)
-                        .map_err(|e| format!("remove {}: {e}", abs.display()))?;
-                }
-            } else {
-                git_write(repo, &["checkout", "--", &path])?;
-            }
-            Ok(OpOutcome::ok(None))
-        }
-        GitOpRequest::DiscardAll => {
-            if has_head() {
-                git_write(repo, &["reset", "--hard", "HEAD"])?;
-            } else {
-                let _ = git_write(repo, &["rm", "-rf", "--cached", "."]);
-            }
-            run(&["clean", "-fd"])
-        }
-        GitOpRequest::ApplyPatch {
-            patch,
-            cached,
-            reverse,
-        } => {
-            let mut args = vec!["apply", "--whitespace=nowarn"];
-            if cached {
-                args.push("--cached");
-            }
-            if reverse {
-                args.push("--reverse");
-            }
-            git_write_stdin(repo, &args, patch.as_bytes()).map(|_| OpOutcome::default())
+        GitOpRequest::StageFile(path) => super::file_undo::stage(repo, Some(&path), true),
+        GitOpRequest::UnstageFile(path) => super::file_undo::stage(repo, Some(&path), false),
+        GitOpRequest::StageAll => super::file_undo::stage(repo, None, true),
+        GitOpRequest::UnstageAll => super::file_undo::stage(repo, None, false),
+        GitOpRequest::DiscardFile { path, untracked } => super::file_undo::discard_file(repo, &path, untracked),
+        GitOpRequest::DiscardAll => super::file_undo::discard_all(repo),
+        GitOpRequest::ApplyPatch { patch, cached, reverse } => {
+            super::file_undo::patch(repo, &patch, cached, reverse)
         }
         GitOpRequest::Commit { message, amend_head } => {
             let prev = current_head_sha(repo);
@@ -522,6 +486,10 @@ fn stash_change(repo: &str, action: &str, selector: &str, sha: &str) -> Result<O
 
 fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, String> {
     match act {
+        UndoAction::Files(ref action) => {
+            action.restore(repo, redo)?;
+            Ok(OpOutcome::undo_redo(Some(act), redo))
+        }
         UndoAction::LocalRef(ref change) => {
             change.apply(repo, redo)?;
             Ok(OpOutcome::undo_redo(Some(act), redo))
@@ -544,6 +512,7 @@ fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, S
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use super::*;
     use crate::git::{BranchDropRelation, PullMode, repo::load_repo, test_repo::TestRepo};
 
