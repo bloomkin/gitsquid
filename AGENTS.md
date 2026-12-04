@@ -8,6 +8,8 @@
 
 ## Cutting a release
 
+If not otherwise specified by the user, cutting a new release bumps the patch version by one.
+
 1. Set the requested version in `Cargo.toml` and update the `gitsquid` package version in `Cargo.lock`.
 2. Commit both files and tag that commit `v<version>` (for example, `v0.1.3`).
 3. Push the release commit and its tag to `origin`. The tag triggers the macOS release workflow.
