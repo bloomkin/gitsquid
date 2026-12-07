@@ -4,6 +4,8 @@ pub mod graph;
 pub(crate) mod history;
 pub mod identity;
 pub mod ops;
+#[cfg(target_os = "macos")]
+pub(crate) mod pinentry;
 mod ref_undo;
 pub mod repo;
 mod rewrite;
@@ -341,7 +343,7 @@ pub enum UndoAction {
     ChangeStash(Box<stash::StashChange>),
 }
 
-fn tool_command(program: &str) -> Command {
+fn tool_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(program);
     if cfg!(target_os = "macos") {
         use std::{env, path::PathBuf};
@@ -372,6 +374,14 @@ fn git_command(repo: &str) -> Command {
     let mut cmd = git_cli();
     cmd.arg("-C").arg(repo);
     cmd
+}
+
+fn git_write_command(repo: &str, args: &[&str]) -> Result<Command, String> {
+    let mut cmd = git_command(repo);
+    #[cfg(target_os = "macos")]
+    pinentry::configure(&mut cmd, repo, args)?;
+    cmd.args(args);
+    Ok(cmd)
 }
 
 fn git_read_command(repo: &str, args: &[&str]) -> Command {
@@ -428,7 +438,7 @@ fn git_write_output(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> Result<std::process::Output, String> {
-    git_command(repo).args(args).envs(env.iter().copied()).output()
+    git_write_command(repo, args)?.envs(env.iter().copied()).output()
         .map_err(|e| format!("failed to run git: {e}"))
 }
 
@@ -449,7 +459,7 @@ fn git_write_stdin_env(
     use std::io::Write;
     use std::process::Stdio;
 
-    let mut child = git_command(repo).args(args).envs(env.iter().copied())
+    let mut child = git_write_command(repo, args)?.envs(env.iter().copied())
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().map_err(|e| format!("failed to spawn git: {e}"))?;
     let mut stdin = child.stdin.take().expect("piped git stdin");

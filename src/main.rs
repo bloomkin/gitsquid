@@ -16,6 +16,9 @@ use state::{AppState, CenterView, ModalState, SettingsTab};
 
 fn main() {
     #[cfg(target_os = "macos")]
+    git::pinentry::run_if_invoked();
+
+    #[cfg(target_os = "macos")]
     disable_text_input_autofill();
 
     let spec = AppSpec {
@@ -45,6 +48,9 @@ fn main() {
     }
 
     if let Some(state) = startup_state {
+        #[cfg(target_os = "macos")]
+        git::pinentry::enable();
+
         #[cfg(target_os = "macos")]
         {
             app = app.compositor(WindowCompositor);
