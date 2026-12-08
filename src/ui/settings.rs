@@ -1,6 +1,6 @@
 mod integrations;
 
-use rune::{Color, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::{ControlSize, Placement, ScrollBar, Select, SelectAppearance, Switch, TextInput};
 use rune_kit::syntax::Syntax;
 
@@ -1367,6 +1367,8 @@ pub(super) fn save_profile_from_editor(s: &mut AppState) -> Option<String> {
     Some(id)
 }
 
+struct GroupCardDrag;
+
 fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
     let can_add = !s.settings_edits.new_group.text.trim().is_empty();
     let new_input = plain_input(
@@ -1401,12 +1403,18 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
             list = list.child(el().w_full().h(1.0).fill(theme.border));
         }
         let active = idx == s.config.active_group;
-        let renaming = s.settings_edits.renaming_group == Some(idx);
-        let confirming_delete = s.settings_edits.confirm_delete_group == Some(idx);
-        let gname = g.name.clone();
+        let renaming = s.settings_edits.renaming_group.as_deref() == Some(&g.id);
+        let confirming_delete = s.settings_edits.confirm_delete_group.as_deref() == Some(&g.id);
+        let dragging = s.settings_edits.dragging_group == Some(idx);
+        let mut edges = [0.0, 0.0, 0.0, if active { 2.0 } else { 0.0 }];
+        if s.settings_edits.group_drop_target == Some(idx)
+            && let Some(from) = s.settings_edits.dragging_group
+        {
+            edges[if idx < from { 0 } else { 2 }] = 2.0;
+        }
 
         let mut row_el = row()
-            .key(format!("set-grp-{idx}"))
+            .key(format!("set-grp-{}", g.id))
             .w_full()
             .px(12.0)
             .py(12.0)
@@ -1417,8 +1425,25 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
             } else {
                 Color::TRANSPARENT
             })
-            .border_sides([0.0, 0.0, 0.0, if active { 2.0 } else { 0.0 }], accent)
+            .border_sides(edges, accent)
             .center_y();
+
+        if can_delete {
+            row_el = group_drop_target(row_el, idx);
+            if !renaming && !confirming_delete {
+                row_el = row_el
+                    .cursor(if dragging { Cursor::Grabbing } else { Cursor::Grab })
+                    .opacity(if dragging { 0.45 } else { 1.0 })
+                    .drag_payload(GroupCardDrag)
+                    .on_payload_drag_start(move |s: &mut AppState, _, _| {
+                        s.settings_edits.dragging_group = Some(idx);
+                    })
+                    .on_payload_drag_end(|s: &mut AppState, _, _| {
+                        s.settings_edits.dragging_group = None;
+                        s.settings_edits.group_drop_target = None;
+                    });
+            }
+        }
 
         if renaming {
             let rename_input = plain_input(
@@ -1514,6 +1539,8 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                     );
                 }
 
+                let id = g.id.clone();
+                let name = g.name.clone();
                 row_el = row_el.child(
                     neutral_control(theme, format!("set-grp-ren-{idx}"))
                         .role("button")
@@ -1521,14 +1548,15 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                         .size(26.0, 26.0)
                         .on_press_tx(move |s: &mut AppState, tx| {
                             s.settings_edits.confirm_delete_group = None;
-                            s.settings_edits.renaming_group = Some(idx);
-                            s.settings_edits.rename_group_input = TextEdit::new(&gname);
+                            s.settings_edits.renaming_group = Some(id.clone());
+                            s.settings_edits.rename_group_input = TextEdit::new(&name);
                             tx.focus_when_shown("settings-rename-group-input", true);
                         })
                         .child(icon(&ICON_PENCIL, 13.0).color(theme.text_dim)),
                 );
 
                 if can_delete {
+                    let id = g.id.clone();
                     row_el = row_el.child(
                         row()
                             .key(format!("set-grp-del-{idx}"))
@@ -1541,7 +1569,7 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                             .center()
                             .on_press(move |s: &mut AppState| {
                                 s.settings_edits.renaming_group = None;
-                                s.settings_edits.confirm_delete_group = Some(idx);
+                                s.settings_edits.confirm_delete_group = Some(id.clone());
                             })
                             .child(icon(&ICON_TRASH, 13.0).color(theme.text_muted)),
                     );
@@ -1564,6 +1592,28 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
         .child(list);
 
     settings_scroll(theme, "settings-groups-scroll", inner)
+}
+
+fn group_drop_target(card: El, idx: usize) -> El {
+    card.accepts_payload(move |s: &AppState, payload| {
+        payload.is::<GroupCardDrag>() && s.settings_edits.dragging_group.is_some_and(|from| from != idx)
+    })
+    .on_payload_hover(move |s: &mut AppState, hover, tx| {
+        let target = hover.over().then_some(idx);
+        if s.settings_edits.group_drop_target == target {
+            tx.live_only();
+        } else {
+            s.settings_edits.group_drop_target = target;
+        }
+    })
+    .on_payload_drop_as(move |s: &mut AppState, _: &GroupCardDrag, _, tx| {
+        if let Some(from) = s.settings_edits.dragging_group
+            && s.config.move_group(from, idx)
+        {
+            s.save_config();
+            tx.instant();
+        }
+    })
 }
 
 fn format_group_repos(repos: &[String]) -> String {

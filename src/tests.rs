@@ -258,6 +258,55 @@ fn diff_code_selection_copies_across_virtualized_rows() {
 }
 
 #[test]
+fn dragging_group_cards_saves_the_order_and_keeps_the_current_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let mut config = AppConfig::default();
+    let work = config.add_group("Work".into());
+    config.add_group("Personal".into());
+    config.switch_group(work);
+    let mut state = AppState::from_config(config);
+    state.config_path = Some(path.clone());
+    state.open_settings(SettingsTab::Groups);
+    let mut rt = runtime(state);
+    rt.frame(FRAME);
+
+    let drag = |rt: &mut Runtime<AppState>, from: &str, to: &str| {
+        let card_body = |id| {
+            let [x, y, _, h] = rt.presented(&format!("set-grp-{id}")).unwrap().0;
+            (x + 25.0, y + h * 0.5)
+        };
+        let (x, y) = card_body(from);
+        let (target_x, target_y) = card_body(to);
+        rt.pointer_down(x, y);
+        rt.pointer_move(target_x, target_y);
+        rt.frame(FRAME);
+        assert!(rt.app_drag_hovered().unwrap().ends_with(&format!("set-grp-{to}")));
+        (target_x, target_y)
+    };
+
+    let (x, y) = drag(&mut rt, "default", "personal");
+    press(&mut rt, Key::Escape);
+    rt.pointer_up(x, y);
+    assert_eq!(rt.state.config.groups[0].id, "default");
+    assert!(!path.exists());
+
+    let (x, y) = drag(&mut rt, "default", "personal");
+    rt.pointer_up(x, y);
+    rt.frame(FRAME);
+    let saved = AppConfig::load_or_init_at(&path, None);
+    assert_eq!(saved.groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["work", "personal", "default"]);
+    assert_eq!(saved.active_group().id, "work");
+
+    let (x, y) = drag(&mut rt, "personal", "work");
+    rt.pointer_up(x, y);
+    rt.frame(FRAME);
+    let saved = AppConfig::load_or_init_at(&path, None);
+    assert_eq!(saved.groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["personal", "work", "default"]);
+    assert_eq!(saved.active_group().id, "work");
+}
+
+#[test]
 fn input_dialogs_accept_typing_as_soon_as_they_open() {
     let mut rt = runtime(fixture_state(false, true));
     rt.on_key = Some(on_key);

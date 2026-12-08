@@ -558,19 +558,11 @@ impl AppConfig {
 
     pub fn move_repo_in_active_group(&mut self, from: usize, to: usize) -> bool {
         let g = self.active_group_mut();
-        if from >= g.repos.len() || to >= g.repos.len() || from == to {
-            return false;
-        }
-        let moved = g.repos.remove(from);
-        g.repos.insert(to, moved);
-        if g.active_repo == from {
-            g.active_repo = to;
-        } else if from < g.active_repo && g.active_repo <= to {
-            g.active_repo -= 1;
-        } else if to <= g.active_repo && g.active_repo < from {
-            g.active_repo += 1;
-        }
-        true
+        move_list_item(&mut g.repos, &mut g.active_repo, from, to)
+    }
+
+    pub fn move_group(&mut self, from: usize, to: usize) -> bool {
+        move_list_item(&mut self.groups, &mut self.active_group, from, to)
     }
 
     pub fn switch_group(&mut self, idx: usize) {
@@ -610,4 +602,20 @@ impl AppConfig {
             self.canonicalize_active_group();
         }
     }
+}
+
+fn move_list_item<T>(items: &mut Vec<T>, active: &mut usize, from: usize, to: usize) -> bool {
+    if from >= items.len() || to >= items.len() || from == to {
+        return false;
+    }
+    let moved = items.remove(from);
+    items.insert(to, moved);
+    if *active == from {
+        *active = to;
+    } else if from < *active && *active <= to {
+        *active -= 1;
+    } else if to <= *active && *active < from {
+        *active += 1;
+    }
+    true
 }

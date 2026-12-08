@@ -615,10 +615,12 @@ impl ProfileEditor {
 #[derive(Default)]
 pub struct SettingsEdits {
     pub new_group: TextEdit,
-    pub renaming_group: Option<usize>,
+    pub renaming_group: Option<String>,
     pub rename_group_input: TextEdit,
     pub confirm_delete_profile: Option<String>,
-    pub confirm_delete_group: Option<usize>,
+    pub confirm_delete_group: Option<String>,
+    pub dragging_group: Option<usize>,
+    pub group_drop_target: Option<usize>,
 }
 
 pub struct AppState {
