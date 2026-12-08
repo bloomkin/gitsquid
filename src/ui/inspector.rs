@@ -386,7 +386,7 @@ fn file_name_label(theme: &'static Theme, path: &str, show_dir: bool) -> El {
 }
 
 fn changed_file_row(theme: &'static Theme, file: &FileChange, selected: bool, pl: f32, show_dir: bool) -> El {
-    let row = row()
+    row()
         .w_full()
         .h(files::ROW_HEIGHT)
         .pl(pl)
@@ -396,11 +396,7 @@ fn changed_file_row(theme: &'static Theme, file: &FileChange, selected: bool, pl
         .hover(if selected { theme.row_selected } else { theme.row_hover })
         .center_y()
         .child(row().w(18.0).center().child(sized_status_glyph(theme, file.status, 1.2)))
-        .child(file_name_label(theme, &file.path, show_dir));
-    match (selected, theme.selection_edge) {
-        (true, Some(edge)) => row.border_sides([0.0, 0.0, 0.0, 2.0], edge),
-        _ => row,
-    }
+        .child(file_name_label(theme, &file.path, show_dir))
 }
 
 fn build_commit_file_row(

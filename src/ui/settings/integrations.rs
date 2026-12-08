@@ -4,7 +4,7 @@ use rune_kit::Spinner;
 use crate::avatars::providers::{GITHUB, GITLAB, custom_host, is_builtin};
 use crate::state::{AppState, IntegrationRemoval};
 
-use super::super::controls::{action_btn, ghost_btn, primary_btn, raised_btn};
+use super::super::controls::{action_btn, ghost_btn, primary_btn, raised_btn, surface_panel};
 use super::super::theme::{
     ICON_CHECK, ICON_EXTERNAL_LINK, ICON_GITHUB, ICON_GITLAB, ICON_PLUS, ICON_TRASH, Theme, mono_text, ui_text,
 };
@@ -142,7 +142,6 @@ fn hairline(theme: &Theme) -> El {
 
 fn add_host_composer(s: &AppState, theme: &'static Theme) -> El {
     let editor = &s.integration_editor;
-    let accent = theme.ui_accent();
     let busy = editor.is_busy();
     let valid_host = custom_host(&editor.custom_host.text).ok();
     let can_save = !busy && !editor.custom_host.text.trim().is_empty();
@@ -195,28 +194,27 @@ fn add_host_composer(s: &AppState, theme: &'static Theme) -> El {
     }
     footer = footer.child(row().grow(1.0)).child(cancel_btn).child(save_btn);
 
-    col()
-        .key("integration-add-host-form")
-        .w_full()
-        .px(14.0)
-        .py(12.0)
-        .gap(10.0)
-        .radius(5.0)
-        .fill(theme.panel)
-        .border_sides([0.0, 0.0, 0.0, 2.0], accent)
-        .child(labeled_field(
-            theme,
-            "Hostname",
-            None,
-            wrap_input_box(theme, editor.custom_host.focused, host_input),
-        ))
-        .child(col().w_full().gap(5.0).child(token_label).child(token_box))
-        .child(footer)
+    surface_panel(
+        theme,
+        col()
+            .key("integration-add-host-form")
+            .w_full()
+            .px(14.0)
+            .py(12.0)
+            .gap(10.0)
+            .child(labeled_field(
+                theme,
+                "Hostname",
+                None,
+                wrap_input_box(theme, editor.custom_host.focused, host_input),
+            ))
+            .child(col().w_full().gap(5.0).child(token_label).child(token_box))
+            .child(footer),
+    )
 }
 
 fn provider_row(s: &AppState, theme: &'static Theme, host: &str) -> El {
     let editor = &s.integration_editor;
-    let accent = theme.ui_accent();
     let busy = editor.is_busy();
     let (title, brand, scope) = match host {
         GITHUB => ("GitHub", &ICON_GITHUB, "Contents: read"),
@@ -381,25 +379,25 @@ fn provider_row(s: &AppState, theme: &'static Theme, host: &str) -> El {
 
     let mut container = col()
         .key(format!("integration-host-{host}"))
-        .w_full()
-        .radius(5.0);
+        .w_full();
 
     if is_editing {
-        container = container
-            .px(12.0)
-            .py(12.0)
-            .gap(10.0)
-            .fill(theme.panel)
-            .border_sides([0.0, 0.0, 0.0, 2.0], accent)
-            .child(header)
-            .child(token_drawer(
-                s,
-                theme,
-                host,
-                scope,
-                has_token,
-                confirming_token,
-            ));
+        container = surface_panel(
+            theme,
+            container
+                .px(14.0)
+                .py(12.0)
+                .gap(10.0)
+                .child(header)
+                .child(token_drawer(
+                    s,
+                    theme,
+                    host,
+                    scope,
+                    has_token,
+                    confirming_token,
+                )),
+        );
     } else {
         container = container.py(11.0).child(header);
     }

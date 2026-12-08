@@ -1,6 +1,6 @@
 use rune::{Color, El, icon, row};
 
-use super::theme::{ICON_CLOSE, Theme, ui_text};
+use super::theme::{ICON_CHECK, ICON_CLOSE, Theme, ui_text};
 
 pub(super) fn primary_btn(
     theme: &Theme,
@@ -108,4 +108,41 @@ pub(super) fn neutral_control(theme: &Theme, key: impl Into<String>) -> El {
         .center()
         .hover(theme.text_emphasis.alpha(0.08))
         .press(theme.text_emphasis.alpha(0.14))
+}
+
+/// Restrained tonal fill and hover pair for selectable list items (no side accent stripes).
+pub(super) fn selectable_row(theme: &Theme, key: impl Into<String>, active: bool) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .radius(theme.kit.radius.md)
+        .fill(if active {
+            theme.row_selected
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(if active {
+            theme.row_selected
+        } else {
+            theme.row_hover
+        })
+        .center_y()
+}
+
+/// Architectural surface container with full-perimeter 1px border (replaces callout left-stripes).
+pub(super) fn surface_panel(theme: &Theme, el: El) -> El {
+    el.radius(theme.kit.radius.md)
+        .fill(theme.panel)
+        .border(1.0, theme.border_strong)
+}
+
+/// Quiet semantic active-state indicator (check icon + text, no decorative status dot or capsule).
+pub(super) fn current_indicator(theme: &Theme, label: &'static str) -> El {
+    row()
+        .h(26.0)
+        .px(8.0)
+        .gap(5.0)
+        .center_y()
+        .child(icon(&ICON_CHECK, 12.0).color(theme.ui_accent()))
+        .child(ui_text(label, 12.0, 500.0, theme.text_dim))
 }

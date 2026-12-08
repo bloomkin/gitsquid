@@ -40,7 +40,7 @@ pub fn build(theme: &'static Theme, s: &AppState, layer: &mut Vec<El>) {
                 .focusable(true)
                 .h(24.0)
                 .px(10.0)
-                .radius(999.0)
+                .radius(theme.kit.radius.md)
                 .fill(theme.elevated)
                 .border(1.0, theme.border_strong)
                 .hover(theme.row_hover)
@@ -168,8 +168,8 @@ fn build_card(
         .px(12.0)
         .py(if has_detail { 11.0 } else { 10.0 })
         .gap(10.0)
-        .radius(10.0)
-        .clip_rounded(10.0)
+        .radius(theme.kit.radius.lg)
+        .clip_rounded(theme.kit.radius.lg)
         .fill(theme.elevated)
         .border(1.0, border);
 

@@ -7,7 +7,10 @@ use crate::state::{
 };
 
 use super::controls::neutral_control;
-use super::theme::{ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_PLUS, ICON_WORKTREE, Theme, ui_text};
+use super::theme::{
+    ICON_BRANCH, ICON_CHEVRON_DOWN, ICON_CLOSE, ICON_LAYERS, ICON_PLUS, ICON_WORKTREE, Theme,
+    ui_text,
+};
 
 pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
     let group = s.config.active_group();
@@ -211,13 +214,13 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
         .gap(3.0)
         .children(tabs.chain(Some(add_btn)));
 
-    // Top-right Repo Group Switcher pill (replaces GitKraken's profile badge).
+    // Top-right Repo Group Switcher control.
     let group_btn = row()
         .key("group-switcher")
-        .h(30.0)
-        .px(12.0)
+        .h(28.0)
+        .px(10.0)
         .gap(6.0)
-        .radius(15.0)
+        .radius(theme.kit.radius.md)
         .fill(theme.tab_active)
         .border(1.0, theme.border_strong)
         .hover(theme.text_emphasis.alpha(0.08))
@@ -231,7 +234,7 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
                 Some(ActivePopover::GroupSwitcher)
             };
         })
-        .child(row().size(8.5, 8.5).radius(4.25).fill(theme.cyan))
+        .child(icon(&ICON_LAYERS, 13.0).color(theme.text_dim))
         .child(
             ui_text(&group.name, 12.5, 600.0, theme.text)
                 .max_w(140.0)

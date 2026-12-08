@@ -10,7 +10,8 @@ use crate::config::{PROFILE_COLORS, Profile, ThemeId, initials_of, repo_display_
 use crate::state::{AppState, SettingsTab};
 
 use super::controls::{
-    action_btn, close_button, ghost_btn, neutral_control, primary_btn, raised_btn, raised_control,
+    action_btn, close_button, current_indicator, ghost_btn, neutral_control, primary_btn,
+    raised_btn, raised_control, selectable_row,
 };
 use super::dialogs::focus_on_mount;
 #[cfg(not(target_os = "macos"))]
@@ -151,40 +152,15 @@ fn nav_item(s: &AppState, theme: &'static Theme, tab: SettingsTab) -> El {
         _ => None,
     };
     let accent = theme.ui_accent();
-    row()
-        .key(key)
+    selectable_row(theme, key, active)
         .role("tab")
         .label(label)
         .focus_selected(active)
         .focusable(true)
-        .w_full()
         .h(34.0)
-        .pl(6.0)
-        .pr(10.0)
+        .px(10.0)
         .gap(9.0)
-        .radius(5.0)
-        .fill(if active {
-            theme.row_selected
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(if active {
-            theme.row_selected
-        } else {
-            theme.row_hover
-        })
-        .center_y()
         .on_press(move |s: &mut AppState| s.select_settings_tab(tab))
-        .child(
-            row()
-                .size(2.5, 16.0)
-                .radius(1.25)
-                .fill(if active {
-                    accent
-                } else {
-                    Color::TRANSPARENT
-                }),
-        )
         .child(icon(ic, 14.0).color(if active {
             accent
         } else {
@@ -262,11 +238,16 @@ fn build_general_pane(s: &AppState, theme: &'static Theme) -> El {
         .label("Theme")
         .gap(10.0)
         .children(ThemeId::DISPLAY_ORDER.chunks(3).map(|chunk| {
-            row().w_full().gap(10.0).children(
-                chunk
-                    .iter()
-                    .map(|&id| theme_swatch_card(theme, id, s.config.settings.theme == id)),
-            )
+            let spacers = (chunk.len()..3).map(|_| el().grow(1.0).min_w(0.0));
+            row()
+                .w_full()
+                .gap(10.0)
+                .children(
+                    chunk
+                        .iter()
+                        .map(|&id| theme_swatch_card(theme, id, s.config.settings.theme == id))
+                        .chain(spacers),
+                )
         }));
 
     let mut appearance = col()
@@ -479,14 +460,7 @@ fn theme_swatch_card(theme: &'static Theme, id: ThemeId, active: bool) -> El {
         .px(9.0)
         .gap(6.0)
         .center_y()
-        .border_sides(
-            [1.0, 0.0, 0.0, 0.0],
-            if active {
-                accent.alpha(0.35)
-            } else {
-                theme.border
-            },
-        )
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.border)
         .child(
             ui_text(
                 id.full_label(),
@@ -516,8 +490,12 @@ fn theme_swatch_card(theme: &'static Theme, id: ThemeId, active: bool) -> El {
             theme.panel
         })
         .border(
-            if active { 1.5 } else { 1.0 },
-            if active { accent } else { theme.border },
+            1.0,
+            if active {
+                accent.alpha(0.75)
+            } else {
+                theme.border
+            },
         )
         .hover(if active {
             theme.row_selected
@@ -538,39 +516,16 @@ fn theme_swatch_card(theme: &'static Theme, id: ThemeId, active: bool) -> El {
 
 #[cfg(target_os = "macos")]
 fn build_dock_icon_row(s: &AppState, theme: &'static Theme) -> El {
-    let accent = theme.ui_accent();
     let option = |ic: DockIcon| {
         let active = s.config.settings.dock_icon == ic;
-        let preview = s.image_cache.load_scaled(ic.bytes(), 26.0, 2.0);
-        row()
-            .key(format!("settings-dock-icon-{}", ic.label()))
+        let preview = s.image_cache.load_scaled(ic.bytes(), 22.0, 2.0);
+        settings_segment(theme, format!("settings-dock-icon-{}", ic.label()), active)
             .role("radio")
             .label_static(ic.label())
             .checked(active)
             .focusable(true)
-            .center_y()
-            .gap(8.0)
-            .px(10.0)
-            .h(40.0)
-            .radius(5.0)
-            .fill(if active {
-                theme.row_selected
-            } else {
-                theme.inset
-            })
-            .border(
-                if active { 1.5 } else { 1.0 },
-                if active {
-                    accent
-                } else {
-                    theme.control_border
-                },
-            )
-            .hover(if active {
-                theme.row_selected
-            } else {
-                theme.row_hover
-            })
+            .gap(7.0)
+            .px(12.0)
             .on_press(move |s: &mut AppState| {
                 if s.config.settings.dock_icon != ic {
                     match ic.apply() {
@@ -582,7 +537,7 @@ fn build_dock_icon_row(s: &AppState, theme: &'static Theme) -> El {
                     }
                 }
             })
-            .child(el().size(26.0, 26.0).pixels(preview.pixels()).a11y_hidden())
+            .child(el().size(22.0, 22.0).pixels(preview.pixels()).a11y_hidden())
             .child(
                 ui_text(
                     ic.label(),
@@ -593,16 +548,25 @@ fn build_dock_icon_row(s: &AppState, theme: &'static Theme) -> El {
             )
     };
 
+    let control = super::segmented_bar(
+        row()
+            .role("radiogroup")
+            .label_static("Dock icon")
+            .h(36.0)
+            .radius(theme.kit.radius.md)
+            .clip_rounded(theme.kit.radius.md)
+            .fill(theme.inset)
+            .border(1.0, theme.control_border)
+            .center_y(),
+        Some(theme.border_strong),
+        [option(DockIcon::Dark), option(DockIcon::Light)],
+    );
+
     setting_row(
         theme,
         "Dock icon",
         Some("Choose the macOS Dock and app switcher icon."),
-        row()
-            .role("radiogroup")
-            .label_static("Dock icon")
-            .gap(8.0)
-            .child(option(DockIcon::Dark))
-            .child(option(DockIcon::Light)),
+        control,
     )
 }
 
@@ -947,28 +911,10 @@ fn profile_list_row(
     active: bool,
     profile: Option<Profile>,
 ) -> El {
-    let mut item = row()
-        .key(key)
-        .w_full()
+    let mut item = selectable_row(theme, key, active)
         .px(9.0)
         .py(8.0)
         .gap(9.0)
-        .radius(5.0)
-        .fill(if active {
-            theme.row_selected
-        } else {
-            Color::TRANSPARENT
-        })
-        .border_sides(
-            [0.0, 0.0, 0.0, if active { 2.0 } else { 0.0 }],
-            theme.ui_accent(),
-        )
-        .hover(if active {
-            theme.row_selected
-        } else {
-            theme.row_hover
-        })
-        .center_y()
         .child(
             row()
                 .size(26.0, 26.0)
@@ -1192,7 +1138,15 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
                 .child(swatches),
         )
         .child(labeled_field(theme, "SSH key path", Some("Optional"), ssh_row))
-        .child(labeled_field(theme, "Commit signing", None, signing))
+        .child(
+            row()
+                .w_full()
+                .pt(2.0)
+                .gap(12.0)
+                .center_y()
+                .child(ui_text("Commit signing", 12.5, 500.0, theme.text_dim).grow(1.0))
+                .child(signing),
+        )
         .children(s.profile_editor.sign_commits.then(|| {
             labeled_field(theme, "GPG signing key", None, signing_key_select(s).trigger(&theme.kit))
         }))
@@ -1397,36 +1351,37 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
 
     let accent = theme.ui_accent();
     let can_delete = s.config.groups.len() > 1;
-    let mut list = col().w_full();
+    let mut list = col().w_full().gap(2.0);
     for (idx, g) in s.config.groups.iter().enumerate() {
-        if idx > 0 {
+        let active = idx == s.config.active_group;
+        let prev_active = idx > 0 && idx - 1 == s.config.active_group;
+        let drop_above = s.settings_edits.group_drop_target == Some(idx)
+            && s.settings_edits.dragging_group.is_some_and(|from| idx < from);
+        let drop_below = s.settings_edits.group_drop_target == Some(idx)
+            && s.settings_edits.dragging_group.is_some_and(|from| idx >= from);
+
+        if drop_above {
+            list = list.child(el().w_full().h(2.0).radius(1.0).fill(accent));
+        } else if idx > 0 && !active && !prev_active {
             list = list.child(el().w_full().h(1.0).fill(theme.border));
         }
-        let active = idx == s.config.active_group;
+
         let renaming = s.settings_edits.renaming_group.as_deref() == Some(&g.id);
         let confirming_delete = s.settings_edits.confirm_delete_group.as_deref() == Some(&g.id);
         let dragging = s.settings_edits.dragging_group == Some(idx);
-        let mut edges = [0.0, 0.0, 0.0, if active { 2.0 } else { 0.0 }];
-        if s.settings_edits.group_drop_target == Some(idx)
-            && let Some(from) = s.settings_edits.dragging_group
-        {
-            edges[if idx < from { 0 } else { 2 }] = 2.0;
-        }
 
-        let mut row_el = row()
-            .key(format!("set-grp-{}", g.id))
-            .w_full()
+        let mut row_el = selectable_row(theme, format!("set-grp-{}", g.id), active)
             .px(12.0)
-            .py(12.0)
+            .py(11.0)
             .gap(10.0)
-            .radius(5.0)
-            .fill(if active {
-                theme.row_selected
-            } else {
-                Color::TRANSPARENT
-            })
-            .border_sides(edges, accent)
-            .center_y();
+            .border(
+                1.0,
+                if active {
+                    theme.border_strong
+                } else {
+                    Color::TRANSPARENT
+                },
+            );
 
         if can_delete {
             row_el = group_drop_target(row_el, idx);
@@ -1480,37 +1435,21 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                         .on_press_tx(stop_group_rename),
                 );
         } else {
-            let mut title_line = row()
-                .w_full()
-                .gap(8.0)
-                .center_y()
-                .child(row().size(8.0, 8.0).radius(4.0).fill(if active {
-                    accent
-                } else {
-                    theme.border_strong
-                }))
+            let info = col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(3.0)
                 .child(
                     ui_text(&g.name, 13.0, 600.0, theme.text)
                         .shrink()
                         .min_w(0.0)
                         .truncate(),
-                );
-            if active {
-                title_line = title_line.child(ui_text("Current", 12.0, 500.0, accent));
-            }
-
-            let info = col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(3.0)
-                .child(title_line)
+                )
                 .child(
-                    row().w_full().pl(16.0).child(
-                        ui_text(format_group_repos(&g.repos), 12.0, 400.0, theme.text_muted)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .truncate(),
-                    ),
+                    ui_text(format_group_repos(&g.repos), 12.0, 400.0, theme.text_muted)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate(),
                 );
 
             row_el = row_el.child(info);
@@ -1528,7 +1467,9 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                             .on_press(|s: &mut AppState| s.settings_edits.confirm_delete_group = None),
                     );
             } else {
-                if !active {
+                if active {
+                    row_el = row_el.child(current_indicator(theme, "Current"));
+                } else {
                     row_el = row_el.child(
                         raised_btn(theme, format!("set-grp-sw-{idx}"), "Switch", 12.0)
                             .h(26.0).px(10.0)
@@ -1578,6 +1519,9 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
         }
 
         list = list.child(row_el);
+        if drop_below {
+            list = list.child(el().w_full().h(2.0).radius(1.0).fill(accent));
+        }
     }
 
     let inner = col()

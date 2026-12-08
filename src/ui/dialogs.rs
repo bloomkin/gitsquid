@@ -11,7 +11,9 @@ use crate::state::{
     ActivePopover, AppState, BranchSubmenu, ContextMenuState, ContextTarget, ModalState, SettingsTab,
 };
 
-use super::controls::{action_btn, close_button, ghost_btn, raised_btn, raised_control};
+use super::controls::{
+    action_btn, close_button, current_indicator, ghost_btn, raised_btn, raised_control,
+};
 use super::settings::{browse_field, labeled_field, plain_input, segmented_bar, setting_toggle_row, wrap_input_box};
 use super::theme::{
     ICON_ALERT, ICON_BRANCH, ICON_CHECK, ICON_COPY, ICON_EXTERNAL_LINK, ICON_FETCH, ICON_FOLDER,
@@ -108,11 +110,6 @@ fn build_popover(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                     })
                     .center_y()
                     .on_press(move |s: &mut AppState| s.switch_group(idx))
-                    .child(row().size(7.0, 7.0).radius(3.5).fill(if active {
-                        accent
-                    } else {
-                        theme.border_strong
-                    }))
                     .child(
                         ui_text(&g.name, 12.5, if active { 600.0 } else { 400.0 }, theme.text)
                             .grow(1.0)
@@ -1497,69 +1494,78 @@ fn select_profile_modal(
         );
 
     if !s.config.profiles.is_empty() && !creating_new {
-        let mut list = col().w_full().gap(6.0);
-        for prof in &s.config.profiles {
+        let mut list = col()
+            .w_full()
+            .radius(theme.kit.radius.md)
+            .clip_rounded(theme.kit.radius.md)
+            .fill(theme.inset)
+            .border(1.0, theme.border);
+        for (idx, prof) in s.config.profiles.iter().enumerate() {
+            if idx > 0 {
+                list = list.child(el().w_full().h(1.0).fill(theme.border));
+            }
             let pid = prof.id.clone();
             let rp = repo_path.to_string();
             let url = clone_url.map(str::to_string);
             let active = selected_id == Some(prof.id.as_str());
             let badge_color = parse_hex(&prof.color);
-            list = list.child(
-                row()
-                    .key(format!("pick-prof-{}", prof.id))
-                    .w_full()
-                    .px(11.0)
-                    .py(10.0)
-                    .gap(10.0)
-                    .radius(5.0)
-                    .fill(if active {
-                        theme.row_selected
+            let mut item = row()
+                .key(format!("pick-prof-{}", prof.id))
+                .w_full()
+                .px(12.0)
+                .py(10.0)
+                .gap(10.0)
+                .fill(if active {
+                    theme.row_selected
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(if active {
+                    theme.row_selected
+                } else {
+                    theme.row_hover
+                })
+                .center_y()
+                .on_press(move |s: &mut AppState| {
+                    if let Some(url) = &url {
+                        s.clone_with_profile(&rp, url, &pid);
                     } else {
-                        theme.inset
-                    })
-                    .border(1.0, if active { accent } else { theme.border })
-                    .hover(if active {
-                        theme.row_selected
-                    } else {
-                        theme.row_hover
-                    })
-                    .center_y()
-                    .on_press(move |s: &mut AppState| {
-                        if let Some(url) = &url {
-                            s.clone_with_profile(&rp, url, &pid);
-                        } else {
-                            s.assign_repo_profile(&rp, &pid, false);
-                        }
-                    })
-                    .child(
-                        row()
-                            .size(30.0, 30.0)
-                            .radius(5.0)
-                            .fill(badge_color)
-                            .center()
-                            .child(ui_text(initials_of(&prof.name), 12.0, 700.0, Theme::contrast_ink(badge_color))),
-                    )
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                ui_text(&prof.name, 13.0, 600.0, theme.text)
-                                    .truncate(),
+                        s.assign_repo_profile(&rp, &pid, false);
+                    }
+                })
+                .child(
+                    row()
+                        .size(30.0, 30.0)
+                        .radius(5.0)
+                        .fill(badge_color)
+                        .center()
+                        .child(ui_text(initials_of(&prof.name), 12.0, 700.0, Theme::contrast_ink(badge_color))),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            ui_text(&prof.name, 13.0, 600.0, theme.text)
+                                .truncate(),
+                        )
+                        .child(
+                            mono_text(
+                                format!("{} <{}>", prof.git_name, prof.git_email),
+                                12.0,
+                                400.0,
+                                theme.text_dim,
                             )
-                            .child(
-                                mono_text(
-                                    format!("{} <{}>", prof.git_name, prof.git_email),
-                                    12.0,
-                                    400.0,
-                                    theme.text_dim,
-                                )
-                                    .truncate(),
-                            ),
-                    )
-                    .child(ui_text(if cloning { "Clone" } else { "Assign" }, 12.0, 600.0, accent)),
-            );
+                                .truncate(),
+                        ),
+                );
+            if active && !cloning {
+                item = item.child(current_indicator(theme, "Current"));
+            } else {
+                item = item.child(ui_text(if cloning { "Clone" } else { "Assign" }, 12.0, 600.0, accent));
+            }
+            list = list.child(item);
         }
         shell = shell
             .scrollable()
