@@ -672,24 +672,29 @@ fn section_header(theme: &Theme, section: &SidebarSection) -> El {
                 .truncate(),
         );
 
-    if let Some((akey, afn)) = spec.add {
-        r = r.hover_group_pointer().child(
-            row()
-                .key(akey)
-                .size(24.0, 24.0)
-                .radius(4.0)
-                .group_opacity(0.0, 1.0)
-                .fill(theme.green.alpha(0.20))
-                .border(1.0, theme.green)
-                .cursor(Cursor::Pointer)
-                .press(theme.green.alpha(0.16))
-                .center()
-                .label(format!("Add {}", spec.title.to_lowercase()))
-                .on_press(afn)
-                .child(icon(&ICON_PLUS, 12.0).color(theme.text)),
-        );
-    }
-    r.child(ui_text(section.count.to_string(), 11.5, 600.0, theme.text_muted))
+    let count = ui_text(section.count.to_string(), 11.5, 600.0, theme.text_muted);
+    let Some((akey, afn)) = spec.add else { return r.child(count) };
+    r.hover_group_pointer().child(
+        row()
+            .size(24.0, 24.0)
+            .center()
+            .child(count.group_opacity(1.0, 0.0))
+            .child(
+                row()
+                    .key(akey)
+                    .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .radius(4.0)
+                    .group_opacity(0.0, 1.0)
+                    .fill(theme.green.alpha(0.20))
+                    .border(1.0, theme.green)
+                    .cursor(Cursor::Pointer)
+                    .press(theme.green.alpha(0.16))
+                    .center()
+                    .label(format!("Add {}", spec.title.to_lowercase()))
+                    .on_press(afn)
+                    .child(icon(&ICON_PLUS, 12.0).color(theme.text)),
+            ),
+    )
 }
 
 fn toggle_folder(set: &mut HashSet<String>, key: &str) {
