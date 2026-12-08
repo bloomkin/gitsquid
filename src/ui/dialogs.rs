@@ -3,7 +3,9 @@ use std::path::Path;
 use rune::{Color, Cx, El, FileDialogOptions, Icon, TextEdit, TextStyle, col, el, icon, row, text};
 use rune_kit::{Menu, MenuEntry, MenuItem, Placement, ScrollBar, TextInput, popover};
 
+use crate::avatars::providers::{GITHUB, GITLAB};
 use crate::config::{initials_of, repo_display_name};
+use crate::git::remote::repository_web_url;
 use crate::git::{BranchDropAction, BranchDropRelation, GitOpRequest, PullMode, ResetMode};
 use crate::state::{
     ActivePopover, AppState, BranchSubmenu, ContextMenuState, ContextTarget, ModalState, SettingsTab,
@@ -12,7 +14,7 @@ use crate::state::{
 use super::controls::{action_btn, close_button, ghost_btn, raised_btn, raised_control};
 use super::settings::{browse_field, labeled_field, plain_input, segmented_bar, setting_toggle_row, wrap_input_box};
 use super::theme::{
-    ICON_ALERT, ICON_BRANCH, ICON_CHECK, ICON_COPY, ICON_FETCH, ICON_FOLDER,
+    ICON_ALERT, ICON_BRANCH, ICON_CHECK, ICON_COPY, ICON_EXTERNAL_LINK, ICON_FETCH, ICON_FOLDER,
     ICON_LAYERS, ICON_PLUS, ICON_POP, ICON_PUSH, ICON_REMOTE, ICON_SETTINGS, ICON_STASH,
     ICON_SUBMODULE, ICON_TAG, ICON_TRASH, ICON_UNDO, ICON_USER, ICON_WORKTREE, Theme, mono_font, mono_text,
     parse_hex, ui_font, ui_text,
@@ -348,10 +350,35 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                     remote: remote.clone(), branch: branch.clone(),
                 }).danger(true));
         }
-        ContextTarget::RemoteRoot(remote) => {
-            menu = menu
-                .item(git_item(format!("Fetch {remote}"), GitOpRequest::FetchRemote(remote.clone())).icon(&ICON_FETCH))
-                .item(git_item(format!("Remove remote {remote}..."), GitOpRequest::RemoveRemote(remote.clone())).danger(true));
+        ContextTarget::RemoteRoot(name) => {
+            menu = menu.item(git_item(format!("Fetch {name}"), GitOpRequest::FetchRemote(name.clone())).icon(&ICON_FETCH));
+            if let Some(remote) = s.repo.as_ref().and_then(|repo| repo.remotes.iter().find(|r| r.name == *name))
+                && let Some(url) = repository_web_url(&remote.url)
+                && let Some(host) = url.host_str()
+            {
+                let provider = match host {
+                    GITHUB => "GitHub",
+                    GITLAB => "GitLab",
+                    host if s.config.avatar_integrations.contains_key(host) => "GitLab",
+                    host => host,
+                };
+                menu = menu.item(MenuItem::new(format!("View {name} on {provider}"))
+                    .icon(&ICON_EXTERNAL_LINK)
+                    .on_select_tx(move |s: &mut AppState, tx| {
+                        s.close_context_menu();
+                        let report_error = |s: &mut AppState, error| {
+                            s.notify_error(format!("Could not open remote repository: {error}"));
+                        };
+                        if let Err(error) = tx.open_url_then(url.as_str(), move |s: &mut AppState, result, _| {
+                            if let Err(error) = result {
+                                report_error(s, error);
+                            }
+                        }) {
+                            report_error(s, error);
+                        }
+                    }));
+            }
+            menu = menu.item(git_item(format!("Remove remote {name}..."), GitOpRequest::RemoveRemote(name.clone())).danger(true));
         }
         ContextTarget::Stash { selector, sha } => {
             menu = menu

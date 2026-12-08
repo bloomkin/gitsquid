@@ -27,6 +27,31 @@ fn click_at(rt: &mut Runtime<AppState>, x: f32, y: f32) {
 }
 
 #[test]
+fn remote_menu_opens_the_selected_repositories_web_page() {
+    let mut state = fixture_state(false, true);
+    state.config.avatar_integrations.insert("code.example.com".into(), None);
+    let repo = state.repo.as_mut().unwrap();
+    repo.remotes.push(git::RemoteEntry {
+        name: "upstream".into(),
+        url: "git@code.example.com:group/team/project.git".into(),
+    });
+    let mut rt = runtime(state);
+    rt.frame(FRAME);
+
+    let (x, y) = rt.find("rem-upstream").unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(FRAME);
+    let item = rt.elements().into_iter().find(|item| {
+        item.role == "menuitem" && item.label.as_deref() == Some("View upstream on GitLab")
+    }).unwrap();
+    click(&mut rt, &item.path);
+
+    assert_eq!(rt.take_url_requests(), ["https://code.example.com/group/team/project"]);
+    assert!(rt.state.context_menu.is_none());
+}
+
+#[test]
 fn opening_a_worktree_keeps_the_tab_and_targets_its_index() {
     use crate::git::{GitJob, GitOpRequest, repo::load_repo, test_repo::TestRepo};
 

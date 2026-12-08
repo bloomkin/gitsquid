@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use ureq::Agent;
 use url::Url;
 
+use crate::git::remote::{parse_remote_url, repository_path};
 use crate::git::{RefKind, RepoData};
 use crate::state::AppState;
 
@@ -48,23 +49,13 @@ pub fn custom_host(input: &str) -> Result<String, &'static str> {
 }
 
 fn remote_project(remote: &str) -> Option<(String, Vec<String>)> {
-    let url = if remote.contains("://") {
-        Url::parse(remote).ok()?
-    } else {
-        let (host, path) = remote.split_once(':')?;
-        // SCP-style SSH remotes use a colon before the repository path.
-        if host.contains('/') || path.starts_with('/') {
-            return None;
-        }
-        Url::parse(&format!("ssh://{host}/{path}")).ok()?
-    };
+    let url = parse_remote_url(remote)?;
     if !matches!(url.scheme(), "https" | "ssh") || url.query().is_some() || url.fragment().is_some()
     {
         return None;
     }
     let host = url.host_str()?.to_ascii_lowercase();
-    let path = url.path().strip_prefix('/')?.trim_end_matches('/');
-    let path = path.strip_suffix(".git").unwrap_or(path);
+    let path = repository_path(&url).strip_prefix('/')?;
     let segments: Vec<_> = path.split('/').map(str::to_owned).collect();
     if segments.len() < 2
         || (host == GITHUB && segments.len() != 2)

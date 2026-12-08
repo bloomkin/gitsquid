@@ -7,6 +7,7 @@ pub mod ops;
 #[cfg(target_os = "macos")]
 pub(crate) mod pinentry;
 mod ref_undo;
+pub(crate) mod remote;
 pub mod repo;
 mod rewrite;
 mod stash;
