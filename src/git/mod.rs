@@ -725,6 +725,7 @@ pub enum GitOpRequest {
     Push,
     ForcePush(ForcePushTarget),
     PullBranch { name: String, mode: PullMode },
+    PullInactiveBranch(String),
     PushBranch { name: String, remote: Option<String> },
     SetUpstream { name: String, upstream: String },
     StageFile(String),

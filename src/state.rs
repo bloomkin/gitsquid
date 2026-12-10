@@ -525,7 +525,8 @@ pub struct ActiveOp {
 
 fn busy_op_for(op: &GitOpRequest) -> BusyOp {
     match op {
-        GitOpRequest::FetchAll | GitOpRequest::FetchRemote(_) | GitOpRequest::PullBranch { .. } => {
+        GitOpRequest::FetchAll | GitOpRequest::FetchRemote(_)
+        | GitOpRequest::PullBranch { .. } | GitOpRequest::PullInactiveBranch(_) => {
             BusyOp::Fetch
         }
         GitOpRequest::Push | GitOpRequest::ForcePush(_) | GitOpRequest::PushBranch { .. }
@@ -2704,6 +2705,7 @@ pub fn op_requires_profile(op: &GitOpRequest) -> bool {
             | GitOpRequest::PushBranch { .. }
             | GitOpRequest::PushTag { .. }
             | GitOpRequest::PullBranch { .. }
+            | GitOpRequest::PullInactiveBranch(_)
             | GitOpRequest::SubmoduleUpdate { .. }
             | GitOpRequest::SubmoduleAdd { .. }
     )

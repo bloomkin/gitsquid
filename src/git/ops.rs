@@ -83,6 +83,36 @@ fn branch_destination(repo: &str, name: &str) -> Result<(String, String, bool), 
     }
 }
 
+fn pull_inactive_branch(repo: &str, name: &str) -> Result<OpOutcome, String> {
+    let local_ref = format!("refs/heads/{name}");
+    git_read(repo, &["check-ref-format", &local_ref])?;
+    let before = ref_undo::direct_ref(repo, &local_ref)?.ok_or("The branch no longer exists.")?;
+    ref_undo::ensure_branch_unused(repo, &local_ref)?;
+    let (remote, remote_ref, _) = branch_destination(repo, name)?;
+    git_read(repo, &["check-ref-format", &remote_ref])?;
+
+    // Keep the fetched tip private to this operation, even if another fetch runs.
+    let scratch = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let nonce = scratch.path().file_name().unwrap().to_string_lossy();
+    let fetched_ref = format!("refs/worktree/gitsquid/pull-{nonce}");
+    let refspec = format!("{remote_ref}:{fetched_ref}");
+    let fetched = git_write(repo, &[
+        "fetch", "--atomic", "--no-write-fetch-head", "--no-prune", "--no-recurse-submodules",
+        "--", &remote, &refspec,
+    ]).and_then(|_| git_read(repo, &["rev-parse", "--verify", &format!("{fetched_ref}^{{commit}}")]));
+    let cleanup = git_write(repo, &["update-ref", "--no-deref", "-d", &fetched_ref]);
+    let after = fetched?.trim().to_owned();
+    cleanup?;
+
+    if git_read(repo, &["merge-base", "--is-ancestor", &after, &before]).is_ok() {
+        return Ok(OpOutcome::default());
+    }
+    git_read(repo, &["merge-base", "--is-ancestor", &before, &after]).map_err(|_| {
+        format!("{name} cannot be fast-forwarded. Check it out to merge or rebase.")
+    })?;
+    ref_undo::move_branch_tip(repo, local_ref, before, after).map(|undo| OpOutcome::ok(Some(undo)))
+}
+
 fn push_lease(repo: &str, source: &str, remote_override: Option<&str>) -> Option<(String, String)> {
     let branch = source.strip_prefix("refs/heads/")?;
     let (remote, tracking) = if let Some(remote) = remote_override {
@@ -350,6 +380,7 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
                 Effect::Worktree,
             )
         }
+        GitOpRequest::PullInactiveBranch(name) => pull_inactive_branch(repo, &name),
         GitOpRequest::PushBranch { name, remote } => {
             let (remote, remote_ref, has_upstream) = match remote {
                 Some(remote) => (remote, format!("refs/heads/{name}"), false),
@@ -818,6 +849,53 @@ mod tests {
         repo.run(GitOpRequest::Redo(popped));
         assert!(repo.git(&["stash", "list"]).is_empty());
         assert_eq!(repo.git(&["status", "--porcelain"]), applied_status);
+    }
+
+    #[test]
+    fn inactive_pull_updates_only_the_selected_branch_and_supports_undo() {
+        let local = TestRepo::with_author();
+        let server = TestRepo::with_author();
+        local.git(&["commit", "--allow-empty", "-m", "root"]);
+        let root = local.oid("HEAD");
+        local.git(&["branch", "feature"]);
+        local.git(&["remote", "add", "origin", server.path()]);
+        local.git(&["push", "-u", "origin", "feature:published"]);
+        server.git(&["switch", "published"]);
+        server.git(&["commit", "--allow-empty", "-m", "upstream"]);
+        let upstream = server.oid("HEAD");
+        let file = Path::new(local.path()).join("dirty");
+        std::fs::write(&file, "staged").unwrap();
+        local.git(&["add", "dirty"]);
+        std::fs::write(&file, "unstaged").unwrap();
+
+        let pull = GitOpRequest::PullInactiveBranch("feature".into());
+        let undo = local.run(pull.clone()).undo.unwrap();
+        assert_eq!(local.oid("feature"), upstream);
+        assert_eq!(local.oid("origin/published"), upstream);
+        assert_eq!(local.git(&["symbolic-ref", "--short", "HEAD"]), "main");
+        assert_eq!(local.oid("HEAD"), root);
+        assert_eq!(local.git(&["show", ":dirty"]), "staged");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "unstaged");
+        assert!(local.run(pull.clone()).undo.is_none());
+
+        let linked = tempfile::tempdir().unwrap();
+        let linked_path = linked.path().join("feature");
+        let linked_path = linked_path.to_str().unwrap();
+        local.git(&["worktree", "add", linked_path, "feature"]);
+        assert!(execute_op(local.path(), pull.clone()).unwrap_err().contains("in use by a worktree"));
+        assert!(execute_op(local.path(), GitOpRequest::Undo(undo.clone())).is_err());
+        local.git(&["worktree", "remove", linked_path]);
+
+        local.run(GitOpRequest::Undo(undo.clone()));
+        assert_eq!(local.oid("feature"), root);
+        local.run(GitOpRequest::Redo(undo));
+        assert_eq!(local.oid("feature"), upstream);
+
+        local.git(&["commit", "--allow-empty", "-m", "local commit"]);
+        local.git(&["branch", "-f", "feature", "main"]);
+        let diverged = local.oid("feature");
+        assert!(execute_op(local.path(), pull).unwrap_err().contains("cannot be fast-forwarded"));
+        assert_eq!(local.oid("feature"), diverged);
     }
 
     #[test]

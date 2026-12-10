@@ -264,25 +264,30 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                 .and_then(|r| r.upstream.as_deref());
             let busy = s.is_op_busy();
             let has_destination = current.is_some() || repo.remotes.len() == 1;
-            let pull_items = [
-                ("Fast-forward if possible", PullMode::FastForward),
-                ("Fast-forward only", PullMode::FastForwardOnly),
-                ("Rebase...", PullMode::Rebase),
-            ]
-            .into_iter()
-            .map(|(label, mode)| MenuEntry::item(git_item(label, GitOpRequest::PullBranch {
-                name: name.clone(), mode,
-            })))
-            .collect();
-            let mut pull = MenuItem::new("Pull").disabled(busy || !is_head || !has_destination);
-            if !is_head {
-                pull = pull.description("Check out this branch to pull");
-            } else if repo.remotes.len() > 1 && current.is_none() {
+            let checked_out_elsewhere = !is_head && repo.worktrees.iter()
+                .any(|tree| tree.branch.as_deref() == Some(name.as_str()));
+            let mut pull = if *is_head {
+                let modes = [
+                    ("Fast-forward if possible", PullMode::FastForward),
+                    ("Fast-forward only", PullMode::FastForwardOnly),
+                    ("Rebase...", PullMode::Rebase),
+                ];
+                let items = modes.into_iter().map(|(label, mode)| {
+                    MenuEntry::item(git_item(label, GitOpRequest::PullBranch { name: name.clone(), mode }))
+                }).collect();
+                MenuItem::new("Pull")
+                    .submenu(items, *submenu == Some(BranchSubmenu::Pull))
+                    .on_submenu(|s: &mut AppState, open| set_branch_submenu(s, BranchSubmenu::Pull, open))
+            } else {
+                git_item("Pull", GitOpRequest::PullInactiveBranch(name.clone()))
+                    .description("Fast-forward from upstream")
+            };
+            if checked_out_elsewhere {
+                pull = pull.description("Pull from the worktree using this branch");
+            } else if !has_destination {
                 pull = pull.description("Set an upstream to pull");
             }
-            menu = menu.item(pull
-                .submenu(pull_items, *submenu == Some(BranchSubmenu::Pull))
-                .on_submenu(|s: &mut AppState, open| set_branch_submenu(s, BranchSubmenu::Pull, open)));
+            menu = menu.item(pull.disabled(busy || checked_out_elsewhere || !has_destination));
 
             let mut push = MenuItem::new("Push").disabled(busy || repo.remotes.is_empty());
             if current.is_none() && repo.remotes.len() > 1 {

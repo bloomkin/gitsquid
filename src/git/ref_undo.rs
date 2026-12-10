@@ -7,6 +7,7 @@ use super::{UndoAction, git_read, git_read_command, git_result, git_write, git_w
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalRefUndo {
     Tag(RefChange),
+    BranchTip(RefChange),
     Branch {
         reference: RefChange,
         config: ConfigChange,
@@ -65,46 +66,46 @@ impl RefChange {
         )?;
         Ok(())
     }
+}
 
-    fn ensure_branch_unused(&self, repo: &str) -> Result<(), String> {
-        let listing = git_read(repo, &["worktree", "list", "--porcelain", "-z"])?;
-        let branch = format!("branch {}", self.name);
-        if listing.split('\0').any(|line| line == branch) {
-            return Err(format!("{} is in use by a worktree.", self.name));
-        }
+pub(super) fn ensure_branch_unused(repo: &str, reference: &str) -> Result<(), String> {
+    let listing = super::repo::worktree_list(repo)?;
+    let branch = format!("branch {reference}");
+    if listing.split('\0').any(|line| line == branch) {
+        return Err(format!("{reference} is in use by a worktree."));
+    }
 
-        // A rebase or bisect can use a branch while the worktree has detached HEAD.
-        let common = git_read(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
-        let common = Path::new(common.trim_end_matches('\n'));
-        let check = |git_dir: &Path| -> Result<(), String> {
-            for state in [
-                "rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START",
-                "rebase-merge/update-refs",
-            ] {
-                let contents = match fs::read_to_string(git_dir.join(state)) {
-                    Ok(contents) => contents,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(format!("Could not check the worktree operation: {error}")),
-                };
-                let short = self.name.strip_prefix("refs/heads/").unwrap_or(&self.name);
-                if contents.lines().any(|line| line == self.name || line == short) {
-                    return Err(format!("{} is in use by an active worktree operation.", self.name));
-                }
+    // A rebase or bisect can use a branch while the worktree has detached HEAD.
+    let common = git_read(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+    let common = Path::new(common.trim_end_matches('\n'));
+    let check = |git_dir: &Path| -> Result<(), String> {
+        for state in [
+            "rebase-merge/head-name", "rebase-apply/head-name", "BISECT_START",
+            "rebase-merge/update-refs",
+        ] {
+            let contents = match fs::read_to_string(git_dir.join(state)) {
+                Ok(contents) => contents,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(format!("Could not check the worktree operation: {error}")),
+            };
+            let short = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+            if contents.lines().any(|line| line == reference || line == short) {
+                return Err(format!("{reference} is in use by an active worktree operation."));
             }
-            Ok(())
-        };
-        check(common)?;
-        match fs::read_dir(common.join("worktrees")) {
-            Ok(worktrees) => {
-                for worktree in worktrees {
-                    check(&worktree.map_err(|error| error.to_string())?.path())?;
-                }
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(format!("Could not inspect linked worktrees: {error}")),
         }
         Ok(())
+    };
+    check(common)?;
+    match fs::read_dir(common.join("worktrees")) {
+        Ok(worktrees) => {
+            for worktree in worktrees {
+                check(&worktree.map_err(|error| error.to_string())?.path())?;
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Could not inspect linked worktrees: {error}")),
     }
+    Ok(())
 }
 
 fn read_optional(repo: &str, args: &[&str]) -> Result<Option<String>, String> {
@@ -364,6 +365,10 @@ impl LocalRefUndo {
     pub(super) fn apply(&self, repo: &str, redo: bool) -> Result<(), String> {
         match self {
             Self::Tag(change) => change.apply(repo, redo),
+            Self::BranchTip(change) => {
+                ensure_branch_unused(repo, &change.name)?;
+                change.apply(repo, redo)
+            }
             Self::Checkout(change) => change.apply(repo, redo),
             Self::Branch {
                 reference,
@@ -401,8 +406,7 @@ fn apply_branch(
         if let Some(checkout) = checkout {
             checkout.apply(repo, redo)?;
         }
-        let remove = reference
-            .ensure_branch_unused(repo)
+        let remove = ensure_branch_unused(repo, &reference.name)
             .and_then(|()| reference.apply(repo, redo));
         if let (Err(error), Some(checkout)) = (&remove, checkout) {
             return rollback(error.clone(), checkout.apply(repo, !redo));
@@ -418,8 +422,7 @@ fn apply_branch(
         {
             return rollback(
                 error,
-                reference
-                    .ensure_branch_unused(repo)
+                ensure_branch_unused(repo, &reference.name)
                     .and_then(|()| reference.apply(repo, !redo)),
             );
         }
@@ -538,6 +541,20 @@ pub(super) fn tag_change(
             oid: Change { before, after },
         })))
     })
+}
+
+pub(super) fn move_branch_tip(
+    repo: &str,
+    name: String,
+    before: String,
+    after: String,
+) -> Result<UndoAction, String> {
+    let action = LocalRefUndo::BranchTip(RefChange {
+        name,
+        oid: Change { before: Some(before), after: Some(after) },
+    });
+    action.apply(repo, true)?;
+    Ok(UndoAction::LocalRef(Box::new(action)))
 }
 
 #[cfg(test)]
