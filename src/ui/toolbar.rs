@@ -132,7 +132,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
 
     let ready = has_repo && !any_busy;
     let has_wip = s.repo.as_ref().is_some_and(|r| r.total_wip_changes() > 0);
-    let stash = s.repo.as_ref().and_then(|r| r.latest_stash_for_current_branch());
+    let stash = s.repo.as_ref().and_then(|r| r.stashes.first());
     let button = |key, label, icon, enabled, loading, action: fn(&mut AppState)| {
         let button = toolbar_btn(key, label, icon, enabled, loading, theme);
         if enabled { button.on_press(action) } else { button }

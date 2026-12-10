@@ -384,9 +384,9 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
         }
         ContextTarget::Stash { selector, sha } => {
             menu = menu
-                .item(git_item(format!("Pop {selector}..."), GitOpRequest::StashPop {
+                .item(git_item(format!("Pop {selector}"), GitOpRequest::StashPop {
                     selector: selector.clone(), sha: sha.clone(),
-                }).icon(&ICON_POP))
+                }).key("stash-pop").icon(&ICON_POP))
                 .item(git_item(format!("Apply {selector}"), GitOpRequest::StashApply {
                     selector: selector.clone(), sha: sha.clone(),
                 }).icon(&ICON_STASH))
@@ -752,8 +752,8 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                 )
         }
         ModalState::CreateBranch { start_point } => {
-            let sp = start_point.clone();
-            let sp2 = start_point.clone();
+            let target = start_point.clone();
+            let submit = move |s: &mut AppState| submit_create_branch(s, &target);
             ModalShell::new("dlg-branch", "Create branch")
                 .width(440.0)
                 .lead_icon(&ICON_BRANCH, theme.ui_accent())
@@ -764,42 +764,40 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                 ))
                 .child(
                     field(First, "Branch name", "feat/my-branch", false)
-                        .submit(move |s| submit_create_branch(s, &sp))
+                        .submit(submit.clone())
                         .build(theme, None),
                 )
                 .child(modal_toggle(s, theme, "dlg-branch-checkout", "Checkout after creating"))
-                .confirm(
-                    theme,
-                    "Create branch",
-                    true,
-                    move |s| submit_create_branch(s, &sp2),
-                )
+                .confirm(theme, "Create branch", true, submit)
         }
         ModalState::CreateTag { target_sha } => {
-            let t1 = target_sha.clone();
-            let t2 = target_sha.clone();
+            let target = target_sha.clone();
+            let submit = move |s: &mut AppState| submit_create_tag(s, &target);
             let short = &target_sha[..target_sha.len().min(7)];
             ModalShell::new("dlg-tag", "Create tag")
                 .width(440.0)
                 .lead_icon(&ICON_TAG, theme.ui_accent())
                 .child(modal_reference(theme, "At commit", text(short)))
-                .child(field(First, "Tag name", "v1.0.0", true).build(theme, None))
+                .child(
+                    field(First, "Tag name", "v1.0.0", true)
+                        .submit(submit.clone())
+                        .build(theme, None),
+                )
                 .child(
                     field(Second, "Message", "Annotated tag message", false)
-                        .submit(move |s| submit_create_tag(s, &t1))
+                        .submit(submit.clone())
                         .build(theme, Some("Optional")),
                 )
-                .confirm(
-                    theme,
-                    "Create tag",
-                    true,
-                    move |s| submit_create_tag(s, &t2),
-                )
+                .confirm(theme, "Create tag", true, submit)
         }
         ModalState::AddRemote => {
             ModalShell::new("dlg-remote", "Add remote")
                 .lead_icon(&ICON_REMOTE, theme.ui_accent())
-                .child(field(First, "Remote name", "upstream", false).build(theme, None))
+                .child(
+                    field(First, "Remote name", "upstream", false)
+                        .submit(submit_add_remote)
+                        .build(theme, None),
+                )
                 .child(
                     field(Second, "Repository URL", "git@github.com:org/repo.git", true)
                         .submit(submit_add_remote)
@@ -811,35 +809,27 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             ModalShell::new("dlg-wt", "Add worktree")
                 .width(480.0)
                 .lead_icon(&ICON_WORKTREE, theme.ui_accent())
-                .child(folder_field(
-                    s, theme, First, "Worktree path",
-                    "../repo-worktree", "dlg-wt-browse", "Select Worktree Folder",
-                ))
-                .child(field(Second, "Branch", "feat/worktree-branch", false).build(theme, None))
-                .child(modal_toggle(s, theme, "dlg-wt-new-branch", "Create new branch (-b)"))
-                .confirm(
-                    theme,
-                    "Add worktree",
-                    true,
-                    |s| {
-                        let path = s.dialog_input1.text.trim().to_string();
-                        let branch = s.dialog_input2.text.trim().to_string();
-                        if !path.is_empty() && !branch.is_empty() {
-                            let create_branch = s.dialog_flag;
-                            s.modal = None;
-                            s.dispatch_op(GitOpRequest::AddWorktree {
-                                path,
-                                branch,
-                                create_branch,
-                            });
-                        }
-                    },
+                .child(
+                    field(First, "Worktree path", "../repo-worktree", true)
+                        .submit(submit_add_worktree)
+                        .build_folder(theme, "dlg-wt-browse", "Select Worktree Folder"),
                 )
+                .child(
+                    field(Second, "Branch", "feat/worktree-branch", false)
+                        .submit(submit_add_worktree)
+                        .build(theme, None),
+                )
+                .child(modal_toggle(s, theme, "dlg-wt-new-branch", "Create new branch (-b)"))
+                .confirm(theme, "Add worktree", true, submit_add_worktree)
         }
         ModalState::AddSubmodule => {
             ModalShell::new("dlg-sub", "Add submodule")
                 .lead_icon(&ICON_SUBMODULE, theme.ui_accent())
-                .child(field(First, "Repository URL", "https://github.com/org/lib.git", true).build(theme, None))
+                .child(
+                    field(First, "Repository URL", "https://github.com/org/lib.git", true)
+                        .submit(submit_add_submodule)
+                        .build(theme, None),
+                )
                 .child(
                     field(Second, "Submodule path", "vendor/lib", true)
                         .submit(submit_add_submodule)
@@ -1041,28 +1031,17 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             ModalShell::new("dlg-clone", "Clone repository")
                 .width(480.0)
                 .lead_icon(&ICON_FOLDER, theme.ui_accent())
-                .child(field(First, "Repository URL", "https://github.com/org/repo.git", true).build(theme, None))
-                .child(folder_field(
-                    s, theme, Second, "Destination folder",
-                    "/Users/you/Documents/GitHub/repo", "dlg-clone-browse", "Select Destination Folder",
-                ))
-                .confirm(
-                    theme,
-                    "Choose profile",
-                    true,
-                    |s| {
-                        let url = s.dialog_input1.text.trim().to_string();
-                        let dest = s.dialog_input2.text.trim().to_string();
-                        if !url.is_empty() && !dest.is_empty() {
-                            s.open_profile_picker_for_repo(dest);
-                            if let Some(ModalState::SelectRepoProfile { clone_url, .. }) =
-                                &mut s.modal
-                            {
-                                *clone_url = Some(url);
-                            }
-                        }
-                    },
+                .child(
+                    field(First, "Repository URL", "https://github.com/org/repo.git", true)
+                        .submit(submit_clone_repo)
+                        .build(theme, None),
                 )
+                .child(
+                    field(Second, "Destination folder", "/Users/you/Documents/GitHub/repo", true)
+                        .submit(submit_clone_repo)
+                        .build_folder(theme, "dlg-clone-browse", "Select Destination Folder"),
+                )
+                .confirm(theme, "Choose profile", true, submit_clone_repo)
         }
     };
     shell.build(theme, layer);
@@ -1349,7 +1328,7 @@ impl DialogInput {
             input: plain_input(edit, placeholder, label, mono, self.accessor()),
             label,
             focused: edit.focused,
-            primary: matches!(self, Self::First),
+            slot: self,
         }
     }
 }
@@ -1358,7 +1337,7 @@ struct DialogTextField {
     input: TextInput,
     label: &'static str,
     focused: bool,
-    primary: bool,
+    slot: DialogInput,
 }
 
 impl DialogTextField {
@@ -1373,34 +1352,26 @@ impl DialogTextField {
 
     fn build_box(self, theme: &'static Theme) -> El {
         let input = self.input.build(&theme.kit);
-        let input = if self.primary {
+        let input = if matches!(self.slot, DialogInput::First) {
             focus_on_mount(input, "dialog-primary-input")
         } else {
             input
         };
         wrap_input_box(theme, self.focused, input)
     }
-}
-
-fn folder_field(
-    s: &AppState,
-    theme: &'static Theme,
-    slot: DialogInput,
-    label: &'static str,
-    placeholder: &'static str,
-    browse_key: &'static str,
-    browse_title: &'static str,
-) -> El {
-    let input = slot.field(s, label, placeholder, true).build_box(theme);
-    let input = browse_field(theme, input, browse_key, "Browse folder", move |_, tx| {
-        let opts = FileDialogOptions { title: browse_title.into(), ..Default::default() };
-        tx.open_folder(opts, move |s: &mut AppState, res, _| {
-            if let Ok(Some(path)) = res {
-                *slot.accessor()(s) = TextEdit::new(path.to_string_lossy().into_owned());
-            }
+    fn build_folder(self, theme: &'static Theme, browse_key: &'static str, browse_title: &'static str) -> El {
+        let slot = self.slot;
+        let label = self.label;
+        let input = browse_field(theme, self.build_box(theme), browse_key, "Browse folder", move |_, tx| {
+            let opts = FileDialogOptions { title: browse_title.into(), ..Default::default() };
+            tx.open_folder(opts, move |s: &mut AppState, res, _| {
+                if let Ok(Some(path)) = res {
+                    *slot.accessor()(s) = TextEdit::new(path.to_string_lossy().into_owned());
+                }
+            });
         });
-    });
-    labeled_field(theme, label, None, input)
+        labeled_field(theme, label, None, input)
+    }
 }
 
 fn submit_create_branch(s: &mut AppState, start_point: &str) {
@@ -1437,6 +1408,26 @@ fn submit_add_remote(s: &mut AppState) {
     if !name.is_empty() && !url.is_empty() {
         s.modal = None;
         s.dispatch_op(GitOpRequest::AddRemote { name, url });
+    }
+}
+
+fn submit_add_worktree(s: &mut AppState) {
+    let path = s.dialog_input1.text.trim().to_string();
+    let branch = s.dialog_input2.text.trim().to_string();
+    if !path.is_empty() && !branch.is_empty() {
+        s.modal = None;
+        s.dispatch_op(GitOpRequest::AddWorktree { path, branch, create_branch: s.dialog_flag });
+    }
+}
+
+fn submit_clone_repo(s: &mut AppState) {
+    let url = s.dialog_input1.text.trim().to_string();
+    let dest = s.dialog_input2.text.trim().to_string();
+    if !url.is_empty() && !dest.is_empty() {
+        s.open_profile_picker_for_repo(dest);
+        if let Some(ModalState::SelectRepoProfile { clone_url, .. }) = &mut s.modal {
+            *clone_url = Some(url);
+        }
     }
 }
 

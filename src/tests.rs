@@ -356,6 +356,85 @@ fn input_dialogs_accept_typing_as_soon_as_they_open() {
 }
 
 #[test]
+fn enter_submits_input_dialogs_when_required_fields_are_filled() {
+    use git::{GitJob, GitOpRequest};
+
+    let (worker, jobs) = std::sync::mpsc::channel();
+    let mut state = fixture_state(false, true);
+    state.identity_status.insert(state.active_repo_path().unwrap().into(), Ok(()));
+    state.worker = Some(worker);
+    state.modal = Some(ModalState::CreateTag { target_sha: "HEAD".into() });
+    let mut rt = runtime(state);
+    rt.frame(FRAME);
+
+    press(&mut rt, Key::Text("v2.0.0".into()));
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.modal.is_none());
+    assert!(matches!(
+        jobs.try_recv().unwrap(),
+        GitJob::RunOp { op: GitOpRequest::CreateTag { name, target, message }, .. }
+            if name == "v2.0.0" && target == "HEAD" && message.is_empty()
+    ));
+
+    rt.update(|s, _| {
+        s.active_op = None;
+        s.dialog_input1 = rune::TextEdit::default();
+        s.modal = Some(ModalState::AddRemote);
+    });
+    rt.frame(FRAME);
+    press(&mut rt, Key::Text("upstream".into()));
+    press(&mut rt, Key::Enter);
+    assert_eq!(rt.state.modal, Some(ModalState::AddRemote));
+    assert!(jobs.try_recv().is_err());
+
+    press(&mut rt, Key::Tab);
+    press(&mut rt, Key::Text("https://example.com/project.git".into()));
+    rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods { shift: true, ..Default::default() } });
+    rt.frame(FRAME);
+    press(&mut rt, Key::Enter);
+    assert!(rt.state.modal.is_none());
+    assert!(matches!(
+        jobs.try_recv().unwrap(),
+        GitJob::RunOp { op: GitOpRequest::AddRemote { name, url }, .. }
+            if name == "upstream" && url == "https://example.com/project.git"
+    ));
+}
+
+#[test]
+fn stash_pop_dispatches_immediately_from_the_toolbar_and_context_menu() {
+    use git::{GitJob, GitOpRequest};
+
+    let (worker, jobs) = std::sync::mpsc::channel();
+    let mut state = fixture_state(false, true);
+    let stashes = &mut state.repo.as_mut().unwrap().stashes;
+    stashes[0].message = "WIP on another-branch: newest stash".into();
+    stashes[1].message = "WIP on staging: older stash".into();
+    state.worker = Some(worker);
+    let mut rt = runtime(state);
+    rt.frame(FRAME);
+
+    let assert_pop = |rt: &Runtime<AppState>, expected_selector: &str, expected_sha: &str| {
+        assert!(rt.state.modal.is_none());
+        assert!(matches!(
+            jobs.try_recv().unwrap(),
+            GitJob::RunOp { op: GitOpRequest::StashPop { selector, sha }, .. }
+                if selector == expected_selector && sha == expected_sha
+        ));
+    };
+    click(&mut rt, "tb-pop");
+    assert_pop(&rt, "stash@{0}", "deadbeef01");
+
+    rt.update(|s, _| s.active_op = None);
+    rt.frame(FRAME);
+    let (x, y) = rt.find("stash-row-1").unwrap();
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(FRAME);
+    click(&mut rt, "stash-pop");
+    assert_pop(&rt, "stash@{1}", "deadbeef02");
+}
+
+#[test]
 fn destructive_ref_actions_wait_for_confirmation() {
     let (worker, jobs) = std::sync::mpsc::channel();
     let mut state = fixture_state(false, true);

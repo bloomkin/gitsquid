@@ -134,12 +134,6 @@ pub struct StashEntry {
 }
 
 impl StashEntry {
-    /// Extracts the branch name from Git's `WIP on <branch>: ...` or `On <branch>: ...` subject.
-    pub fn branch_name(&self) -> Option<&str> {
-        let (branch, _) = self.message_parts()?;
-        (!branch.is_empty() && branch != "(no branch)").then_some(branch)
-    }
-
     pub fn subject(&self) -> &str {
         self.message_parts()
             .map_or(&self.message, |(_, subject)| subject)
@@ -276,21 +270,6 @@ impl RepoData {
 
     pub fn total_wip_changes(&self) -> usize {
         self.unstaged.len() + self.staged.len()
-    }
-
-    pub fn latest_stash_for_current_branch(&self) -> Option<&StashEntry> {
-        if let Some(branch) = self.head_branch.as_deref()
-            && let Some(entry) = self.stashes.iter().find(|s| s.branch_name() == Some(branch))
-        {
-            return Some(entry);
-        }
-        if self.head_branch.is_none()
-            && let Some(head) = self.head_sha.as_deref().filter(|h| !h.is_empty())
-            && let Some(entry) = self.stashes.iter().find(|s| s.parent_sha == head)
-        {
-            return Some(entry);
-        }
-        self.stashes.first()
     }
 
     pub fn local_branches(&self) -> impl Iterator<Item = &RefInfo> {

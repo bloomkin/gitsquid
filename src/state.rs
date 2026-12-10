@@ -2125,11 +2125,6 @@ impl AppState {
                 format!("This will delete the saved changes in {selector}."),
                 "Drop stash",
             ),
-            GitOpRequest::StashPop { selector, .. } => (
-                "Pop stash?",
-                format!("This will apply {selector} to the working tree and remove the stash if it succeeds."),
-                "Pop stash",
-            ),
             GitOpRequest::ApplyPatch { cached: false, reverse: true, .. } => {
                 match &self.tab.center_view {
                     CenterView::Diff(d) if matches!(d.target, DiffTarget::WipUnstaged(_)) => (
