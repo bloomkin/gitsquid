@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 
 use super::ops::OpOutcome;
@@ -322,21 +323,39 @@ impl<'a> IndexTransaction<'a> {
     }
 
     fn entries(&self) -> Result<Index, String> {
-        let output = git_command(self.repo)
-            .args([
-                "--no-optional-locks",
-                "ls-files",
-                "--stage",
-                "--debug",
-                "-z",
-            ])
-            .envs(self.env()?)
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return git_result(output).map(|_| Index::new());
+        self.entries_for(None)
+    }
+
+    fn entries_for(&self, paths: Option<&[&str]>) -> Result<Index, String> {
+        let mut cmd = git_command(self.repo);
+        cmd.args(["--no-optional-locks", "--literal-pathspecs", "ls-files", "--stage", "--debug", "-z"]);
+        if let Some(paths) = paths {
+            cmd.arg("--").args(paths);
         }
-        parse_index(&output.stdout)
+        let mut child = cmd
+            .envs(self.env()?)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let stdout = child.stdout.take().expect("piped git stdout");
+        let mut stderr = child.stderr.take().expect("piped git stderr");
+        std::thread::scope(|scope| {
+            let err_reader = scope.spawn(move || {
+                let mut err = Vec::new();
+                let _ = stderr.by_ref().take(8192).read_to_end(&mut err);
+                let _ = io::copy(&mut stderr, &mut io::sink());
+                err
+            });
+            let parsed = parse_index(&mut BufReader::new(stdout));
+            let status = child.wait().map_err(|e| e.to_string())?;
+            let err = err_reader.join().expect("read git stderr");
+            if !status.success() {
+                return Err(super::git_error(&[], &err));
+            }
+            parsed
+        })
     }
 
     pub(super) fn publish_locked(&self) -> Result<(), String> {
@@ -394,29 +413,37 @@ fn copy_index(from: &Path, to: &Path) -> Result<(), String> {
     }
 }
 
-fn parse_index(mut bytes: &[u8]) -> Result<Index, String> {
+fn parse_index(reader: &mut impl BufRead) -> Result<Index, String> {
     let bad = || "Could not read Git's index entries.".to_owned();
     let mut entries = Index::new();
-    while !bytes.is_empty() {
-        let end = bytes.iter().position(|&b| b == 0).ok_or_else(bad)?;
-        let record = &bytes[..end];
+    let mut record = Vec::new();
+    let mut line = Vec::new();
+    loop {
+        record.clear();
+        if reader.read_until(0, &mut record).map_err(|_| bad())? == 0 {
+            break;
+        }
+        if record.pop() != Some(0) {
+            return Err(bad());
+        }
         let split = record.iter().position(|&b| b == b'\t').ok_or_else(bad)?;
         let (stage, path) = (&record[..split], &record[split + 1..]);
-        bytes = &bytes[end + 1..];
         // Git emits five stat lines after each NUL-terminated path with --debug.
         for _ in 0..4 {
-            let end = bytes.iter().position(|&b| b == b'\n').ok_or_else(bad)?;
-            bytes = &bytes[end + 1..];
+            line.clear();
+            if reader.read_until(b'\n', &mut line).map_err(|_| bad())? == 0
+                || !line.ends_with(b"\n")
+            {
+                return Err(bad());
+            }
         }
-        let end = bytes.iter().position(|&b| b == b'\n').ok_or_else(bad)?;
-        let (_, flags) = bytes[..end].split_at(
-            bytes[..end]
-                .iter()
-                .position(|&b| b == b'\t')
-                .ok_or_else(bad)?,
-        );
+        line.clear();
+        if reader.read_until(b'\n', &mut line).map_err(|_| bad())? == 0 || line.pop() != Some(b'\n') {
+            return Err(bad());
+        }
+        let tab = line.iter().position(|&b| b == b'\t').ok_or_else(bad)?;
+        let flags = &line[tab..];
         let ordinary = flags == b"\tflags: 0" && stage.ends_with(b" 0");
-        bytes = &bytes[end + 1..];
         let entry = entries.entry(path.to_vec()).or_insert_with(|| IndexEntry {
             stage: Vec::new(),
             flags: Vec::new(),
@@ -447,7 +474,8 @@ pub(super) fn stage(repo: &str, path: Option<&str>, stage: bool) -> Result<OpOut
     let repo = root.to_str().ok_or("The worktree path is not UTF-8.")?;
     let mut transaction = IndexTransaction::begin(repo)?;
     let head = Head::read(repo)?;
-    let before = transaction.entries();
+    let scope = path.as_ref().map(std::slice::from_ref);
+    let before = transaction.entries_for(scope);
     let mut args = vec!["--literal-pathspecs"];
     if stage {
         args.extend(["add", "-A"]);
@@ -466,7 +494,7 @@ pub(super) fn stage(repo: &str, path: Option<&str>, stage: bool) -> Result<OpOut
         FileAction::new(
             head.clone(),
             &before,
-            &transaction.entries()?,
+            &transaction.entries_for(scope)?,
             Files::new(),
             Files::new(),
         )
@@ -587,7 +615,7 @@ pub(super) fn discard_file(repo: &str, path: &str, untracked: bool) -> Result<Op
         let after = if untracked {
             Files::from([(path.to_owned(), Image::Missing)])
         } else {
-            let index = transaction.entries()?;
+            let index = transaction.entries_for(Some(&[path]))?;
             checkout_images(&transaction, &paths, &index, true)?
         };
         FileAction::new(head.clone(), &Index::new(), &Index::new(), before, after)
