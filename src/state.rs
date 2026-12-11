@@ -633,6 +633,7 @@ pub struct SettingsEdits {
 pub struct AppState {
     pub tab: TabViewState,
     pub(crate) inspector_files: crate::ui::inspector::InspectorFiles,
+    pub(crate) sidebar_cache: crate::ui::sidebar::SidebarCache,
     pub config: AppConfig,
     pub config_path: Option<PathBuf>,
     pub repo: Option<RepoData>,
@@ -662,6 +663,7 @@ pub struct AppState {
     pub section_heights: [Option<f32>; 6],
     pub dragging_divider: Option<ActiveDivider>,
     pub collapsed_folders: HashSet<String>,
+    pub collapsed_folders_version: u64,
 
     pub search_open: bool,
     pub search_query: TextEdit,
@@ -732,6 +734,7 @@ impl AppState {
         Self {
             tab: TabViewState::default(),
             inspector_files: Default::default(),
+            sidebar_cache: Default::default(),
             sidebar_width: config.sidebar_width.clamp(MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH),
             section_heights: config.sidebar_section_heights.map(|height| {
                 height.map(|h| h.clamp(MIN_SECTION_HEIGHT, MAX_SECTION_HEIGHT))
@@ -761,6 +764,7 @@ impl AppState {
             inspector_width: DEFAULT_INSPECTOR_WIDTH,
             dragging_divider: None,
             collapsed_folders: HashSet::new(),
+            collapsed_folders_version: 0,
             search_open: false,
             search_query: TextEdit::default(),
             search_match_idx: 0,
@@ -1530,6 +1534,7 @@ impl AppState {
         self.inspector_read.cancel();
         self.diff_read.cancel();
         self.inspector_files.clear();
+        self.sidebar_cache.clear();
         self.commit_files = Vec::new();
         self.commit_files_sha = None;
         self.commit_metadata = None;

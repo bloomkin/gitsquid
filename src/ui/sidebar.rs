@@ -1,8 +1,11 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
 use rune::{
-    Color, Cursor, El, Icon, Phase, ScrollSpec, col, icon, row,
+    Color, Cursor, El, GrowthSpec, Icon, Phase, ScrollSpec, col, el, icon, row,
 };
 use rune_kit::ScrollBar;
 
@@ -140,11 +143,114 @@ impl SidebarSectionId {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct SidebarCache([RefCell<CachedSection>; 3]);
+
+impl SidebarCache {
+    pub(crate) fn clear(&self) {
+        for slot in &self.0 {
+            slot.borrow_mut().clear();
+        }
+    }
+
+    fn slot_index(id: SidebarSectionId) -> Option<usize> {
+        match id {
+            Local => Some(0),
+            Remote => Some(1),
+            Tags => Some(2),
+            _ => None,
+        }
+    }
+
+    fn rows(&self, id: SidebarSectionId, s: &AppState, repo: &RepoData) -> (usize, Rc<[SidebarRow]>, u64) {
+        let slot_idx = Self::slot_index(id).expect("virtualized sidebar section");
+        let source = (
+            repo.refs.as_ptr() as usize,
+            repo.refs.len(),
+            repo.remotes.len(),
+            s.graph_version,
+            if id == Tags { 0 } else { s.collapsed_folders_version },
+        );
+        let mut slot = self.0[slot_idx].borrow_mut();
+        if slot.source != Some(source) {
+            let mut rows = Vec::new();
+            let count = match id {
+                Local => collect_local_rows(s, repo, &mut rows),
+                Remote => {
+                    collect_remote_rows(s, repo, &mut rows);
+                    repo.remotes.len()
+                }
+                Tags => {
+                    for (ref_idx, r) in repo.refs.iter().enumerate() {
+                        if r.kind == crate::git::RefKind::Tag {
+                            rows.push(SidebarRow::Tag { ref_idx });
+                        }
+                    }
+                    rows.len()
+                }
+                _ => unreachable!(),
+            };
+            slot.source = Some(source);
+            slot.count = count;
+            slot.rows = rows.into();
+            slot.version += 1;
+        }
+        (slot.count, slot.rows.clone(), slot.version)
+    }
+}
+
+#[derive(Default)]
+struct CachedSection {
+    source: Option<(usize, usize, usize, u64, u64)>,
+    count: usize,
+    rows: Rc<[SidebarRow]>,
+    version: u64,
+}
+
+impl CachedSection {
+    fn clear(&mut self) {
+        self.source = None;
+        self.count = 0;
+        self.rows = Rc::from([]);
+    }
+}
+
+enum SidebarRow {
+    RemoteRoot { name: String, key: String, expanded: bool },
+    Folder { state_key: String, name: String, depth: usize, open: bool },
+    Branch { ref_idx: usize, prefix: Rc<str>, depth: usize, is_local: bool },
+    Tag { ref_idx: usize },
+}
+
+enum SectionBody {
+    Empty,
+    List(Vec<El>),
+    Virtual { count: usize, el: El },
+}
+
+impl SectionBody {
+    fn item_count(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::List(items) => items.len(),
+            Self::Virtual { count, .. } => *count,
+        }
+    }
+
+    fn into_el(self) -> El {
+        match self {
+            Self::Empty => col().w_full(),
+            Self::List(items) => col().w_full().pb(6.0).children(items),
+            Self::Virtual { el, .. } => el,
+        }
+    }
+}
+
 struct SidebarSection {
     spec: &'static SectionSpec,
     expanded: bool,
     count: usize,
-    items: Vec<El>,
+    body: SectionBody,
 }
 
 impl SidebarSection {
@@ -156,38 +262,41 @@ impl SidebarSection {
     ) -> Option<Self> {
         let id = spec.id;
         let expanded = id.expanded(&s.config.sidebar_sections);
-        let (count, items) = if expanded {
+        let (count, body) = if expanded {
             match id {
-                Local => local_items(s, repo, theme),
-                Remote => (id.count(repo), remote_items(s, repo, theme)),
-                Stashes => (id.count(repo), stash_items(repo, theme)),
-                Tags => (id.count(repo), tag_items(repo, theme)),
-                Worktrees => (id.count(repo), worktree_items(repo, theme)),
-                Submodules => (id.count(repo), submodule_items(repo, theme)),
+                Local | Remote | Tags => {
+                    let (count, rows, version) = s.sidebar_cache.rows(id, s, repo);
+                    let row_count = rows.len();
+                    let list = build_virtual_section(spec.key, rows, version, theme, s.config.settings.theme);
+                    (count, SectionBody::Virtual { count: row_count, el: list })
+                }
+                Stashes => (id.count(repo), SectionBody::List(stash_items(repo, theme))),
+                Worktrees => (id.count(repo), SectionBody::List(worktree_items(repo, theme))),
+                Submodules => (id.count(repo), SectionBody::List(submodule_items(repo, theme))),
             }
         } else {
-            (id.count(repo), Vec::new())
+            (id.count(repo), SectionBody::Empty)
         };
         if matches!(id, Stashes | Tags) && count == 0 {
             return None;
         }
-        Some(Self { spec, expanded, count, items })
+        Some(Self { spec, expanded, count, body })
     }
 }
 
 #[derive(Default)]
 struct BranchFolder<'a> {
-    branches: Vec<(&'a str, &'a RefInfo)>,
+    branches: Vec<(&'a str, usize)>,
     children: BTreeMap<&'a str, BranchFolder<'a>>,
 }
 
 impl<'a> BranchFolder<'a> {
-    fn insert(&mut self, reference: &'a RefInfo) {
+    fn insert(&mut self, name: &'a str, ref_idx: usize) {
         let mut folder = self;
-        let mut parts = reference.name.split('/').peekable();
+        let mut parts = name.split('/').peekable();
         while let Some(part) = parts.next() {
             if parts.peek().is_none() {
-                folder.branches.push((part, reference));
+                folder.branches.push((part, ref_idx));
                 break;
             }
             folder = folder.children.entry(part).or_default();
@@ -308,14 +417,14 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
             continue;
         }
 
-        let item_count = sec.items.len();
+        let item_count = sec.body.item_count();
         let body = col()
             .key(format!("sec-scroll-{key}"))
             .grow(1.0)
             .min_h(0.0)
             .w_full()
             .scroll(ScrollSpec::default())
-            .child(col().w_full().pb(6.0).children(sec.items))
+            .child(sec.body.into_el())
             .scroll_bar(&theme.kit);
 
         if Some(idx) == last_expanded {
@@ -357,28 +466,92 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     sidebar_col
 }
 
-fn local_items(s: &AppState, repo: &RepoData, theme: &'static Theme) -> (usize, Vec<El>) {
-    let mut local_items = Vec::new();
-    let mut tree = BranchFolder::default();
-    let mut count = 0;
-    for reference in repo.local_branches() {
-        tree.insert(reference);
-        count += 1;
-    }
-    render_branch_tree(
-        theme,
-        "local",
-        &tree,
-        0,
-        &s.collapsed_folders,
-        true,
-        &mut local_items,
-    );
-    (count, local_items)
+fn build_virtual_section(
+    sec_key: &'static str,
+    rows: Rc<[SidebarRow]>,
+    version: u64,
+    theme: &'static Theme,
+    theme_id: crate::config::ThemeId,
+) -> El {
+    let keys = rows.clone();
+    col()
+        .key(format!("sec-vrows-{sec_key}"))
+        .w_full()
+        .pb(6.0)
+        .growth(GrowthSpec::default())
+        .virtual_rows_version((version, theme_id))
+        .virtual_rows(
+            rows.len(),
+            27.0,
+            move |s: &AppState, index| {
+                let Some(row) = keys.get(index) else {
+                    return Cow::Owned(format!("sb-{sec_key}-{index}"));
+                };
+                Cow::Owned(match row {
+                    SidebarRow::RemoteRoot { name, .. } => format!("rem-{name}"),
+                    SidebarRow::Folder { state_key, .. } => format!("fld-{state_key}"),
+                    SidebarRow::Branch { ref_idx, prefix, .. } => s
+                        .repo
+                        .as_ref()
+                        .and_then(|repo| repo.refs.get(*ref_idx))
+                        .map_or_else(
+                            || format!("br-{sec_key}-{index}"),
+                            |r| format!("br-{prefix}-{}", r.full_name),
+                        ),
+                    SidebarRow::Tag { ref_idx } => s
+                        .repo
+                        .as_ref()
+                        .and_then(|repo| repo.refs.get(*ref_idx))
+                        .map_or_else(
+                            || format!("tag-{index}"),
+                            |t| format!("tag-{}", t.name),
+                        ),
+                })
+            },
+            move |s: &AppState, index| {
+                let Some(row_data) = rows.get(index) else {
+                    return el().h(27.0);
+                };
+                match row_data {
+                    SidebarRow::RemoteRoot { name, key, expanded } => {
+                        build_remote_root_row(theme, name, key, *expanded)
+                    }
+                    SidebarRow::Folder { state_key, name, depth, open } => {
+                        build_folder_row(theme, state_key, name, *depth, *open)
+                    }
+                    SidebarRow::Branch { ref_idx, prefix, depth, is_local } => s
+                        .repo
+                        .as_ref()
+                        .and_then(|repo| repo.refs.get(*ref_idx))
+                        .map_or_else(
+                            || el().h(27.0),
+                            |r| build_branch_row(theme, prefix, *depth, *is_local, r),
+                        ),
+                    SidebarRow::Tag { ref_idx } => s
+                        .repo
+                        .as_ref()
+                        .and_then(|repo| repo.refs.get(*ref_idx))
+                        .map_or_else(|| el().h(27.0), |t| build_tag_row(theme, t)),
+                }
+            },
+        )
 }
 
-fn remote_items(s: &AppState, repo: &RepoData, theme: &'static Theme) -> Vec<El> {
-    let mut remote_items = Vec::new();
+fn collect_local_rows(s: &AppState, repo: &RepoData, out: &mut Vec<SidebarRow>) -> usize {
+    let mut tree = BranchFolder::default();
+    let mut count = 0;
+    for (idx, reference) in repo.refs.iter().enumerate() {
+        if reference.kind == crate::git::RefKind::LocalBranch {
+            tree.insert(&reference.name, idx);
+            count += 1;
+        }
+    }
+    let prefix: Rc<str> = Rc::from("local");
+    flatten_branch_tree(&prefix, &tree, 0, &s.collapsed_folders, true, out);
+    count
+}
+
+fn collect_remote_rows(s: &AppState, repo: &RepoData, out: &mut Vec<SidebarRow>) {
     let remote_root = |name| {
         let key = format!("remote-root:{name}");
         let tree = (!s.collapsed_folders.contains(&key)).then(BranchFolder::default);
@@ -389,47 +562,101 @@ fn remote_items(s: &AppState, repo: &RepoData, theme: &'static Theme) -> Vec<El>
         .iter()
         .map(|remote| (remote.name.as_str(), remote_root(remote.name.as_str())))
         .collect();
-    for reference in repo.remote_branches() {
+    for (idx, reference) in repo.refs.iter().enumerate() {
+        if reference.kind != crate::git::RefKind::RemoteBranch {
+            continue;
+        }
         let remote = reference.remote.as_deref().unwrap_or("origin");
         if let Some(tree) = &mut by_remote
             .entry(remote)
             .or_insert_with(|| remote_root(remote))
             .1
         {
-            tree.insert(reference);
+            tree.insert(&reference.name, idx);
         }
     }
     for (rem_name, (rem_key, tree)) in by_remote {
         let expanded = tree.is_some();
-        let rem_ctx = rem_name.to_string();
-        remote_items.push(
-            sidebar_row(theme, format!("rem-{rem_name}"), 14.0)
-                .on_press(move |s: &mut AppState| {
-                    toggle_folder(&mut s.collapsed_folders, &rem_key)
-                })
-                .on_secondary_press(move |s: &mut AppState, p, _| {
-                    s.context_menu = Some(ContextMenuState {
-                        point: p,
-                        target: ContextTarget::RemoteRoot(rem_ctx.clone()),
-                    });
-                })
-                .child(disclosure(theme, expanded, 10.5))
-                .child(icon(&ICON_REMOTE, 13.5).color(theme.remote_fg))
-                .child(entry_name(rem_name, theme.text, 500.0)),
-        );
+        out.push(SidebarRow::RemoteRoot {
+            name: rem_name.to_owned(),
+            key: rem_key,
+            expanded,
+        });
         if let Some(tree) = tree {
-            render_branch_tree(
-                theme,
-                &format!("rem:{rem_name}"),
-                &tree,
-                1,
-                &s.collapsed_folders,
-                false,
-                &mut remote_items,
-            );
+            let prefix: Rc<str> = Rc::from(format!("rem:{rem_name}"));
+            flatten_branch_tree(&prefix, &tree, 1, &s.collapsed_folders, false, out);
         }
     }
-    remote_items
+}
+
+fn flatten_branch_tree(
+    prefix: &Rc<str>,
+    folder: &BranchFolder<'_>,
+    depth: usize,
+    collapsed: &HashSet<String>,
+    is_local: bool,
+    out: &mut Vec<SidebarRow>,
+) {
+    for (name, child) in &folder.children {
+        let fkey = format!("{prefix}/{name}");
+        let open = !collapsed.contains(&fkey);
+        let child_prefix: Rc<str> = Rc::from(fkey.as_str());
+        out.push(SidebarRow::Folder {
+            state_key: fkey,
+            name: (*name).to_owned(),
+            depth,
+            open,
+        });
+        if open {
+            flatten_branch_tree(&child_prefix, child, depth + 1, collapsed, is_local, out);
+        }
+    }
+    for &(_, ref_idx) in &folder.branches {
+        out.push(SidebarRow::Branch {
+            ref_idx,
+            prefix: prefix.clone(),
+            depth,
+            is_local,
+        });
+    }
+}
+
+fn build_remote_root_row(theme: &'static Theme, rem_name: &str, rem_key: &str, expanded: bool) -> El {
+    let key = rem_key.to_owned();
+    let rem_ctx = rem_name.to_owned();
+    sidebar_row(theme, format!("rem-{rem_name}"), 14.0)
+        .on_press(move |s: &mut AppState| toggle_folder(s, &key))
+        .on_secondary_press(move |s: &mut AppState, p, _| {
+            s.context_menu = Some(ContextMenuState {
+                point: p,
+                target: ContextTarget::RemoteRoot(rem_ctx.clone()),
+            });
+        })
+        .child(disclosure(theme, expanded, 10.5))
+        .child(icon(&ICON_REMOTE, 13.5).color(theme.remote_fg))
+        .child(entry_name(rem_name, theme.text, 500.0))
+}
+
+fn build_folder_row(theme: &'static Theme, fkey: &str, name: &str, depth: usize, open: bool) -> El {
+    let indent = 16.0 + depth as f32 * 12.0;
+    let toggle_key = fkey.to_owned();
+    sidebar_row(theme, format!("fld-{fkey}"), indent)
+        .h(26.0)
+        .on_press(move |s: &mut AppState| toggle_folder(s, &toggle_key))
+        .child(disclosure(theme, open, 10.5))
+        .child(icon(&ICON_FOLDER, 13.5).color(theme.text_dim))
+        .child(entry_name(name, theme.text_dim, 500.0))
+}
+
+fn build_tag_row(theme: &'static Theme, t: &RefInfo) -> El {
+    let sha = t.target_sha.clone();
+    super::with_ref_context_menu(
+        jump_to_commit(sidebar_row(theme, format!("tag-{}", t.name), 18.0), sha)
+            .child(icon(&ICON_TAG, 13.5).color(theme.tag_fg))
+            .child(entry_name(t.name.as_str(), theme.text_dim, 400.0)),
+        t,
+        false,
+    )
 }
 
 fn stash_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
@@ -460,21 +687,6 @@ fn stash_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
         );
     }
     stash_items
-}
-
-fn tag_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
-    let mut tag_items = Vec::new();
-    for t in repo.tags() {
-        let sha = t.target_sha.clone();
-        tag_items.push(super::with_ref_context_menu(
-            jump_to_commit(sidebar_row(theme, format!("tag-{}", t.name), 18.0), sha)
-                .child(icon(&ICON_TAG, 13.5).color(theme.tag_fg))
-                .child(entry_name(t.name.as_str(), theme.text_dim, 400.0)),
-            t,
-            false,
-        ));
-    }
-    tag_items
 }
 
 fn worktree_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
@@ -697,115 +909,91 @@ fn section_header(theme: &Theme, section: &SidebarSection) -> El {
     )
 }
 
-fn toggle_folder(set: &mut HashSet<String>, key: &str) {
-    if !set.remove(key) {
-        set.insert(key.to_string());
+fn toggle_folder(s: &mut AppState, key: &str) {
+    if !s.collapsed_folders.remove(key) {
+        s.collapsed_folders.insert(key.to_string());
     }
+    s.collapsed_folders_version += 1;
 }
 
-fn render_branch_tree(
+fn build_branch_row(
     theme: &'static Theme,
     prefix: &str,
-    folder: &BranchFolder<'_>,
     depth: usize,
-    collapsed: &HashSet<String>,
     is_local: bool,
-    items: &mut Vec<El>,
-) {
+    r: &RefInfo,
+) -> El {
     let indent = 16.0 + depth as f32 * 12.0;
+    let leaf = r.name.rsplit('/').next().unwrap_or(&r.name);
+    let is_head = is_local && r.is_head;
+    let track_str = match (r.ahead, r.behind) {
+        (0, 0) => String::new(),
+        (a, 0) => format!("{a} ↑"),
+        (0, b) => format!("{b} ↓"),
+        (a, b) => format!("{a} ↑ {b} ↓"),
+    };
 
-    for (name, child) in &folder.children {
-        let fkey = format!("{prefix}/{name}");
-        let open = !collapsed.contains(&fkey);
-        let toggle_key = fkey.clone();
-        items.push(
-            sidebar_row(theme, format!("fld-{fkey}"), indent)
-                .h(26.0)
-                .on_press(move |s: &mut AppState| {
-                    toggle_folder(&mut s.collapsed_folders, &toggle_key)
-                })
-                .child(disclosure(theme, open, 10.5))
-                .child(icon(&ICON_FOLDER, 13.5).color(theme.text_dim))
-                .child(entry_name(*name, theme.text_dim, 500.0)),
-        );
-        if open {
-            render_branch_tree(theme, &fkey, child, depth + 1, collapsed, is_local, items);
-        }
-    }
-
-    for (leaf, r) in &folder.branches {
-        let is_head = is_local && r.is_head;
-        let track_str = match (r.ahead, r.behind) {
-            (0, 0) => String::new(),
-            (a, 0) => format!("{a} ↑"),
-            (0, b) => format!("{b} ↓"),
-            (a, b) => format!("{a} ↑ {b} ↓"),
-        };
-
-        let row_el = jump_to_commit(
-            sidebar_row(theme, format!("br-{prefix}-{}", r.full_name), indent + 6.0)
-                .gap(7.0)
-                .fill(if is_head {
-                    theme.branch_active_bg
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(if is_head {
-                    theme.branch_active_bg
-                } else {
-                    theme.row_hover
-                }),
-            r.target_sha.clone(),
-        );
-        let name = r.name.clone();
-        let op = if is_local {
-            GitOpRequest::Checkout(name)
-        } else {
-            let remote = r.remote.as_deref().unwrap_or("origin");
-            GitOpRequest::CreateBranch {
-                start_point: format!("{remote}/{name}"),
-                name,
-                checkout: true,
-            }
-        };
-        let row_el = row_el.on_double_press(move |s: &mut AppState| s.dispatch_op(op.clone()));
-
-        let mut row_el = super::with_ref_context_menu(row_el, r, false)
-            .child(if is_head {
-                row()
-                    .size(14.0, 14.0)
-                    .radius(3.0)
-                    .fill(theme.selection_edge.unwrap_or(theme.green))
-                    .center()
-                    .child(icon(&ICON_CHECK, 9.5).color(theme.inset))
+    let row_el = jump_to_commit(
+        sidebar_row(theme, format!("br-{prefix}-{}", r.full_name), indent + 6.0)
+            .gap(7.0)
+            .fill(if is_head {
+                theme.branch_active_bg
             } else {
-                icon(&ICON_BRANCH, 13.5).color(theme.text_muted)
+                Color::TRANSPARENT
             })
-            .child(entry_name(
-                *leaf,
-                if is_head {
-                    theme.text_emphasis
-                } else {
-                    theme.text
-                },
-                if is_head { 600.0 } else { 400.0 },
-            ));
-
-        if !track_str.is_empty() {
-            row_el = row_el.child(
-                ui_text(
-                    track_str,
-                    11.5,
-                    600.0,
-                    if is_head {
-                        theme.branch_active_fg
-                    } else {
-                        theme.text_dim
-                    },
-                ),
-            );
+            .hover(if is_head {
+                theme.branch_active_bg
+            } else {
+                theme.row_hover
+            }),
+        r.target_sha.clone(),
+    );
+    let name = r.name.clone();
+    let op = if is_local {
+        GitOpRequest::Checkout(name)
+    } else {
+        let remote = r.remote.as_deref().unwrap_or("origin");
+        GitOpRequest::CreateBranch {
+            start_point: format!("{remote}/{name}"),
+            name,
+            checkout: true,
         }
+    };
+    let row_el = row_el.on_double_press(move |s: &mut AppState| s.dispatch_op(op.clone()));
 
-        items.push(row_el);
+    let mut row_el = super::with_ref_context_menu(row_el, r, false)
+        .child(if is_head {
+            row()
+                .size(14.0, 14.0)
+                .radius(3.0)
+                .fill(theme.selection_edge.unwrap_or(theme.green))
+                .center()
+                .child(icon(&ICON_CHECK, 9.5).color(theme.inset))
+        } else {
+            icon(&ICON_BRANCH, 13.5).color(theme.text_muted)
+        })
+        .child(entry_name(
+            leaf,
+            if is_head {
+                theme.text_emphasis
+            } else {
+                theme.text
+            },
+            if is_head { 600.0 } else { 400.0 },
+        ));
+
+    if !track_str.is_empty() {
+        row_el = row_el.child(ui_text(
+            track_str,
+            11.5,
+            600.0,
+            if is_head {
+                theme.branch_active_fg
+            } else {
+                theme.text_dim
+            },
+        ));
     }
+
+    row_el
 }
