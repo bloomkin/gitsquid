@@ -2526,18 +2526,19 @@ impl AppState {
             return Arc::clone(&cache.rows);
         }
         let q = query.to_lowercase();
+        let q_ascii = q.is_ascii();
         let matches = self.repo.as_ref().filter(|_| !q.is_empty()).map(|repo| {
             repo.graph.rows.iter().enumerate().filter_map(|(row, graph)| {
                 let c = repo.commits.get(graph.commit_idx)?;
                 if c.linked_worktree_path().is_some() {
                     return None;
                 }
-                let is_match = c.subject.to_lowercase().contains(&q)
-                    || c.body.to_lowercase().contains(&q)
-                    || c.author_name.to_lowercase().contains(&q)
-                    || c.author_email.to_lowercase().contains(&q)
-                    || c.sha.to_lowercase().starts_with(&q)
-                    || repo.graph.ref_indices(&c.sha).iter().any(|&i| repo.refs[i].name.to_lowercase().contains(&q));
+                let is_match = contains_ignore_case(&c.subject, &q, q_ascii)
+                    || contains_ignore_case(&c.body, &q, q_ascii)
+                    || contains_ignore_case(&c.author_name, &q, q_ascii)
+                    || contains_ignore_case(&c.author_email, &q, q_ascii)
+                    || c.sha.starts_with(&q)
+                    || repo.graph.ref_indices(&c.sha).iter().any(|&i| contains_ignore_case(&repo.refs[i].name, &q, q_ascii));
                 is_match.then_some(row)
             }).collect()
         }).unwrap_or_default();
@@ -2679,6 +2680,15 @@ impl AppState {
         let next = (cur + delta).rem_euclid(len) as usize;
         self.search_match_idx = next;
         self.jump_to_graph_row(matches[next], tx);
+    }
+}
+
+fn contains_ignore_case(haystack: &str, needle_lower: &str, needle_ascii: bool) -> bool {
+    if needle_ascii && haystack.is_ascii() {
+        let nb = needle_lower.as_bytes();
+        haystack.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+    } else {
+        haystack.to_lowercase().contains(needle_lower)
     }
 }
 

@@ -720,47 +720,105 @@ pub fn load_blamed_file(repo: &str, target: &DiffTarget) -> Result<BlamedFile, S
     let blame = if count == 0 {
         Ok(Vec::new())
     } else {
-        let range = format!("1,{count}");
-        let mut args = vec!["blame", "--porcelain", "-L", &range];
-        let result = if let Some(revision) = revision {
-            args.extend([revision, "--", path]);
-            git_read(repo, &args)
-        } else {
-            args.extend(["--contents", "-", "--", path]);
-            super::git_write_stdin(repo, &args, content.as_bytes())
-        };
-        result.map(|out| parse_blame(&out))
+        stream_blame(repo, path, revision, count, content.as_bytes())
     };
     Ok(BlamedFile { content, blame })
 }
 
-fn parse_blame(raw: &str) -> Vec<BlameLine> {
-    let mut lines = Vec::new();
-    let mut commits = HashMap::<&str, Arc<BlameCommit>>::new();
-    let mut current = None;
-    for line in raw.lines() {
-        if line.starts_with('\t') {
+fn stream_blame(
+    repo: &str,
+    path: &str,
+    revision: Option<&str>,
+    count: usize,
+    stdin_bytes: &[u8],
+) -> Result<Vec<BlameLine>, String> {
+    use std::io::{self, BufReader, Read, Write};
+    use std::process::Stdio;
+
+    let range = format!("1,{count}");
+    let mut args = vec!["blame", "--porcelain", "-L", &range];
+    let mut cmd = if let Some(revision) = revision {
+        args.extend([revision, "--", path]);
+        super::git_read_command(repo, &args)
+    } else {
+        args.extend(["--contents", "-", "--", path]);
+        super::git_read_command(repo, &args)
+    };
+    cmd.stdin(if revision.is_some() { Stdio::null() } else { Stdio::piped() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("failed to run git: {e}"))?;
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().expect("piped git stdout");
+    let mut stderr = child.stderr.take().expect("piped git stderr");
+
+    std::thread::scope(|scope| {
+        let writer = stdin.map(|mut stdin| scope.spawn(move || stdin.write_all(stdin_bytes)));
+        let err_reader = scope.spawn(move || {
+            let mut err = Vec::new();
+            let _ = stderr.by_ref().take(8192).read_to_end(&mut err);
+            let _ = io::copy(&mut stderr, &mut io::sink());
+            err
+        });
+        let lines = parse_blame(&mut BufReader::new(stdout), count);
+        let status = child.wait().map_err(|e| format!("wait git: {e}"))?;
+        if let Some(writer) = writer {
+            let _ = writer.join().expect("write git stdin");
+        }
+        let err = err_reader.join().expect("read git stderr");
+        if status.success() {
+            Ok(lines)
+        } else {
+            Err(super::git_error(&[], &err))
+        }
+    })
+}
+
+fn parse_blame(reader: &mut impl std::io::BufRead, expected_lines: usize) -> Vec<BlameLine> {
+    let mut lines = Vec::with_capacity(expected_lines);
+    let mut commits = HashMap::<String, Arc<BlameCommit>>::new();
+    let mut current: Option<(String, usize)> = None;
+    let mut buf = Vec::new();
+    while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+        while buf.last().is_some_and(|&b| b == b'\n' || b == b'\r') {
+            buf.pop();
+        }
+        if buf.starts_with(b"\t") {
             if let Some((sha, line_no)) = current.take() {
-                lines.push(BlameLine { line_no, commit: Arc::clone(&commits[sha]) });
+                lines.push(BlameLine { line_no, commit: Arc::clone(&commits[&sha]) });
             }
+            buf.clear();
             continue;
         }
-        let Some((field, value)) = line.split_once(' ') else { continue };
-        if field.len() >= 40 && field.bytes().all(|b| b.is_ascii_hexdigit()) {
-            current = value.split_whitespace().nth(1).and_then(|n| n.parse().ok()).map(|n| (field, n));
-            commits.entry(field).or_insert_with(|| Arc::new(BlameCommit {
-                sha: field.into(), ..Default::default()
-            }));
-        } else if let Some((sha, _)) = current {
-            let blame = commits.get_mut(sha).expect("blame commit header");
-            match field {
-                "author" => Arc::make_mut(blame).author = value.to_string(),
-                "author-mail" => Arc::make_mut(blame).email = value.trim_matches(['<', '>']).to_string(),
-                "author-time" => Arc::make_mut(blame).timestamp = value.parse().unwrap_or(0),
-                "summary" => Arc::make_mut(blame).subject = value.to_string(),
-                _ => {}
+        let line = String::from_utf8_lossy(&buf);
+        if let Some((field, value)) = line.split_once(' ') {
+            if field.len() >= 40 && field.bytes().all(|b| b.is_ascii_hexdigit()) {
+                current = value
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|n| n.parse().ok())
+                    .map(|n| (field.to_owned(), n));
+                if !commits.contains_key(field) {
+                    commits.insert(
+                        field.to_owned(),
+                        Arc::new(BlameCommit {
+                            sha: field.into(),
+                            ..Default::default()
+                        }),
+                    );
+                }
+            } else if let Some((sha, _)) = &current {
+                let blame = commits.get_mut(sha).expect("blame commit header");
+                match field {
+                    "author" => Arc::make_mut(blame).author = value.to_string(),
+                    "author-mail" => Arc::make_mut(blame).email = value.trim_matches(['<', '>']).to_string(),
+                    "author-time" => Arc::make_mut(blame).timestamp = value.parse().unwrap_or(0),
+                    "summary" => Arc::make_mut(blame).subject = value.to_string(),
+                    _ => {}
+                }
             }
         }
+        buf.clear();
     }
     lines
 }

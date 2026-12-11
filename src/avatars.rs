@@ -188,14 +188,33 @@ impl AvatarRequest {
         self.authors.get(sha).map(|&index| &self.emails[index])
     }
 
-    fn same_scope(&self, other: &Self) -> bool {
-        self.repo == other.repo
-            && self.lookups.len() == other.lookups.len()
-            && self
-                .lookups
-                .iter()
-                .zip(&other.lookups)
-                .all(|(a, b)| a.same_project(b))
+    fn fingerprints(&self) -> (u64, u64) {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let mut scope = DefaultHasher::new();
+        self.repo.hash(&mut scope);
+        self.lookups.len().hash(&mut scope);
+        for lookup in &self.lookups {
+            lookup.hash_project(&mut scope);
+        }
+        let scope_fp = scope.finish();
+
+        let mut full = DefaultHasher::new();
+        scope_fp.hash(&mut full);
+        self.revision.hash(&mut full);
+        self.lookups.hash(&mut full);
+        self.emails.hash(&mut full);
+        // XOR per-entry hashes so HashMap iteration order does not affect the fingerprint.
+        let mut authors_xor = 0u64;
+        for (sha, idx) in &self.authors {
+            let mut entry = DefaultHasher::new();
+            sha.hash(&mut entry);
+            idx.hash(&mut entry);
+            authors_xor ^= entry.finish();
+        }
+        authors_xor.hash(&mut full);
+        (full.finish(), scope_fp)
     }
 }
 
@@ -221,17 +240,25 @@ impl AvatarJob {
     }
 }
 
+struct ActiveAvatarJob {
+    fingerprint: u64,
+    scope_fingerprint: u64,
+    revision: u64,
+    cancelled: Arc<AtomicBool>,
+    started: Instant,
+}
+
 #[derive(Default)]
 pub struct AvatarLoader {
     worker: Option<mpsc::Sender<AvatarJob>>,
-    active: Option<(AvatarJob, Instant)>,
+    active: Option<ActiveAvatarJob>,
     pub revision: u64,
 }
 
 impl AvatarLoader {
     pub fn cancel(&mut self) {
-        if let Some((job, _)) = self.active.take() {
-            job.cancelled.store(true, Ordering::Release);
+        if let Some(active) = self.active.take() {
+            active.cancelled.store(true, Ordering::Release);
         }
     }
 
@@ -243,30 +270,39 @@ impl AvatarLoader {
         image_cache: &Arc<ImageCache>,
     ) -> bool {
         let request = AvatarRequest::new(repo, integrations, self.revision);
-        if self.active.as_ref().is_some_and(|(job, started)| {
-            *job.request == request && started.elapsed() < providers::CACHE_TTL
+        let (fingerprint, scope_fingerprint) = request.fingerprints();
+        if self.active.as_ref().is_some_and(|active| {
+            active.fingerprint == fingerprint && active.started.elapsed() < providers::CACHE_TTL
         }) {
             return false;
         }
         let same_scope = self
             .active
             .as_ref()
-            .is_some_and(|(job, _)| job.request.same_scope(&request));
+            .is_some_and(|active| active.scope_fingerprint == scope_fingerprint);
         let force_refresh = self
             .active
             .as_ref()
-            .is_some_and(|(job, _)| job.request.revision != request.revision);
+            .is_some_and(|active| active.revision != request.revision);
         self.cancel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let revision = request.revision;
         let job = AvatarJob {
             request: Arc::new(request),
-            cancelled: Arc::new(AtomicBool::new(false)),
+            cancelled: cancelled.clone(),
             force_refresh,
         };
         let queue = self
             .worker
             .get_or_insert_with(|| spawn_avatar_workers(handle.clone(), image_cache.clone()));
-        if queue.send(job.clone()).is_ok() {
-            self.active = Some((job, Instant::now()));
+        if queue.send(job).is_ok() {
+            self.active = Some(ActiveAvatarJob {
+                fingerprint,
+                scope_fingerprint,
+                revision,
+                cancelled,
+                started: Instant::now(),
+            });
         }
         !same_scope
     }

@@ -86,8 +86,11 @@ pub struct Lookup {
 }
 
 impl Lookup {
-    pub(super) fn same_project(&self, other: &Self) -> bool {
-        self.host == other.host && self.project == other.project && self.account == other.account
+    pub(super) fn hash_project(&self, state: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        self.host.hash(state);
+        self.project.hash(state);
+        self.account.hash(state);
     }
 
     // Each author entry points to the shared provider image by its hashed URL.
