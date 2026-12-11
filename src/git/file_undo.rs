@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -113,6 +113,27 @@ impl RepositoryState {
 }
 
 impl FileAction {
+    pub fn memory_bytes(&self) -> usize {
+        let index_bytes: usize = self
+            .index
+            .iter()
+            .map(|(path, change)| {
+                let entry_bytes = |e: &Option<IndexEntry>| {
+                    e.as_ref().map_or(0, |e| e.stage.capacity() + e.flags.capacity())
+                };
+                path.capacity() + entry_bytes(&change.before) + entry_bytes(&change.after)
+            })
+            .sum();
+        let file_bytes: usize = self
+            .files
+            .iter()
+            .map(|(path, change)| {
+                path.capacity() + change.before.memory_bytes() + change.after.memory_bytes()
+            })
+            .sum();
+        index_bytes + file_bytes
+    }
+
     fn new(
         head: Head,
         before_index: &Index,
@@ -509,9 +530,9 @@ pub(super) fn patch(
             let abs = scratch.path().join(path);
             fs::create_dir_all(abs.parent().expect("file has a parent"))
                 .map_err(|e| e.to_string())?;
-            if let Image::File { bytes, mode } = image {
+            if let Image::File { data, mode } = image {
                 let mut file = File::create(abs).map_err(|e| e.to_string())?;
-                file.write_all(bytes)
+                data.write_to(&mut file)
                     .and_then(|_| set_mode(&file, *mode))
                     .map_err(|e| e.to_string())?;
             }

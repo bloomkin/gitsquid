@@ -79,6 +79,10 @@ impl SavedStash {
 }
 
 impl StashChange {
+    pub(super) fn memory_bytes(&self) -> usize {
+        self.files.as_ref().map_or(0, |files| files.memory_bytes())
+    }
+
     pub(super) fn restore(&self, repo: &str, redo: bool) -> Result<(), String> {
         let store = redo == self.store_on_redo;
         if let Some(stash) = &self.stash {

@@ -1,6 +1,6 @@
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{File, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -137,7 +137,7 @@ pub(super) fn replace(root: &Path, path: &Path, expected: &Image, after: &Image)
         }
         Ok(())
     };
-    let Image::File { bytes, mode } = after else {
+    let Image::File { data, mode } = after else {
         verify()?;
         return fs_result(unsafe { libc::unlinkat(fd, name.as_ptr(), 0) });
     };
@@ -154,7 +154,7 @@ pub(super) fn replace(root: &Path, path: &Path, expected: &Image, after: &Image)
         libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
     )?;
     let result = (|| {
-        file.write_all(bytes)?;
+        data.write_to(&mut file)?;
         set_mode(&file, *mode)?;
         verify()?;
         if *expected == Image::Missing {

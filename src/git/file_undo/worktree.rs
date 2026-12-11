@@ -1,30 +1,101 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-#[cfg(not(unix))]
-use std::io::Write;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use ring::digest::{Context, SHA256};
 
 use super::{Change, MAX_PATHS};
 
 const MAX_FILE: usize = 4 * 1024 * 1024;
 const MAX_SNAPSHOT: usize = 16 * 1024 * 1024;
+const INLINE_LIMIT: usize = 64 * 1024;
 
 pub(super) type Files = BTreeMap<String, Image>;
+
+#[derive(Clone)]
+pub(super) enum ImageData {
+    Inline(Vec<u8>),
+    Spilled {
+        path: Arc<tempfile::TempPath>,
+        len: usize,
+        sha256: [u8; 32],
+    },
+}
+
+impl ImageData {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Inline(bytes) => bytes.len(),
+            Self::Spilled { len, .. } => *len,
+        }
+    }
+
+    pub(super) fn memory_bytes(&self) -> usize {
+        match self {
+            Self::Inline(bytes) => bytes.capacity(),
+            Self::Spilled { .. } => 0,
+        }
+    }
+
+    pub(super) fn write_to(&self, writer: &mut impl Write) -> io::Result<()> {
+        match self {
+            Self::Inline(bytes) => writer.write_all(bytes),
+            Self::Spilled { path, .. } => {
+                let mut file = File::open(path.as_ref())?;
+                io::copy(&mut file, writer)?;
+                Ok(())
+            }
+        }
+    }
+
+    fn digest_bytes(bytes: &[u8]) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        out.copy_from_slice(ring::digest::digest(&SHA256, bytes).as_ref());
+        out
+    }
+}
+
+impl PartialEq for ImageData {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Inline(a), Self::Inline(b)) => a == b,
+            (Self::Spilled { len: la, sha256: ha, .. }, Self::Spilled { len: lb, sha256: hb, .. }) => {
+                la == lb && ha == hb
+            }
+            (Self::Inline(bytes), Self::Spilled { len, sha256, .. })
+            | (Self::Spilled { len, sha256, .. }, Self::Inline(bytes)) => {
+                bytes.len() == *len && Self::digest_bytes(bytes) == *sha256
+            }
+        }
+    }
+}
+
+impl Eq for ImageData {}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Image {
     Missing,
-    File { bytes: Vec<u8>, mode: u32 },
+    File { data: ImageData, mode: u32 },
+}
+
+impl Image {
+    pub(super) fn memory_bytes(&self) -> usize {
+        match self {
+            Self::Missing => 0,
+            Self::File { data, .. } => data.memory_bytes(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Image {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Missing => f.write_str("Missing"),
-            Self::File { bytes, mode } => f
+            Self::File { data, mode } => f
                 .debug_struct("File")
-                .field("size", &bytes.len())
+                .field("size", &data.len())
                 .field("mode", mode)
                 .finish(),
         }
@@ -101,13 +172,39 @@ fn read_regular(file: File) -> io::Result<Image> {
     };
     #[cfg(not(unix))]
     let mode = u32::from(meta.permissions().readonly());
-    let mut bytes = Vec::new();
-    (&file).take(MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
+    let expected_len = meta.len() as usize;
+    let data = if expected_len <= INLINE_LIMIT {
+        let mut bytes = Vec::with_capacity(expected_len);
+        (&file).take(MAX_FILE as u64 + 1).read_to_end(&mut bytes)?;
+        ImageData::Inline(bytes)
+    } else {
+        let mut temp = tempfile::NamedTempFile::new()?;
+        let mut hasher = Context::new(&SHA256);
+        let mut buf = [0u8; 32 * 1024];
+        let mut reader = (&file).take(MAX_FILE as u64 + 1);
+        let mut total = 0usize;
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            temp.write_all(&buf[..n])?;
+            hasher.update(&buf[..n]);
+            total += n;
+        }
+        let mut sha256 = [0u8; 32];
+        sha256.copy_from_slice(hasher.finish().as_ref());
+        ImageData::Spilled {
+            path: Arc::new(temp.into_temp_path()),
+            len: total,
+            sha256,
+        }
+    };
     let after = file.metadata()?;
-    if bytes.len() as u64 != meta.len() || meta.modified()? != after.modified()? {
+    if data.len() as u64 != meta.len() || meta.modified()? != after.modified()? {
         return Err(io::Error::other("the file changed during capture"));
     }
-    Ok(Image::File { bytes, mode })
+    Ok(Image::File { data, mode })
 }
 
 pub(super) fn capture_files(root: &Path, paths: &BTreeSet<String>) -> Result<Files, String> {
@@ -118,8 +215,8 @@ pub(super) fn capture_files(root: &Path, paths: &BTreeSet<String>) -> Result<Fil
     let mut files = Files::new();
     for path in paths {
         let image = read_image(root, path)?;
-        if let Image::File { bytes, .. } = &image {
-            total += bytes.len();
+        if let Image::File { data, .. } = &image {
+            total += data.len();
             if total > MAX_SNAPSHOT {
                 return Err("The worktree snapshot exceeds 16 MiB.".into());
             }
@@ -162,11 +259,11 @@ fn write_image(
             verify()?;
             fs::remove_file(path)
         }
-        Image::File { bytes, mode } => {
+        Image::File { data, mode } => {
             let mut file =
                 tempfile::NamedTempFile::new_in(path.parent().expect("file has a parent"))
                     .map_err(|e| e.to_string())?;
-            file.write_all(bytes)
+            data.write_to(&mut file)
                 .and_then(|_| set_mode(file.as_file(), *mode))
                 .map_err(|e| e.to_string())?;
             verify()?;

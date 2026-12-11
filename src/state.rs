@@ -306,6 +306,8 @@ pub fn split_notification_text(raw: &str) -> (String, Option<String>) {
 
 pub const TAB_CACHE_TTL: Duration = Duration::from_secs(300);
 const TAB_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_UNDO_ENTRIES: usize = 25;
+const MAX_UNDO_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 pub struct TabDragState {
@@ -413,8 +415,12 @@ impl TabViewState {
             None => {
                 if let Some(u) = out.undo {
                     self.undo_stack.push(u);
-                    if self.undo_stack.len() > 25 {
-                        self.undo_stack.remove(0);
+                    let mut undo_bytes: usize =
+                        self.undo_stack.iter().map(UndoAction::memory_bytes).sum();
+                    while self.undo_stack.len() > MAX_UNDO_ENTRIES
+                        || (self.undo_stack.len() > 1 && undo_bytes > MAX_UNDO_BYTES)
+                    {
+                        undo_bytes -= self.undo_stack.remove(0).memory_bytes();
                     }
                     self.redo_stack.clear();
                 }

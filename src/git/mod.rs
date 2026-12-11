@@ -323,6 +323,16 @@ pub enum UndoAction {
     ChangeStash(Box<stash::StashChange>),
 }
 
+impl UndoAction {
+    pub fn memory_bytes(&self) -> usize {
+        match self {
+            Self::Files(action) => action.memory_bytes(),
+            Self::ChangeStash(change) => change.memory_bytes(),
+            Self::LocalRef(_) | Self::MoveRef(_) | Self::DropStash(_) => 0,
+        }
+    }
+}
+
 fn tool_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(program);
     if cfg!(target_os = "macos") {
