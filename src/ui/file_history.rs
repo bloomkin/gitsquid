@@ -145,7 +145,7 @@ fn revision_list(s: &AppState, history: &FileHistoryState, width: f32, theme: &'
                                     .truncate(),
                                 ),
                         )
-                        .child(mono_text(&commit.short_sha, 11.0, 400.0, theme.text_dim)),
+                        .child(mono_text(commit.short_sha(), 11.0, 400.0, theme.text_dim)),
                 );
             }
         }

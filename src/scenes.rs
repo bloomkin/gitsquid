@@ -107,7 +107,6 @@ pub(super) fn fixture_state(with_wip: bool, bind_profile: bool) -> AppState {
     .into_iter()
     .map(|(sha, parents, (author_name, author_email), age, subject, body)| Commit {
         sha: sha.into(),
-        short_sha: sha[..6].into(),
         parents: parents.iter().map(|&parent| parent.into()).collect(),
         author_name: author_name.into(),
         author_email: author_email.into(),
@@ -162,10 +161,9 @@ pub(super) fn fixture_state(with_wip: bool, bind_profile: bool) -> AppState {
             0,
             Commit {
                 sha: "__wip__".into(),
-                short_sha: "WIP".into(),
                 parents: vec![c_head.into()],
                 author_name: "Working Tree".into(),
-                author_email: String::new(),
+                author_email: "".into(),
                 timestamp: now,
                 subject: "// WIP (1 staged, 2 unstaged)".into(),
                 body: String::new(),
@@ -451,7 +449,7 @@ fn scene_dialog(s: &mut AppState) {
             let head = &s.repo.as_ref().unwrap().commits[0];
             s.modal = Some(ModalState::ResetConfirm {
                 sha: head.sha.clone(),
-                short: head.short_sha.clone(),
+                short: head.short_sha().to_owned(),
                 branch_drop: None,
             });
         }

@@ -670,10 +670,9 @@ mod tests {
         let older = "4".repeat(40);
         let commit = |sha: &String, parent: Option<&String>, email: &str| Commit {
             sha: sha.clone(),
-            short_sha: sha[..7].to_owned(),
             parents: parent.cloned().into_iter().collect(),
-            author_name: String::new(),
-            author_email: email.into(),
+            author_name: std::sync::Arc::from(""),
+            author_email: std::sync::Arc::from(email),
             timestamp: 0,
             subject: String::new(),
             body: String::new(),

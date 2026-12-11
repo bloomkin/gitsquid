@@ -8,7 +8,7 @@ use rune::{
 };
 use rune_kit::{Placement, ScrollBar, TextInput, popover};
 
-use crate::git::graph::{GraphNodeKind, GraphRow};
+use crate::git::graph::{GraphLayout, GraphNodeKind, GraphRow};
 use crate::git::{BranchDrop, Commit, GitOpRequest, RefInfo, RefKind, RepoData, ResetMode, WorktreeEntry};
 use crate::state::{
     AppState, CenterView, ContextMenuState, ContextTarget, GraphBranchDrag, GraphDropTarget, ModalState,
@@ -452,7 +452,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     (&s.tab.wip_inline_summary, counts)
                 });
                 let ghost_ref = if !c.is_wip && c.stash_index.is_none() && refs.len() == 0 {
-                    gr.containing_ref.and_then(|idx| repo.refs.get(idx))
+                    gr.containing_ref.and_then(|idx| repo.refs.get(idx as usize))
                 } else {
                     None
                 };
@@ -463,6 +463,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 build_graph_row(
                     theme,
                     row_idx,
+                    &repo.graph,
                     gr,
                     c,
                     branch_cell,
@@ -605,6 +606,7 @@ fn build_search_popover(s: &AppState, theme: &'static Theme) -> El {
 fn build_graph_row(
     theme: &'static Theme,
     row_idx: usize,
+    layout: &GraphLayout,
     gr: &GraphRow,
     c: &Commit,
     (branch_cell, connector_color): (El, Option<Color>),
@@ -637,7 +639,7 @@ fn build_graph_row(
 
     if is_real_commit {
         let sha_ctx = c.sha.clone();
-        let short_ctx = c.short_sha.clone();
+        let short_ctx = c.short_sha().to_owned();
         row_el = observe_branch_drop_target(row_el, &c.sha, None).on_secondary_press(move |s: &mut AppState, p, _| {
             s.context_menu = Some(ContextMenuState {
                 point: p,
@@ -659,6 +661,7 @@ fn build_graph_row(
     // Graph column (lane ribbon + 2px accent bar + GPU canvas tracks + avatar bubble)
     let graph_cell = build_graph_cell(
         theme,
+        layout,
         gr,
         graph_w,
         selected,
@@ -790,7 +793,7 @@ fn build_graph_row(
                 .py(1.5)
                 .radius(3.0)
                 .fill(theme.elevated)
-                .child(ui_text(bucket, 10.5, 500.0, theme.text_dim)),
+                .child(ui_text(bucket.as_ref(), 10.5, 500.0, theme.text_dim)),
         );
     }
 
@@ -867,7 +870,7 @@ fn build_branch_cell<'a>(
     };
     let (remote, extra) = ref_label_overflow(primary, refs);
 
-    let lane_col = theme.lane_color(gr.node_color);
+    let lane_col = theme.lane_color(gr.node_color as usize);
     let [local_bg, local_fg] = theme.graph.local_ref.unwrap_or([theme.remote_bg, theme.text]);
 
     let (pill_bg, pill_border, pill_fg, ic, conn_col) = match primary.kind {
@@ -1108,8 +1111,10 @@ fn activate_branch_ref(s: &mut AppState, reference: &str) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_graph_cell(
     theme: &'static Theme,
+    layout: &GraphLayout,
     gr: &GraphRow,
     graph_w: f32,
     selected: bool,
@@ -1117,10 +1122,10 @@ fn build_graph_cell(
     avatar: Option<&Image>,
     author_email: &str,
 ) -> El {
-    let lane_x = |l: usize| LANE_OFFSET_X + l as f32 * LANE_SPACING;
+    let lane_x = |l: u16| LANE_OFFSET_X + l as f32 * LANE_SPACING;
     let mid_y = ROW_H * 0.5;
     let cx = lane_x(gr.node_lane);
-    let node_col = theme.lane_color(gr.node_color);
+    let node_col = theme.lane_color(gr.node_color as usize);
     let mut shape = Shape::new().view_box(graph_w, ROW_H);
 
     // Inset lane ribbon + crisp 2px right-edge accent bar (matches GitKraken row highlight)
@@ -1144,22 +1149,22 @@ fn build_graph_cell(
     }
 
     // Pass-through vertical tracks
-    for &(l, col_idx, dashed) in &gr.pass_through {
+    for &(l, col_idx, dashed) in layout.pass_through(gr) {
         shape = draw_vertical_track(
             shape,
             lane_x(l),
             0.0,
             ROW_H,
             dashed,
-            theme.lane_color(col_idx),
+            theme.lane_color(col_idx as usize),
         );
     }
 
     // Top links (y=0 -> mid_y) with orthogonal rounded 90-degree elbows
-    for seg in &gr.top_links {
+    for seg in layout.top_links(gr) {
         let x1 = lane_x(seg.from_lane);
         let x2 = lane_x(seg.to_lane);
-        let col = theme.lane_color(seg.color);
+        let col = theme.lane_color(seg.color as usize);
         if seg.from_lane == seg.to_lane {
             shape = draw_vertical_track(shape, x1, 0.0, mid_y, seg.dashed, col);
         } else if seg.dashed {
@@ -1178,10 +1183,10 @@ fn build_graph_cell(
     }
 
     // Bottom links (mid_y -> ROW_H) with orthogonal rounded 90-degree elbows
-    for seg in &gr.bottom_links {
+    for seg in layout.bottom_links(gr) {
         let x1 = lane_x(seg.from_lane);
         let x2 = lane_x(seg.to_lane);
-        let col = theme.lane_color(seg.color);
+        let col = theme.lane_color(seg.color as usize);
         if seg.from_lane == seg.to_lane {
             shape = draw_vertical_track(shape, x1, mid_y, ROW_H, seg.dashed, col);
         } else {
@@ -1269,7 +1274,7 @@ fn build_graph_cell(
         } else {
             bubble.fill(theme.author_tint(author_email)).border(2.4, node_col)
                 .child(
-                    ui_text(&gr.initials, 9.0, 700.0, theme.text_emphasis)
+                    ui_text(gr.initials(), 9.0, 700.0, theme.text_emphasis)
                         .align(Align::Center),
                 )
         };

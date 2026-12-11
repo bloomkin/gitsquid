@@ -480,16 +480,11 @@ fn snapshot_bytes(repo: &RepoData) -> usize {
     repo.path.capacity() + optional(&repo.head_branch) + optional(&repo.head_sha)
         + allocation(&repo.commits)
         + repo.commits.iter().map(|c| {
-            strings([&c.sha, &c.short_sha, &c.author_name, &c.author_email, &c.subject, &c.body])
+            strings([&c.sha, &c.subject, &c.body])
                 + allocation(&c.parents)
                 + c.parents.iter().map(String::capacity).sum::<usize>()
         }).sum::<usize>()
-        + repo.graph.ref_index_heap_bytes()
-        + allocation(&repo.graph.rows)
-        + repo.graph.rows.iter().map(|r| {
-            r.initials.capacity() + optional(&r.time_bucket)
-                + allocation(&r.pass_through) + allocation(&r.top_links) + allocation(&r.bottom_links)
-        }).sum::<usize>()
+        + repo.graph.heap_bytes()
         + allocation(&repo.refs)
         + repo.refs.iter().map(|r| {
             strings([&r.name, &r.full_name, &r.target_sha]) + optional(&r.upstream) + optional(&r.remote)

@@ -49,10 +49,9 @@ pub struct RefInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Commit {
     pub sha: String,
-    pub short_sha: String,
     pub parents: Vec<String>,
-    pub author_name: String,
-    pub author_email: String,
+    pub author_name: Arc<str>,
+    pub author_email: Arc<str>,
     pub timestamp: i64,
     pub subject: String,
     pub body: String,
@@ -77,6 +76,14 @@ pub(crate) fn file_change_counts<'a>(files: impl IntoIterator<Item = &'a FileCha
 const LINKED_WIP_PREFIX: &str = "__worktree_wip__:";
 
 impl Commit {
+    pub fn short_sha(&self) -> &str {
+        if self.is_wip {
+            "WIP"
+        } else {
+            &self.sha[..self.sha.floor_char_boundary(6)]
+        }
+    }
+
     pub fn linked_worktree_path(&self) -> Option<&str> {
         Self::worktree_path_from_sha(&self.sha)
     }

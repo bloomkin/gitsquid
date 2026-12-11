@@ -58,10 +58,9 @@ pub(super) fn load_repo_graph(repo: &str, max_commits: usize) -> Result<RepoData
                 for st in stashes {
                     with_stashes.push(Commit {
                         sha: format!("__stash_{}", st.index),
-                        short_sha: st.selector.clone(),
                         parents: vec![c.sha.clone()],
-                        author_name: "Stash".to_string(),
-                        author_email: String::new(),
+                        author_name: Arc::from("Stash"),
+                        author_email: Arc::from(""),
                         timestamp: st.timestamp,
                         subject: st.subject().to_string(),
                         body: String::new(),
@@ -89,10 +88,9 @@ pub(super) fn load_repo_graph(repo: &str, max_commits: usize) -> Result<RepoData
             0,
             Commit {
                 sha: "__wip__".to_string(),
-                short_sha: "WIP".to_string(),
                 parents: data.head_sha.iter().cloned().collect(),
-                author_name: "Working Tree".to_string(),
-                author_email: String::new(),
+                author_name: Arc::from("Working Tree"),
+                author_email: Arc::from(""),
                 timestamp: now_secs(),
                 subject,
                 body: String::new(),
@@ -277,10 +275,9 @@ pub(crate) fn apply_worktree_statuses(data: &mut RepoData, worktrees: Vec<Worktr
         }
         rows_by_head.entry(head).or_default().push(Commit {
             sha: format!("{LINKED_WIP_PREFIX}{}", tree.path),
-            short_sha: "WIP".into(),
             parents: vec![head.clone()],
-            author_name: String::new(),
-            author_email: String::new(),
+            author_name: Arc::from(""),
+            author_email: Arc::from(""),
             timestamp: 0,
             subject: "// WIP".into(),
             body: String::new(),
@@ -466,11 +463,29 @@ fn load_commits(
     Ok(parse_commit_records(&out))
 }
 
-fn parse_commit_records(raw: &str) -> Vec<Commit> {
-    raw.split('\x1e').filter_map(parse_commit).collect()
+fn intern_str<'a>(pool: &mut HashMap<&'a str, Arc<str>>, value: &'a str) -> Arc<str> {
+    if let Some(existing) = pool.get(value) {
+        Arc::clone(existing)
+    } else {
+        let shared: Arc<str> = Arc::from(value);
+        pool.insert(value, Arc::clone(&shared));
+        shared
+    }
 }
 
-fn parse_commit(record: &str) -> Option<Commit> {
+fn parse_commit_records(raw: &str) -> Vec<Commit> {
+    let mut names = HashMap::new();
+    let mut emails = HashMap::new();
+    raw.split('\x1e')
+        .filter_map(|record| parse_commit(record, &mut names, &mut emails))
+        .collect()
+}
+
+fn parse_commit<'a>(
+    record: &'a str,
+    names: &mut HashMap<&'a str, Arc<str>>,
+    emails: &mut HashMap<&'a str, Arc<str>>,
+) -> Option<Commit> {
     let mut fields = record.trim_start_matches(['\n', '\r']).split('\x1f');
     let [sha, parents, author_name, author_email, timestamp, subject] = take_fields(&mut fields)?;
     let sha = sha.trim();
@@ -479,10 +494,9 @@ fn parse_commit(record: &str) -> Option<Commit> {
     }
     Some(Commit {
         sha: sha.into(),
-        short_sha: sha.chars().take(6).collect(),
         parents: parents.split_whitespace().map(str::to_owned).collect(),
-        author_name: author_name.into(),
-        author_email: author_email.into(),
+        author_name: intern_str(names, author_name),
+        author_email: intern_str(emails, author_email),
         timestamp: timestamp.trim().parse().unwrap_or_default(),
         subject: subject.into(),
         body: fields.next().map(|body| body.trim().replace('\n', " ")).unwrap_or_default(),
@@ -772,8 +786,10 @@ pub fn load_file_history(repo: &str, target: &DiffTarget, max: usize) -> Result<
     let mut fields = out.split('\0').peekable();
     let mut revisions = Vec::new();
     let mut path = target.path();
+    let mut names = HashMap::new();
+    let mut emails = HashMap::new();
     while let Some(record) = fields.find(|field| !field.is_empty()) {
-        let Some(commit) = parse_commit(record) else { break };
+        let Some(commit) = parse_commit(record, &mut names, &mut emails) else { break };
         revisions.push(FileRevision { commit, path: path.into() });
         let _ = fields.next(); // Separator between the commit and its name-status records.
         while fields.peek().is_some_and(|field| !field.is_empty()) {
@@ -890,7 +906,7 @@ mod tests {
         assert_ne!(first_wip.node_lane, second_wip.node_lane);
         for wip in [first_wip, second_wip] {
             assert_ne!(wip.node_lane, at_base.node_lane);
-            assert!(at_base.top_links.iter().any(|link| {
+            assert!(repo.graph.top_links(at_base).iter().any(|link| {
                 link.dashed && link.from_lane == wip.node_lane && link.to_lane == at_base.node_lane
             }));
         }

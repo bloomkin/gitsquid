@@ -91,9 +91,9 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
     }
     let stash = commit.stash_index.and_then(|idx| repo.stashes.iter().find(|stash| stash.index == idx));
     let (label, short_id, copy_sha) = if let Some(stash) = stash {
-        ("stash", &stash.selector, stash.sha.clone())
+        ("stash", stash.selector.as_str(), stash.sha.clone())
     } else {
-        ("commit", &commit.short_sha, commit.sha.clone())
+        ("commit", commit.short_sha(), commit.sha.clone())
     };
     let copied = s.copied_commit_id.as_ref().is_some_and(|(id, _)| id == &copy_sha);
     let id_color = if copied { theme.green } else { theme.text };
@@ -173,7 +173,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                     .gap(6.0)
                     .center_y()
                     .child(
-                        ui_text(&commit.author_name, 13.0, 600.0, theme.text)
+                        ui_text(commit.author_name.as_ref(), 13.0, 600.0, theme.text)
                             .grow(1.0)
                             .min_w(0.0)
                             .truncate(),
@@ -249,7 +249,7 @@ fn build_range_inspector(base: El, s: &AppState, theme: &'static Theme, range: &
                                     11.0, 400.0, theme.text_muted,
                                 ).truncate()),
                         )
-                        .child(mono_text(&commit.short_sha, 11.5, 500.0, theme.text_dim)),
+                        .child(mono_text(commit.short_sha(), 11.5, 500.0, theme.text_dim)),
                 )
             },
         );

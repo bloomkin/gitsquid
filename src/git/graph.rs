@@ -12,40 +12,122 @@ pub enum GraphNodeKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaneSegment {
-    pub from_lane: usize,
-    pub to_lane: usize,
-    pub color: usize,
+    pub from_lane: u16,
+    pub to_lane: u16,
+    pub color: u8,
     pub dashed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct GraphSlice {
+    start: u32,
+    len: u16,
+}
+
+impl GraphSlice {
+    fn range(self) -> std::ops::Range<usize> {
+        let start = self.start as usize;
+        start..start + self.len as usize
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct InlineInitials {
+    buf: [u8; 8],
+    len: u8,
+}
+
+impl InlineInitials {
+    fn from_name(name: &str) -> Self {
+        let mut out = Self::default();
+        let mut parts = name.split_whitespace();
+        let a = parts.next().and_then(|p| p.chars().next());
+        let b = parts.next().and_then(|p| p.chars().next());
+        match (a, b) {
+            (Some(c1), Some(c2)) => {
+                out.push_upper(c1);
+                out.push_upper(c2);
+            }
+            (Some(c1), None) => out.push_upper(c1),
+            _ => out.push_str("?"),
+        }
+        out
+    }
+
+    fn push_upper(&mut self, c: char) {
+        for ch in c.to_uppercase() {
+            let mut tmp = [0u8; 4];
+            self.push_str(ch.encode_utf8(&mut tmp));
+        }
+    }
+
+    fn push_str(&mut self, s: &str) {
+        let cur = self.len as usize;
+        if cur + s.len() <= self.buf.len() {
+            self.buf[cur..cur + s.len()].copy_from_slice(s.as_bytes());
+            self.len = (cur + s.len()) as u8;
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("?")
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphRow {
     pub commit_idx: usize,
-    pub node_lane: usize,
-    pub node_color: usize,
+    pub node_lane: u16,
+    pub node_color: u8,
     pub node_kind: GraphNodeKind,
-    pub initials: String,
-    pub containing_ref: Option<usize>,
-    pub pass_through: Vec<(usize, usize, bool)>,
-    pub top_links: Vec<LaneSegment>,
-    pub bottom_links: Vec<LaneSegment>,
-    pub time_bucket: Option<String>,
+    initials: InlineInitials,
+    pub containing_ref: Option<u32>,
+    pass_through: GraphSlice,
+    top_links: GraphSlice,
+    bottom_links: GraphSlice,
+    pub time_bucket: Option<Box<str>>,
+}
+
+impl GraphRow {
+    pub fn initials(&self) -> &str {
+        self.initials.as_str()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct GraphLayout {
     pub rows: Vec<GraphRow>,
     pub max_lanes: usize,
+    pass_through: Vec<(u16, u8, bool)>,
+    top_links: Vec<LaneSegment>,
+    bottom_links: Vec<LaneSegment>,
     refs_by_sha: HashMap<String, Vec<usize>>,
 }
 
 impl GraphLayout {
+    pub fn pass_through(&self, row: &GraphRow) -> &[(u16, u8, bool)] {
+        &self.pass_through[row.pass_through.range()]
+    }
+
+    pub fn top_links(&self, row: &GraphRow) -> &[LaneSegment] {
+        &self.top_links[row.top_links.range()]
+    }
+
+    pub fn bottom_links(&self, row: &GraphRow) -> &[LaneSegment] {
+        &self.bottom_links[row.bottom_links.range()]
+    }
+
     pub fn ref_indices(&self, sha: &str) -> &[usize] {
         self.refs_by_sha.get(sha).map_or(&[], Vec::as_slice)
     }
 
-    pub fn ref_index_heap_bytes(&self) -> usize {
-        self.refs_by_sha.capacity() * std::mem::size_of::<(String, Vec<usize>)>()
+    pub fn heap_bytes(&self) -> usize {
+        self.rows.capacity() * std::mem::size_of::<GraphRow>()
+            + self.rows.iter().map(|r| r.time_bucket.as_ref().map_or(0, |b| b.len())).sum::<usize>()
+            + self.pass_through.capacity() * std::mem::size_of::<(u16, u8, bool)>()
+            + self.top_links.capacity() * std::mem::size_of::<LaneSegment>()
+            + self.bottom_links.capacity() * std::mem::size_of::<LaneSegment>()
+            + self.refs_by_sha.capacity() * std::mem::size_of::<(String, Vec<usize>)>()
             + self.refs_by_sha.iter().map(|(sha, indices)| {
                 sha.capacity() + indices.capacity() * std::mem::size_of::<usize>()
             }).sum::<usize>()
@@ -81,17 +163,6 @@ pub fn relative_time_bucket(ts: i64, now_secs: i64) -> String {
         "a year ago".to_string()
     } else {
         format!("{} years ago", days / 365)
-    }
-}
-
-pub fn author_initials(name: &str) -> String {
-    let mut parts = name.split_whitespace();
-    let a = parts.next().and_then(|p| p.chars().next());
-    let b = parts.next().and_then(|p| p.chars().next());
-    match (a, b) {
-        (Some(c1), Some(c2)) => format!("{}{}", c1.to_uppercase(), c2.to_uppercase()),
-        (Some(c1), None) => c1.to_uppercase().to_string(),
-        _ => "?".to_string(),
     }
 }
 
@@ -170,10 +241,23 @@ fn compute_containing_refs(commits: &[Commit], refs: &[RefInfo]) -> Vec<Option<u
     out
 }
 
+fn push_slice<T>(buf: &mut Vec<T>, items: impl IntoIterator<Item = T>) -> GraphSlice {
+    let start = buf.len() as u32;
+    buf.extend(items);
+    let len = (buf.len() - start as usize) as u16;
+    GraphSlice { start, len }
+}
+
 pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> GraphLayout {
     let containing = compute_containing_refs(commits, refs);
     let mut active: Vec<Option<ActiveLane<'_>>> = Vec::new();
     let mut rows = Vec::with_capacity(commits.len());
+    let mut all_pass_through: Vec<(u16, u8, bool)> = Vec::with_capacity(commits.len() * 2);
+    let mut all_top_links: Vec<LaneSegment> = Vec::with_capacity(commits.len());
+    let mut all_bottom_links: Vec<LaneSegment> = Vec::with_capacity(commits.len());
+    let mut pass_scratch: Vec<(u16, u8, bool)> = Vec::new();
+    let mut top_scratch: Vec<LaneSegment> = Vec::new();
+    let mut bottom_scratch: Vec<LaneSegment> = Vec::new();
     let mut max_lanes = 1usize;
     let mut next_color = 1usize;
     let mut prev_bucket: Option<String> = None;
@@ -193,28 +277,28 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
             (lane, if lane == 0 { 0 } else { color })
         });
 
-        let mut pass_through = Vec::new();
-        let mut top_links = Vec::new();
+        pass_scratch.clear();
+        top_scratch.clear();
 
         for (l, slot) in active.iter().enumerate() {
             if let Some(slot) = slot {
                 if slot.sha == c.sha {
-                    top_links.push(LaneSegment {
-                        from_lane: l,
-                        to_lane: node_lane,
-                        color: slot.color,
+                    top_scratch.push(LaneSegment {
+                        from_lane: l as u16,
+                        to_lane: node_lane as u16,
+                        color: slot.color as u8,
                         dashed: slot.dashed,
                     });
                 } else {
-                    pass_through.push((l, slot.color, slot.dashed));
+                    pass_scratch.push((l as u16, slot.color as u8, slot.dashed));
                 }
             }
         }
 
         // Stashes and linked WIP rows sit above their base without claiming a history lane.
         if rows.len() < commit_idx {
-            let mut tracks = pass_through.clone();
-            tracks.extend(top_links.iter().map(|seg| (seg.from_lane, seg.color, seg.dashed)));
+            let mut tracks = pass_scratch.clone();
+            tracks.extend(top_scratch.iter().map(|seg| (seg.from_lane, seg.color, seg.dashed)));
             let mut free_lanes = (node_lane + 1..)
                 .filter(|&lane| active.get(lane).is_none_or(Option::is_none));
             let mut color = node_color;
@@ -237,22 +321,29 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
                 };
                 max_lanes = max_lanes.max(lane + 1);
                 let dashed = lane != node_lane;
-                let link = LaneSegment { from_lane: lane, to_lane: lane, color: lane_color, dashed };
+                let link = LaneSegment {
+                    from_lane: lane as u16,
+                    to_lane: lane as u16,
+                    color: lane_color as u8,
+                    dashed,
+                };
+                let pt_slice = push_slice(&mut all_pass_through, tracks.iter().copied());
+                let bl_slice = push_slice(&mut all_bottom_links, new_link.then_some(link));
                 rows.push(GraphRow {
                     commit_idx: index,
-                    node_lane: lane,
-                    node_color: lane_color,
+                    node_lane: lane as u16,
+                    node_color: lane_color as u8,
                     node_kind: if stash { GraphNodeKind::Stash } else { GraphNodeKind::Wip },
-                    initials: String::new(),
+                    initials: InlineInitials::default(),
                     containing_ref: None,
-                    pass_through: tracks.clone(),
-                    top_links: Vec::new(),
-                    bottom_links: new_link.then_some(link).into_iter().collect(),
+                    pass_through: pt_slice,
+                    top_links: GraphSlice::default(),
+                    bottom_links: bl_slice,
                     time_bucket: None,
                 });
                 if new_link {
-                    tracks.push((lane, lane_color, dashed));
-                    top_links.push(LaneSegment { to_lane: node_lane, ..link });
+                    tracks.push((lane as u16, lane_color as u8, dashed));
+                    top_scratch.push(LaneSegment { to_lane: node_lane as u16, ..link });
                 }
             }
         }
@@ -264,7 +355,7 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
             }
         }
 
-        let mut bottom_links = Vec::new();
+        bottom_scratch.clear();
         let mut seen_parents = HashSet::new();
         for (index, parent) in c.parents.iter().enumerate() {
             if c.parents.len() > 1 && !seen_parents.insert(parent.as_str()) {
@@ -283,7 +374,12 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
                 active[lane] = Some(ActiveLane { sha: parent, color, since_row: commit_idx, dashed });
                 (lane, color)
             };
-            bottom_links.push(LaneSegment { from_lane: node_lane, to_lane: lane, color, dashed });
+            bottom_scratch.push(LaneSegment {
+                from_lane: node_lane as u16,
+                to_lane: lane as u16,
+                color: color as u8,
+                dashed,
+            });
         }
 
         while active.last().is_some_and(|s| s.is_none()) {
@@ -307,25 +403,30 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
                 None
             } else {
                 let show = prev_bucket.is_some();
-                prev_bucket = Some(b.clone());
-                if show { Some(b) } else { None }
+                let boxed = show.then(|| b.clone().into_boxed_str());
+                prev_bucket = Some(b);
+                boxed
             }
         };
 
+        let pt_slice = push_slice(&mut all_pass_through, pass_scratch.iter().copied());
+        let tl_slice = push_slice(&mut all_top_links, top_scratch.iter().copied());
+        let bl_slice = push_slice(&mut all_bottom_links, bottom_scratch.iter().copied());
+
         rows.push(GraphRow {
             commit_idx,
-            node_lane,
-            node_color,
+            node_lane: node_lane as u16,
+            node_color: node_color as u8,
             node_kind,
             initials: if node_kind == GraphNodeKind::Normal {
-                author_initials(&c.author_name)
+                InlineInitials::from_name(&c.author_name)
             } else {
-                String::new()
+                InlineInitials::default()
             },
-            containing_ref: containing[commit_idx],
-            pass_through,
-            top_links,
-            bottom_links,
+            containing_ref: containing[commit_idx].map(|i| i as u32),
+            pass_through: pt_slice,
+            top_links: tl_slice,
+            bottom_links: bl_slice,
             time_bucket,
         });
     }
@@ -338,7 +439,14 @@ pub fn compute_graph(commits: &[Commit], refs: &[RefInfo], now_secs: i64) -> Gra
             refs_by_sha.insert(reference.target_sha.clone(), vec![index]);
         }
     }
-    GraphLayout { rows, max_lanes, refs_by_sha }
+    GraphLayout {
+        rows,
+        max_lanes,
+        pass_through: all_pass_through,
+        top_links: all_top_links,
+        bottom_links: all_bottom_links,
+        refs_by_sha,
+    }
 }
 
 #[cfg(test)]
@@ -348,7 +456,6 @@ mod tests {
     fn mk_commit(sha: &str, parents: &[&str], ts: i64) -> Commit {
         Commit {
             sha: sha.into(),
-            short_sha: sha.chars().take(6).collect(),
             parents: parents.iter().map(|s| (*s).into()).collect(),
             author_name: "Mira Vale".into(),
             author_email: "mira@papertrail.example".into(),
@@ -392,12 +499,12 @@ mod tests {
             );
         }
         let first = &after.rows[0];
-        let stub = first.bottom_links[0];
+        let stub = after.bottom_links(first)[0];
         assert_eq!(
-            after.rows[1].pass_through,
-            vec![(stub.to_lane, stub.color, false)]
+            after.pass_through(&after.rows[1]),
+            &[(stub.to_lane, stub.color, false)]
         );
-        assert_eq!(after.rows[2].top_links, vec![stub]);
+        assert_eq!(after.top_links(&after.rows[2]), &[stub]);
 
         let side_stash = &after.rows[4];
         let side_base = &after.rows[6];
@@ -410,24 +517,35 @@ mod tests {
             color: side_stash.node_color,
             dashed: true,
         };
-        assert_eq!(side_base.top_links.last(), Some(&side_link));
-        assert_eq!(side_stash.pass_through.len(), 2);
+        assert_eq!(after.top_links(side_base).last(), Some(&side_link));
+        assert_eq!(after.pass_through(side_stash).len(), 2);
         assert_eq!(
-            after.rows[5].pass_through.last(),
+            after.pass_through(&after.rows[5]).last(),
             Some(&(side_stash.node_lane, side_stash.node_color, true))
         );
 
-        let mut history: Vec<_> = after
+        let history: Vec<_> = after
             .rows
-            .into_iter()
+            .iter()
             .filter(|row| row.node_kind != GraphNodeKind::Stash)
             .collect();
-        history[0].top_links.clear();
-        history[2].top_links.pop();
-        for (idx, row) in history.iter_mut().enumerate() {
-            row.commit_idx = idx;
+        assert_eq!(history.len(), before.rows.len());
+        for (idx, (got, expected)) in history.iter().zip(&before.rows).enumerate() {
+            assert_eq!(got.node_lane, expected.node_lane);
+            assert_eq!(got.node_color, expected.node_color);
+            assert_eq!(got.node_kind, expected.node_kind);
+            assert_eq!(got.initials(), expected.initials());
+            assert_eq!(got.containing_ref, expected.containing_ref);
+            assert_eq!(after.pass_through(got), before.pass_through(expected));
+            assert_eq!(after.bottom_links(got), before.bottom_links(expected));
+            let mut got_top = after.top_links(got).to_vec();
+            if idx == 0 {
+                got_top.clear();
+            } else if idx == 2 {
+                got_top.pop();
+            }
+            assert_eq!(got_top, before.top_links(expected));
         }
-        assert_eq!(history, before.rows);
     }
 
     #[test]
@@ -448,30 +566,27 @@ mod tests {
         assert!(layout.max_lanes >= 2);
         // Seam invariant: every bottom port out of row i equals top ports entering row i+1
         for (i, seam) in layout.rows.windows(2).enumerate() {
-            let lanes = |row: &GraphRow, lane: fn(&LaneSegment) -> usize, links: &[LaneSegment]| {
-                row.pass_through.iter().map(|(lane, _, _)| *lane)
+            let lanes = |row: &GraphRow, lane: fn(&LaneSegment) -> u16, links: &[LaneSegment]| {
+                layout.pass_through(row).iter().map(|(lane, _, _)| *lane)
                     .chain(links.iter().map(lane)).collect::<HashSet<_>>()
             };
             assert_eq!(
-                lanes(&seam[0], |link| link.to_lane, &seam[0].bottom_links),
-                lanes(&seam[1], |link| link.from_lane, &seam[1].top_links),
+                lanes(&seam[0], |link| link.to_lane, layout.bottom_links(&seam[0])),
+                lanes(&seam[1], |link| link.from_lane, layout.top_links(&seam[1])),
                 "seam after row {i}"
             );
         }
         // Converging branch keeps straight vertical bottom_link and bends in parent's top_links
         assert!(
-            layout.rows[2]
-                .bottom_links
+            layout.bottom_links(&layout.rows[2])
                 .iter()
                 .any(|s| s.from_lane == 1 && s.to_lane == 1)
-                && layout.rows[2]
-                    .bottom_links
+                && layout.bottom_links(&layout.rows[2])
                     .iter()
                     .all(|s| s.from_lane == s.to_lane)
         );
         assert!(
-            layout.rows[3]
-                .top_links
+            layout.top_links(&layout.rows[3])
                 .iter()
                 .any(|s| s.from_lane == 1 && s.to_lane == 0)
         );
@@ -486,15 +601,13 @@ mod tests {
         ];
         let re_layout = compute_graph(&reordered, &[], now);
         assert!(
-            re_layout.rows[2]
-                .bottom_links
+            re_layout.bottom_links(&re_layout.rows[2])
                 .iter()
                 .all(|s| s.from_lane == 0 && s.to_lane == 0)
         );
         assert_eq!(re_layout.rows[3].node_lane, 1);
         assert!(
-            re_layout.rows[3]
-                .top_links
+            re_layout.top_links(&re_layout.rows[3])
                 .iter()
                 .any(|s| s.from_lane == 0 && s.to_lane == 1)
         );
