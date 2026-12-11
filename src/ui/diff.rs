@@ -101,14 +101,11 @@ impl DiffLayout {
     fn new(diff: &DiffFile, mode: DiffViewMode) -> Self {
         let line_count: usize = diff.hunks.iter().map(|hunk| hunk.lines.len()).sum();
         let mut layout = Self {
-            rows: Vec::with_capacity(line_count + diff.patch_hunks().len()),
+            rows: Vec::with_capacity(line_count + diff.patch_hunk_count()),
             ..Self::default()
         };
-        let mut starts = diff
-            .patch_hunks()
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, hunk)| Some((idx, hunk.lines.first()?)))
+        let mut starts = (0..diff.patch_hunk_count())
+            .filter_map(|idx| Some((idx, diff.patch_hunk_lines(idx)?.first()?)))
             .peekable();
         for (hunk_idx, hunk) in diff.hunks.iter().enumerate() {
             if mode == DiffViewMode::Split {
@@ -488,6 +485,7 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
                 ),
                 DiffRowItem::Unified { hunk, line } => build_unified_line_row(
                     &code,
+                    &diff.file,
                     &diff.file.hunks[hunk].lines[line],
                 ),
                 DiffRowItem::Split { hunk, row } => {
@@ -621,7 +619,7 @@ fn build_hunk_header_row(
         .fill(theme.canvas)
         .center_y()
         .child(
-            mono_text(&diff.file.patch_hunks()[hunk_idx].header, 12.0, 400.0, theme.diff.header_text)
+            mono_text(diff.file.patch_hunk_header(hunk_idx).unwrap_or_default(), 12.0, 400.0, theme.diff.header_text)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
@@ -725,7 +723,7 @@ impl CodeStyle {
             let hl = highlight(self.lang, line);
             let mut spans = self.theme.diff.syntax.spans(&hl, 0);
             if let Some(((start, end), bg)) = word_change {
-                let mut span = Span::new(start, end);
+                let mut span = Span::new(start as usize, end as usize);
                 span.bg = Some(bg);
                 span.bg_pad = 1.0;
                 spans.push(span);
@@ -778,11 +776,11 @@ fn line_number(theme: &Theme, number: Option<u32>, width: f32, right_padding: f3
 }
 
 fn code_line(
-    style: &CodeStyle, ln: &DiffLine, split: bool, selectable: bool,
+    style: &CodeStyle, file: &DiffFile, ln: &DiffLine, split: bool, selectable: bool,
 ) -> El {
     let (bg, bar, word_bg, prefix) = line_colors(style.theme, ln.kind);
     let is_code = ln.kind != DiffLineKind::NoNewline;
-    let code = style.text(&ln.text, ln.word_range.map(|range| (range, word_bg)), selectable && is_code);
+    let code = style.text(file.line_text(ln), ln.word_range.map(|range| (range, word_bg)), selectable && is_code);
     let code = if is_code { code } else { code.color(style.theme.text_muted) };
     row().grow(1.0).min_w(0.0).self_stretch().fill(bg)
         .child(row().w(if split { 14.0 } else { 16.0 }).py(2.0).child(
@@ -792,12 +790,12 @@ fn code_line(
         .child(code.grow(1.0).min_w(0.0).self_stretch().py(2.0).pr(if split { 8.0 } else { 10.0 }))
 }
 
-fn build_unified_line_row(style: &CodeStyle, ln: &DiffLine) -> El {
+fn build_unified_line_row(style: &CodeStyle, file: &DiffFile, ln: &DiffLine) -> El {
     let theme = style.theme;
     row().w_full().min_h(21.0)
         .child(line_number(theme, ln.old_line, 34.0, 6.0))
         .child(line_number(theme, ln.new_line, 34.0, 6.0))
-        .child(code_line(style, ln, false, true))
+        .child(code_line(style, file, ln, false, true))
 }
 
 fn build_split_line_row(
@@ -813,7 +811,7 @@ fn build_split_line_row(
             let diff = diff.clone();
             base.child(line_number(theme, number, 34.0, 6.0))
                 .child(
-                    code_line(style, line, true, selectable)
+                    code_line(style, &diff.file, line, true, selectable)
                         .on_pointer_move_any(move |pointer, tx| {
                             let point = (pointer.window_x, pointer.window_y);
                             // Rune also reports a pointer move when a press releases.

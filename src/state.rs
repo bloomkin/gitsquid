@@ -42,21 +42,24 @@ pub enum DiffPanelMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileViewContent {
     text: String,
-    line_starts: Box<[usize]>,
+    line_starts: Box<[u32]>,
 }
 
 impl FileViewContent {
     fn new(text: String) -> Self {
         let base = text.as_ptr() as usize;
-        let line_starts = text.lines().map(|line| line.as_ptr() as usize - base).collect();
+        let line_starts = text
+            .lines()
+            .map(|line| (line.as_ptr() as usize - base) as u32)
+            .collect();
         Self { text, line_starts }
     }
 
     pub fn len(&self) -> usize { self.line_starts.len() }
 
     pub fn line(&self, index: usize) -> Option<&str> {
-        let start = *self.line_starts.get(index)?;
-        let end = self.line_starts.get(index + 1).copied().unwrap_or(self.text.len());
+        let start = *self.line_starts.get(index)? as usize;
+        let end = self.line_starts.get(index + 1).map_or(self.text.len(), |&offset| offset as usize);
         let line = &self.text[start..end];
         Some(match line.strip_suffix('\n') {
             Some(body) => body.strip_suffix('\r').unwrap_or(body),
@@ -2036,6 +2039,10 @@ impl AppState {
             return;
         }
         d.mode = mode;
+        match mode {
+            DiffPanelMode::Diff => d.file_content = None,
+            DiffPanelMode::File => d.diff = None,
+        }
         d.loading = true;
         self.diff_version += 1;
         self.reload_active_diff();

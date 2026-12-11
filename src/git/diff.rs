@@ -6,7 +6,7 @@ use super::{DiffTarget, git_read, git_read_prefix};
 
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 
-pub type WordRange = (usize, usize);
+pub type WordRange = (u32, u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffLineKind {
@@ -16,12 +16,13 @@ pub enum DiffLineKind {
     NoNewline,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DiffLine {
     pub kind: DiffLineKind,
     pub old_line: Option<u32>,
     pub new_line: Option<u32>,
-    pub text: String,
+    text_start: u32,
+    text_len: u32,
     pub word_range: Option<WordRange>,
 }
 
@@ -31,19 +32,70 @@ pub struct DiffHunk {
     pub lines: Vec<DiffLine>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatchHunkRef {
+    pub header: String,
+    pub hunk_idx: usize,
+    pub line_start: usize,
+    pub line_end: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DiffFile {
     pub path: String,
     pub old_path: String,
     pub file_headers: Vec<String>,
+    pub text: String,
     pub hunks: Vec<DiffHunk>,
-    pub split_patch_hunks: Option<Vec<DiffHunk>>,
+    pub split_patch_hunks: Option<Vec<PatchHunkRef>>,
     pub is_binary: bool,
 }
 
 impl DiffFile {
-    pub fn patch_hunks(&self) -> &[DiffHunk] {
-        self.split_patch_hunks.as_deref().unwrap_or(&self.hunks)
+    pub fn line_text(&self, line: &DiffLine) -> &str {
+        let start = line.text_start as usize;
+        let end = start + line.text_len as usize;
+        &self.text[start..end]
+    }
+
+    pub fn patch_hunk_count(&self) -> usize {
+        self.split_patch_hunks.as_ref().map_or(self.hunks.len(), Vec::len)
+    }
+
+    pub fn patch_hunk_header(&self, idx: usize) -> Option<&str> {
+        match &self.split_patch_hunks {
+            Some(refs) => refs.get(idx).map(|r| r.header.as_str()),
+            None => self.hunks.get(idx).map(|h| h.header.as_str()),
+        }
+    }
+
+    pub fn patch_hunk_lines(&self, idx: usize) -> Option<&[DiffLine]> {
+        match &self.split_patch_hunks {
+            Some(refs) => {
+                let r = refs.get(idx)?;
+                Some(&self.hunks[r.hunk_idx].lines[r.line_start..r.line_end])
+            }
+            None => self.hunks.get(idx).map(|h| h.lines.as_slice()),
+        }
+    }
+
+    fn push_line(
+        &mut self,
+        kind: DiffLineKind,
+        old_line: Option<u32>,
+        new_line: Option<u32>,
+        content: &str,
+    ) -> DiffLine {
+        let text_start = self.text.len() as u32;
+        self.text.push_str(content);
+        DiffLine {
+            kind,
+            old_line,
+            new_line,
+            text_start,
+            text_len: content.len() as u32,
+            word_range: None,
+        }
     }
 }
 
@@ -76,15 +128,85 @@ pub fn load_diff(
             .iter()
             .any(|header| header.starts_with("index "))
     {
-        let compact = load_diff_with_context(repo, target, ignore_ws, false)?;
-        // An external edit between the reads invalidates the hunk actions for this snapshot.
-        diff.split_patch_hunks = Some(if compact.file_headers == diff.file_headers {
-            compact.hunks
-        } else {
-            Vec::new()
-        });
+        diff.split_patch_hunks = Some(derive_compact_patch_hunks(&diff.text, &diff.hunks, 3));
     }
     Ok(diff)
+}
+
+fn format_hunk_range(start: u32, count: usize) -> String {
+    if count == 1 {
+        format!("{start}")
+    } else {
+        format!("{start},{count}")
+    }
+}
+
+fn derive_compact_patch_hunks(text: &str, hunks: &[DiffHunk], context: usize) -> Vec<PatchHunkRef> {
+    let mut out = Vec::new();
+    for (hunk_idx, hunk) in hunks.iter().enumerate() {
+        let lines = &hunk.lines;
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        let mut i = 0;
+        while i < lines.len() {
+            if lines[i].kind == DiffLineKind::Context {
+                i += 1;
+                continue;
+            }
+            let change_start = i;
+            while i < lines.len() && lines[i].kind != DiffLineKind::Context {
+                i += 1;
+            }
+            let start = change_start.saturating_sub(context);
+            let mut end = (i + context).min(lines.len());
+            if end < lines.len() && lines[end].kind == DiffLineKind::NoNewline {
+                end += 1;
+            }
+            if let Some(last) = ranges.last_mut()
+                && start <= last.1
+            {
+                last.1 = last.1.max(end);
+            } else {
+                ranges.push((start, end));
+            }
+        }
+        for (line_start, line_end) in ranges {
+            let slice = &lines[line_start..line_end];
+            let old_count = slice.iter().filter(|l| matches!(l.kind, DiffLineKind::Del | DiffLineKind::Context)).count();
+            let new_count = slice.iter().filter(|l| matches!(l.kind, DiffLineKind::Add | DiffLineKind::Context)).count();
+            let old_start = if old_count == 0 {
+                lines[..line_start].iter().rev().find_map(|l| l.old_line).unwrap_or(0)
+            } else {
+                slice.iter().find_map(|l| l.old_line).unwrap_or(1)
+            };
+            let new_start = if new_count == 0 {
+                lines[..line_start].iter().rev().find_map(|l| l.new_line).unwrap_or(0)
+            } else {
+                slice.iter().find_map(|l| l.new_line).unwrap_or(1)
+            };
+            let func_ctx = lines[..line_start].iter().rev().find_map(|line| {
+                if !matches!(line.kind, DiffLineKind::Context | DiffLineKind::Del) {
+                    return None;
+                }
+                let s = &text[line.text_start as usize..(line.text_start + line.text_len) as usize];
+                let first = s.as_bytes().first()?;
+                (first.is_ascii_alphabetic() || matches!(first, b'_' | b'$')).then(|| {
+                    let trimmed = s.trim_end();
+                    &trimmed[..trimmed.floor_char_boundary(80)]
+                })
+            });
+            let mut header = format!(
+                "@@ -{} +{} @@",
+                format_hunk_range(old_start, old_count),
+                format_hunk_range(new_start, new_count),
+            );
+            if let Some(ctx) = func_ctx {
+                header.push(' ');
+                header.push_str(ctx);
+            }
+            out.push(PatchHunkRef { header, hunk_idx, line_start, line_end });
+        }
+    }
+    out
 }
 
 fn load_diff_with_context(
@@ -160,13 +282,12 @@ fn synthetic_untracked_diff(abs_path: &Path, rel_path: &str) -> DiffFile {
         return diff;
     }
     let text = String::from_utf8_lossy(&bytes);
-    let lines: Vec<_> = text.lines().enumerate().map(|(index, line)| DiffLine {
-        kind: DiffLineKind::Add,
-        old_line: None,
-        new_line: Some((index + 1) as u32),
-        text: line.into(),
-        word_range: None,
-    }).collect();
+    diff.text.reserve(text.len());
+    let lines: Vec<_> = text
+        .lines()
+        .enumerate()
+        .map(|(index, line)| diff.push_line(DiffLineKind::Add, None, Some((index + 1) as u32), line))
+        .collect();
     diff.file_headers = vec![
         format!("diff --git a/{rel_path} b/{rel_path}"),
         "new file mode 100644".to_string(),
@@ -188,6 +309,7 @@ pub fn parse_unified_diff(raw: &str, fallback_path: &str) -> DiffFile {
     let mut file = DiffFile {
         path: fallback_path.to_string(),
         old_path: fallback_path.to_string(),
+        text: String::with_capacity(text.len()),
         ..Default::default()
     };
 
@@ -204,7 +326,7 @@ pub fn parse_unified_diff(raw: &str, fallback_path: &str) -> DiffFile {
             continue;
         }
 
-        let Some(hunk) = file.hunks.last_mut() else {
+        if file.hunks.is_empty() {
             if line.starts_with("Binary files ") || line == "GIT binary patch" {
                 file.is_binary = true;
             } else if let Some(p) = line.strip_prefix("--- a/") {
@@ -214,7 +336,7 @@ pub fn parse_unified_diff(raw: &str, fallback_path: &str) -> DiffFile {
             }
             file.file_headers.push(line.into());
             continue;
-        };
+        }
 
         use DiffLineKind::{Add, Context, Del, NoNewline};
         let (kind, content) = match line.as_bytes().first() {
@@ -227,11 +349,13 @@ pub fn parse_unified_diff(raw: &str, fallback_path: &str) -> DiffFile {
         let new_line = matches!(kind, Add | Context).then_some(new_ln);
         old_ln += u32::from(old_line.is_some());
         new_ln += u32::from(new_line.is_some());
-        hunk.lines.push(DiffLine { kind, old_line, new_line, text: content.into(), word_range: None });
+        let diff_line = file.push_line(kind, old_line, new_line, content);
+        file.hunks.last_mut().expect("non-empty hunks").lines.push(diff_line);
     }
 
+    let text_buf = &file.text;
     for hunk in &mut file.hunks {
-        annotate_word_diffs(&mut hunk.lines);
+        annotate_word_diffs(text_buf, &mut hunk.lines);
     }
 
     file
@@ -253,7 +377,7 @@ fn replacement_run(lines: &[DiffLine], start: usize) -> (usize, usize) {
     (adds, adds + count(adds, DiffLineKind::Add))
 }
 
-fn annotate_word_diffs(lines: &mut [DiffLine]) {
+fn annotate_word_diffs(text_buf: &str, lines: &mut [DiffLine]) {
     let mut row = 0;
     while row < lines.len() {
         if lines[row].kind != DiffLineKind::Del {
@@ -262,7 +386,9 @@ fn annotate_word_diffs(lines: &mut [DiffLine]) {
         }
         let (adds, end) = replacement_run(lines, row);
         for (old, new) in (row..adds).zip(adds..end) {
-            let (removed, added) = word_diff_ranges(&lines[old].text, &lines[new].text);
+            let old_text = &text_buf[lines[old].text_start as usize..(lines[old].text_start + lines[old].text_len) as usize];
+            let new_text = &text_buf[lines[new].text_start as usize..(lines[new].text_start + lines[new].text_len) as usize];
+            let (removed, added) = word_diff_ranges(old_text, new_text);
             lines[old].word_range = removed;
             lines[new].word_range = added;
         }
@@ -303,7 +429,10 @@ fn word_diff_ranges(a: &str, b: &str) -> (Option<WordRange>, Option<WordRange>) 
     if !a[..prefix].chars().chain(a[a_end..].chars()).any(char::is_alphanumeric) {
         return (None, None);
     }
-    ((prefix < a_end).then_some((prefix, a_end)), (prefix < b_end).then_some((prefix, b_end)))
+    (
+        (prefix < a_end).then_some((prefix as u32, a_end as u32)),
+        (prefix < b_end).then_some((prefix as u32, b_end as u32)),
+    )
 }
 
 pub fn for_each_split_row(hunk: &DiffHunk, mut push: impl FnMut(SplitRow)) {
@@ -343,7 +472,8 @@ pub fn for_each_split_row(hunk: &DiffHunk, mut push: impl FnMut(SplitRow)) {
 }
 
 pub fn build_hunk_patch(file: &DiffFile, hunk_idx: usize) -> Option<String> {
-    let hunk = file.patch_hunks().get(hunk_idx)?;
+    let header = file.patch_hunk_header(hunk_idx)?;
+    let lines = file.patch_hunk_lines(hunk_idx)?;
     let mut patch = String::new();
     if file.file_headers.is_empty() {
         patch.push_str(&format!("diff --git a/{} b/{}\n", file.old_path, file.path));
@@ -355,16 +485,16 @@ pub fn build_hunk_patch(file: &DiffFile, hunk_idx: usize) -> Option<String> {
             patch.push('\n');
         }
     }
-    patch.push_str(&hunk.header);
+    patch.push_str(header);
     patch.push('\n');
-    for line in &hunk.lines {
+    for line in lines {
         match line.kind {
             DiffLineKind::Context => patch.push(' '),
             DiffLineKind::Add => patch.push('+'),
             DiffLineKind::Del => patch.push('-'),
             DiffLineKind::NoNewline => {}
         }
-        patch.push_str(&line.text);
+        patch.push_str(file.line_text(line));
         patch.push('\n');
     }
     Some(patch)

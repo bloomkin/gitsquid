@@ -564,7 +564,7 @@ fn shift_selected_commits_show_the_net_diff_and_squash_from_any_selected_row() {
     let diff = git::diff::load_diff(repo.path(), &panel.target, false, config::DiffViewMode::Unified).unwrap();
     assert_eq!(diff.old_path, "before");
     assert!(diff.hunks.iter().flat_map(|hunk| &hunk.lines).any(|line| {
-        line.kind == git::diff::DiffLineKind::Add && line.text == "updated first line"
+        line.kind == git::diff::DiffLineKind::Add && diff.line_text(line) == "updated first line"
     }));
 
     press(&mut rt, Key::Left);
