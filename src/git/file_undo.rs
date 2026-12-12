@@ -85,10 +85,17 @@ pub(super) struct RepositoryState {
 impl RepositoryState {
     pub(super) fn capture(repo: &str, paths: &BTreeSet<String>) -> Result<Self, String> {
         let index = IndexTransaction::begin(repo)?;
+        Self::capture_with_index(&index, paths)
+    }
+
+    pub(super) fn capture_with_index(
+        index: &IndexTransaction<'_>,
+        paths: &BTreeSet<String>,
+    ) -> Result<Self, String> {
         Ok(Self {
-            head: Head::read(repo)?,
+            head: Head::read(index.repo)?,
             index: index.entries()?,
-            files: capture_files(&worktree_root(repo)?, paths)?,
+            files: capture_files(&worktree_root(index.repo)?, paths)?,
         })
     }
 

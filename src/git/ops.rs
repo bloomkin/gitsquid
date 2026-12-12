@@ -852,6 +852,68 @@ mod tests {
     }
 
     #[test]
+    fn divergent_stash_history_restores_renamed_files_and_preserves_local_changes() {
+        let repo = TestRepo::with_author();
+        let root = Path::new(repo.path());
+        std::fs::create_dir(root.join("original")).unwrap();
+        let original = "first\nsecond\nthird\nfourth\nfifth\n";
+        std::fs::write(root.join("original/file"), original).unwrap();
+        std::fs::write(root.join("local"), "base").unwrap();
+        repo.git(&["add", "."]);
+        repo.git(&["commit", "-m", "root"]);
+        let stashed = original.replace("second", "stashed");
+        std::fs::write(root.join("original/file"), stashed).unwrap();
+        std::fs::write(root.join("added"), "stashed staged").unwrap();
+        repo.git(&["add", "added"]);
+        std::fs::write(root.join("untracked"), "stashed untracked").unwrap();
+        repo.git(&["stash", "push", "-u"]);
+        let sha = repo.oid("stash@{0}");
+
+        repo.git(&["mv", "original", "renamed"]);
+        repo.git(&["commit", "-m", "rename directory"]);
+        let upstream = original.replace("fifth", "upstream");
+        let renamed = root.join("renamed/file");
+        std::fs::write(&renamed, &upstream).unwrap();
+        repo.git(&["add", "renamed/file"]);
+        std::fs::write(root.join("local"), "staged").unwrap();
+        repo.git(&["add", "local"]);
+        std::fs::write(root.join("local"), "unstaged").unwrap();
+        let before_status = repo.git(&["status", "--porcelain"]);
+        let merged = upstream.replace("second", "stashed");
+
+        for pop in [false, true] {
+            let selector = "stash@{0}".into();
+            let request = if pop {
+                GitOpRequest::StashPop { selector, sha: sha.clone() }
+            } else {
+                GitOpRequest::StashApply { selector, sha: sha.clone() }
+            };
+            let outcome = repo.run(request);
+            assert_eq!(outcome.undo_notice, None);
+            let undo = outcome.undo.unwrap();
+            assert_eq!(std::fs::read_to_string(&renamed).unwrap(), merged);
+            assert_eq!(repo.git(&["show", ":added"]), "stashed staged");
+            assert_eq!(repo.git(&["stash", "list"]).is_empty(), pop);
+
+            repo.run(GitOpRequest::Undo(undo.clone()));
+            assert_eq!(std::fs::read_to_string(&renamed).unwrap(), upstream);
+            assert!(!root.join("added").exists());
+            assert!(!root.join("untracked").exists());
+            assert_eq!(repo.oid("stash@{0}"), sha);
+            assert_eq!(repo.git(&["status", "--porcelain"]), before_status);
+            assert_eq!(repo.git(&["show", ":local"]), "staged");
+            assert_eq!(std::fs::read_to_string(root.join("local")).unwrap(), "unstaged");
+
+            repo.run(GitOpRequest::Redo(undo.clone()));
+            assert_eq!(std::fs::read_to_string(&renamed).unwrap(), merged);
+            assert_eq!(repo.git(&["show", ":added"]), "stashed staged");
+            assert_eq!(std::fs::read_to_string(root.join("untracked")).unwrap(), "stashed untracked");
+            assert_eq!(repo.git(&["stash", "list"]).is_empty(), pop);
+            repo.run(GitOpRequest::Undo(undo));
+        }
+    }
+
+    #[test]
     fn inactive_pull_updates_only_the_selected_branch_and_supports_undo() {
         let local = TestRepo::with_author();
         let server = TestRepo::with_author();

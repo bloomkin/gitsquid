@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 
-use super::file_undo::{FileAction, RepositoryState};
+use super::file_undo::{FileAction, IndexTransaction, RepositoryState};
 use super::{UndoAction, git_command, git_read, git_result, git_write, ops::OpOutcome, take_fields};
 
 const TOP: &str = "stash@{0}";
@@ -148,11 +148,13 @@ pub(super) fn save(repo: &str, message: &str, include_untracked: bool) -> Result
 
 pub(super) fn apply(repo: &str, selector: &str, sha: &str, pop: bool) -> Result<OpOutcome, String> {
     entry_message(repo, selector, sha)?;
-    let before = apply_paths(repo, sha).and_then(|paths| {
+    let before = (|| {
         let stash = pop.then(|| SavedStash::capture(repo, selector, sha)).transpose()?;
-        let files = RepositoryState::capture(repo, &paths)?;
+        let index = IndexTransaction::begin(repo)?;
+        let paths = apply_paths(repo, sha, &index)?;
+        let files = RepositoryState::capture_with_index(&index, &paths)?;
         Ok((paths, files, stash))
-    });
+    })();
     if pop {
         entry_message(repo, selector, sha)?;
         git_write(repo, &["stash", "pop", selector])?;
@@ -219,29 +221,77 @@ fn save_paths(repo: &str, include_untracked: bool) -> Result<BTreeSet<String>, S
     Ok(paths)
 }
 
-fn apply_paths(repo: &str, sha: &str) -> Result<BTreeSet<String>, String> {
-    let head_tree = git_read(repo, &["rev-parse", "HEAD^{tree}"])?;
-    let base_tree = format!("{sha}^1^{{tree}}");
-    let index_matches_head = git_read(repo, &[
-        "diff", "--cached", "--quiet", "--ignore-submodules=none", "HEAD", "--",
-    ]).is_ok();
-    if !index_matches_head || head_tree != git_read(repo, &["rev-parse", &base_tree])? {
-        // A three-way application can affect paths outside the stash, for example after a rename.
-        return Err("The stash base must match HEAD and the index.".into());
+fn apply_paths(
+    repo: &str,
+    sha: &str,
+    index: &IndexTransaction<'_>,
+) -> Result<BTreeSet<String>, String> {
+    let base = format!("{sha}^1");
+    let base_tree = git_read(repo, &["rev-parse", &format!("{base}^{{tree}}")])?;
+    let current_tree = index.run(&["write-tree"], None)?;
+    if current_tree == base_tree {
+        return stash_paths(repo, sha);
     }
-    stash_paths(repo, sha)
+
+    // A preview must not invoke a configured merge driver before the real stash operation.
+    if git_read(repo, &["config", "--name-only", "--get-regexp", r"^merge\..*\.driver$"]).is_ok() {
+        return Err("Three-way stash undo is unavailable with custom merge drivers.".into());
+    }
+
+    // Stash merges against the current index tree. The merged tree reveals
+    // destinations that don't appear in the stash, for example after a rename.
+    let diff_algorithm = git_read(repo, &["config", "--get", "diff.algorithm"]).ok();
+    let current = current_tree.trim_end();
+    let mut paths = BTreeSet::new();
+    let base = base_tree.trim_end();
+    merge_paths(repo, base, current, sha, diff_algorithm.as_deref(), &mut paths)?;
+    if git_read(repo, &["config", "--type=bool", "--get", "stash.index"])
+        .is_ok_and(|value| value.trim_end() == "true")
+    {
+        merge_paths(
+            repo, base, current, &format!("{sha}^2"), diff_algorithm.as_deref(), &mut paths,
+        )?;
+    }
+    untracked_paths(repo, sha, &mut paths)?;
+    Ok(paths)
+}
+
+fn merge_paths(
+    repo: &str,
+    base: &str,
+    current: &str,
+    stashed: &str,
+    diff_algorithm: Option<&str>,
+    paths: &mut BTreeSet<String>,
+) -> Result<(), String> {
+    let strategy = diff_algorithm
+        .map(|algorithm| format!("-Xdiff-algorithm={}", algorithm.trim_end()));
+    let mut args = vec!["merge-tree", "--write-tree", "--no-messages", "--merge-base", base];
+    args.extend(strategy.as_deref());
+    args.extend([current, stashed]);
+    let merged = git_read(repo, &args)
+        .map_err(|error| format!("Could not preview the three-way stash merge. {error}"))?;
+    changed_paths(repo, &[
+        "diff-tree", "-r", "--name-only", "--no-renames", "--ignore-submodules=none",
+        "-z", current, merged.trim_end(), "--",
+    ], paths)
 }
 
 fn stash_paths(repo: &str, sha: &str) -> Result<BTreeSet<String>, String> {
     let base = format!("{sha}^1");
     let index = format!("{sha}^2");
-    let untracked = format!("{sha}^3");
     let mut paths = BTreeSet::new();
     for target in [sha, &index] {
         changed_paths(repo, &["diff-tree", "-r", "--name-only", "--no-renames", "-z", &base, target, "--"], &mut paths)?;
     }
-    if git_read(repo, &["rev-parse", "--verify", "-q", &untracked]).is_ok() {
-        changed_paths(repo, &["ls-tree", "-r", "--name-only", "-z", &untracked], &mut paths)?;
-    }
+    untracked_paths(repo, sha, &mut paths)?;
     Ok(paths)
+}
+
+fn untracked_paths(repo: &str, sha: &str, paths: &mut BTreeSet<String>) -> Result<(), String> {
+    let untracked = format!("{sha}^3");
+    if git_read(repo, &["rev-parse", "--verify", "-q", &untracked]).is_ok() {
+        changed_paths(repo, &["ls-tree", "-r", "--name-only", "-z", &untracked], paths)?;
+    }
+    Ok(())
 }
