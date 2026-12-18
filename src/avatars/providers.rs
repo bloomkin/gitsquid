@@ -320,25 +320,14 @@ pub fn remove_token(host: &str) -> Result<(), String> {
 }
 
 #[derive(Deserialize)]
-struct GitHubCommit {
+struct ProviderCommit {
     sha: String,
-    author: Option<GitHubAuthor>,
+    author: Option<ProviderAuthor>,
 }
 
 #[derive(Deserialize)]
-struct GitHubAuthor {
-    avatar_url: String,
-}
-
-#[derive(Deserialize)]
-struct GitLabCommit {
-    sha: String,
-    author: Option<GitLabAuthor>,
-}
-
-#[derive(Deserialize)]
-struct GitLabAuthor {
-    #[serde(rename = "avatarUrl")]
+struct ProviderAuthor {
+    #[serde(alias = "avatarUrl")]
     avatar_url: Option<String>,
 }
 
@@ -400,12 +389,13 @@ fn avatar_links(agent: &Agent, lookup: &Lookup, current: impl Fn() -> bool) -> V
             if let Some(tip) = tip {
                 url.query_pairs_mut().append_pair("sha", tip);
             }
-            let commits = fetch::<Vec<GitHubCommit>>(agent, url.as_str(), token, None, &current);
+            let commits = fetch::<Vec<ProviderCommit>>(agent, url.as_str(), token, None, &current);
             commits
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|commit| {
-                    Some((commit.sha, avatar_url(GITHUB, &commit.author?.avatar_url)?))
+                    let url = commit.author?.avatar_url?;
+                    Some((commit.sha, avatar_url(GITHUB, &url)?))
                 })
                 .collect()
         }
@@ -428,7 +418,7 @@ fn avatar_links(agent: &Agent, lookup: &Lookup, current: impl Fn() -> bool) -> V
                     let Some(value) = repository.get(&format!("c{index}")) else {
                         continue;
                     };
-                    let Ok(commit) = GitLabCommit::deserialize(value) else {
+                    let Ok(commit) = ProviderCommit::deserialize(value) else {
                         continue;
                     };
                     if commit.sha == *expected
@@ -487,10 +477,7 @@ pub(super) fn load_cached(
                         fresh: fresh && !job.force_refresh,
                     },
                 );
-                images.push((email.clone(), image));
-                if images.len() >= 8 {
-                    publish(std::mem::take(&mut images));
-                }
+                super::push_avatar_batch(&mut images, email, image, &mut publish);
             }
         }
     }
@@ -557,6 +544,7 @@ impl Resolver {
             let (_, links) = &self.cache[lookup];
             let index = image_dir.as_deref().map(|dir| lookup.index_dir(dir));
             let mut ready = Vec::new();
+            let mut publish = |batch| job.publish(handle, batch);
             for (sha, url) in links {
                 if !job.current() {
                     break;
@@ -585,12 +573,9 @@ impl Resolver {
                         fresh: true,
                     },
                 );
-                ready.push((email.clone(), image));
-                if ready.len() >= 8 {
-                    job.publish(handle, std::mem::take(&mut ready));
-                }
+                super::push_avatar_batch(&mut ready, email, image, &mut publish);
             }
-            job.publish(handle, ready);
+            publish(ready);
         }
     }
 }

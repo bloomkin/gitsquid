@@ -1,7 +1,7 @@
 use rune::{Color, Cursor, El, Key, Phase, ScrollSpec, Transition, col, row};
 use rune_kit::{ScrollBar, TextArea, TextInput};
 
-use crate::config::default_commit_message_height;
+use crate::config::DEFAULT_COMMIT_MESSAGE_HEIGHT;
 use crate::git::Commit;
 use crate::state::{ActiveDivider, AppState, CommitMessageEdit};
 use crate::ui::divider_drag;
@@ -125,7 +125,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme, commit: &Commit) -> El 
             }
         }))
         .on_double_press(|s: &mut AppState| {
-            s.config.settings.commit_message_height = default_commit_message_height();
+            s.config.settings.commit_message_height = DEFAULT_COMMIT_MESSAGE_HEIGHT;
             s.save_config();
         })
         .child(row().size(82.0, 4.0).radius(2.0).fill(if active {

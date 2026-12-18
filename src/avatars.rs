@@ -140,7 +140,6 @@ fn download_image(url: &str) -> Option<Vec<u8>> {
     looks_like_image(&bytes).then_some(bytes)
 }
 
-#[derive(PartialEq, Eq)]
 struct AvatarRequest {
     repo: String,
     revision: u64,
@@ -218,7 +217,6 @@ impl AvatarRequest {
     }
 }
 
-#[derive(Clone)]
 struct AvatarJob {
     request: Arc<AvatarRequest>,
     cancelled: Arc<AtomicBool>,
@@ -369,14 +367,26 @@ fn spawn_avatar_workers(
     disk_tx
 }
 
+fn push_avatar_batch(
+    ready: &mut Vec<(String, Image)>,
+    email: &str,
+    image: Image,
+    publish: &mut impl FnMut(Vec<(String, Image)>),
+) {
+    ready.push((email.to_owned(), image));
+    if ready.len() >= 8 {
+        publish(std::mem::take(ready));
+    }
+}
+
 fn load_cached_avatars(
     dir: &Path,
     image_cache: &ImageCache,
     handle: &AppHandle<AppState>,
     job: &AvatarJob,
 ) -> AvatarHits {
-    let providers =
-        providers::load_cached(dir, image_cache, job, |batch| job.publish(handle, batch));
+    let mut publish = |batch| job.publish(handle, batch);
+    let providers = providers::load_cached(dir, image_cache, job, &mut publish);
     let mut fresh_gravatars = HashSet::new();
     let mut ready = Vec::new();
     for email in job
@@ -394,13 +404,10 @@ fn load_cached_avatars(
             if fresh {
                 fresh_gravatars.insert(email.clone());
             }
-            ready.push((email.clone(), image));
-            if ready.len() >= 8 {
-                job.publish(handle, std::mem::take(&mut ready));
-            }
+            push_avatar_batch(&mut ready, email, image, &mut publish);
         }
     }
-    job.publish(handle, ready);
+    publish(ready);
     AvatarHits {
         providers,
         fresh_gravatars,

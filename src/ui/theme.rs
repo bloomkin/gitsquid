@@ -137,8 +137,8 @@ struct PatchColors {
 
 impl Theme {
     pub fn get(id: ThemeId) -> &'static Self {
-        static THEMES: [OnceLock<Theme>; ThemeId::ALL.len()] =
-            [const { OnceLock::new() }; ThemeId::ALL.len()];
+        static THEMES: [OnceLock<Theme>; ThemeId::DISPLAY_ORDER.len()] =
+            [const { OnceLock::new() }; ThemeId::DISPLAY_ORDER.len()];
         THEMES[id.index()].get_or_init(|| Theme::new(id))
     }
 

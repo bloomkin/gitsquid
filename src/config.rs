@@ -84,9 +84,7 @@ pub struct AppSettings {
     pub commit_message_height: f32,
 }
 
-pub fn default_commit_message_height() -> f32 {
-    156.0
-}
+pub const DEFAULT_COMMIT_MESSAGE_HEIGHT: f32 = 156.0;
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -98,7 +96,7 @@ impl Default for AppSettings {
             font_size: 13.0,
             word_wrap_diff: false,
             ignore_whitespace: false,
-            commit_message_height: default_commit_message_height(),
+            commit_message_height: DEFAULT_COMMIT_MESSAGE_HEIGHT,
         }
     }
 }
@@ -153,21 +151,7 @@ pub enum ThemeId {
 }
 
 impl ThemeId {
-    pub const ALL: [Self; 11] = [
-        Self::Dracula,
-        Self::CatppuccinLatte,
-        Self::CatppuccinFrappe,
-        Self::CatppuccinMacchiato,
-        Self::CatppuccinMocha,
-        Self::GitSquid,
-        Self::AbyssalInk,
-        Self::CarbonStudio,
-        Self::DraftingPaper,
-        Self::InkBloomDark,
-        Self::InkBloomLight,
-    ];
-
-    pub const DISPLAY_ORDER: [Self; Self::ALL.len()] = [
+    pub const DISPLAY_ORDER: [Self; 11] = [
         Self::GitSquid,
         Self::InkBloomDark,
         Self::InkBloomLight,
@@ -482,7 +466,7 @@ impl AppConfig {
         self.repo_profiles.retain(|_, pid| pid != profile_id);
     }
 
-    pub fn slug_id(base: &str, used: &[&str]) -> String {
+    fn slug_id(base: &str, count: usize, is_used: impl Fn(&str) -> bool) -> String {
         let clean: String = base
             .trim()
             .to_lowercase()
@@ -491,26 +475,20 @@ impl AppConfig {
             .collect();
         let clean = clean.trim_matches('-');
         let root = if clean.is_empty() { "item" } else { clean };
-        if !used.contains(&root) {
+        if !is_used(root) {
             return root.to_string();
         }
         for i in 2..1000 {
             let candidate = format!("{root}-{i}");
-            if !used.contains(&candidate.as_str()) {
+            if !is_used(&candidate) {
                 return candidate;
             }
         }
-        format!("{root}-{}", used.len() + 1)
+        format!("{root}-{}", count + 1)
     }
 
     pub fn next_profile_id(&self, name: &str) -> String {
-        let used: Vec<&str> = self.profiles.iter().map(|p| p.id.as_str()).collect();
-        Self::slug_id(name, &used)
-    }
-
-    pub fn next_group_id(&self, name: &str) -> String {
-        let used: Vec<&str> = self.groups.iter().map(|g| g.id.as_str()).collect();
-        Self::slug_id(name, &used)
+        Self::slug_id(name, self.profiles.len(), |id| self.profiles.iter().any(|p| p.id == id))
     }
 
     pub fn active_group(&self) -> &RepoGroup {
@@ -547,13 +525,7 @@ impl AppConfig {
 
     pub fn close_repo_in_active_group(&mut self, idx: usize) {
         let g = self.active_group_mut();
-        if idx < g.repos.len() {
-            g.repos.remove(idx);
-            if idx < g.active_repo {
-                g.active_repo -= 1;
-            }
-            g.active_repo = g.active_repo.min(g.repos.len().saturating_sub(1));
-        }
+        remove_list_item(&mut g.repos, &mut g.active_repo, idx);
     }
 
     pub fn move_repo_in_active_group(&mut self, from: usize, to: usize) -> bool {
@@ -573,7 +545,7 @@ impl AppConfig {
     }
 
     pub fn add_group(&mut self, name: String) -> usize {
-        let id = self.next_group_id(&name);
+        let id = Self::slug_id(&name, self.groups.len(), |id| self.groups.iter().any(|g| g.id == id));
         self.groups.push(RepoGroup::new(id, name));
         self.active_group = self.groups.len() - 1;
         self.active_group
@@ -592,15 +564,20 @@ impl AppConfig {
             return;
         }
         let removed_active = idx == self.active_group;
-        self.groups.remove(idx);
-        if self.active_group >= self.groups.len() {
-            self.active_group = self.groups.len() - 1;
-        } else if idx < self.active_group {
-            self.active_group -= 1;
-        }
+        remove_list_item(&mut self.groups, &mut self.active_group, idx);
         if removed_active {
             self.canonicalize_active_group();
         }
+    }
+}
+
+fn remove_list_item<T>(items: &mut Vec<T>, active: &mut usize, idx: usize) {
+    if idx < items.len() {
+        items.remove(idx);
+        if idx < *active {
+            *active -= 1;
+        }
+        *active = (*active).min(items.len().saturating_sub(1));
     }
 }
 
