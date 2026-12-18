@@ -51,11 +51,16 @@ pub struct DiffFile {
     pub is_binary: bool,
 }
 
+impl DiffLine {
+    fn text<'a>(&self, buf: &'a str) -> &'a str {
+        let start = self.text_start as usize;
+        &buf[start..start + self.text_len as usize]
+    }
+}
+
 impl DiffFile {
     pub fn line_text(&self, line: &DiffLine) -> &str {
-        let start = line.text_start as usize;
-        let end = start + line.text_len as usize;
-        &self.text[start..end]
+        line.text(&self.text)
     }
 
     pub fn patch_hunk_count(&self) -> usize {
@@ -173,21 +178,20 @@ fn derive_compact_patch_hunks(text: &str, hunks: &[DiffHunk], context: usize) ->
             let slice = &lines[line_start..line_end];
             let old_count = slice.iter().filter(|l| matches!(l.kind, DiffLineKind::Del | DiffLineKind::Context)).count();
             let new_count = slice.iter().filter(|l| matches!(l.kind, DiffLineKind::Add | DiffLineKind::Context)).count();
-            let old_start = if old_count == 0 {
-                lines[..line_start].iter().rev().find_map(|l| l.old_line).unwrap_or(0)
-            } else {
-                slice.iter().find_map(|l| l.old_line).unwrap_or(1)
+            let hunk_start = |count: usize, get: fn(&DiffLine) -> Option<u32>| {
+                if count == 0 {
+                    lines[..line_start].iter().rev().find_map(get).unwrap_or(0)
+                } else {
+                    slice.iter().find_map(get).unwrap_or(1)
+                }
             };
-            let new_start = if new_count == 0 {
-                lines[..line_start].iter().rev().find_map(|l| l.new_line).unwrap_or(0)
-            } else {
-                slice.iter().find_map(|l| l.new_line).unwrap_or(1)
-            };
+            let old_start = hunk_start(old_count, |l| l.old_line);
+            let new_start = hunk_start(new_count, |l| l.new_line);
             let func_ctx = lines[..line_start].iter().rev().find_map(|line| {
                 if !matches!(line.kind, DiffLineKind::Context | DiffLineKind::Del) {
                     return None;
                 }
-                let s = &text[line.text_start as usize..(line.text_start + line.text_len) as usize];
+                let s = line.text(text);
                 let first = s.as_bytes().first()?;
                 (first.is_ascii_alphabetic() || matches!(first, b'_' | b'$')).then(|| {
                     let trimmed = s.trim_end();
@@ -386,9 +390,7 @@ fn annotate_word_diffs(text_buf: &str, lines: &mut [DiffLine]) {
         }
         let (adds, end) = replacement_run(lines, row);
         for (old, new) in (row..adds).zip(adds..end) {
-            let old_text = &text_buf[lines[old].text_start as usize..(lines[old].text_start + lines[old].text_len) as usize];
-            let new_text = &text_buf[lines[new].text_start as usize..(lines[new].text_start + lines[new].text_len) as usize];
-            let (removed, added) = word_diff_ranges(old_text, new_text);
+            let (removed, added) = word_diff_ranges(lines[old].text(text_buf), lines[new].text(text_buf));
             lines[old].word_range = removed;
             lines[new].word_range = added;
         }

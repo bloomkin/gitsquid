@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::Arc;
 
 use super::ops::OpOutcome;
-use super::{UndoAction, git_command, git_read, git_result, git_write, git_write_stdin_env};
+use super::{
+    Change, UndoAction, git_command, git_read, git_result, git_stream, git_write,
+    git_write_stdin_env,
+};
 
 mod worktree;
 use worktree::{
@@ -16,12 +18,6 @@ use worktree::{
 const MAX_PATHS: usize = 4096;
 
 type Index = BTreeMap<Vec<u8>, IndexEntry>;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Change<T> {
-    before: T,
-    after: T,
-}
 
 #[derive(Clone, PartialEq, Eq)]
 struct IndexEntry {
@@ -232,16 +228,6 @@ impl FileAction {
     }
 }
 
-impl<T> Change<T> {
-    fn direction(&self, redo: bool) -> (&T, &T) {
-        if redo {
-            (&self.before, &self.after)
-        } else {
-            (&self.after, &self.before)
-        }
-    }
-}
-
 fn write_index_entry(output: &mut Vec<u8>, stage: &[u8], path: &[u8]) {
     output.extend(stage);
     output.push(b'\t');
@@ -339,30 +325,8 @@ impl<'a> IndexTransaction<'a> {
         if let Some(paths) = paths {
             cmd.arg("--").args(paths);
         }
-        let mut child = cmd
-            .envs(self.env()?)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let stdout = child.stdout.take().expect("piped git stdout");
-        let mut stderr = child.stderr.take().expect("piped git stderr");
-        std::thread::scope(|scope| {
-            let err_reader = scope.spawn(move || {
-                let mut err = Vec::new();
-                let _ = stderr.by_ref().take(8192).read_to_end(&mut err);
-                let _ = io::copy(&mut stderr, &mut io::sink());
-                err
-            });
-            let parsed = parse_index(&mut BufReader::new(stdout));
-            let status = child.wait().map_err(|e| e.to_string())?;
-            let err = err_reader.join().expect("read git stderr");
-            if !status.success() {
-                return Err(super::git_error(&[], &err));
-            }
-            parsed
-        })
+        cmd.envs(self.env()?);
+        git_stream(cmd, None, |reader| parse_index(reader))
     }
 
     pub(super) fn publish_locked(&self) -> Result<(), String> {
@@ -476,10 +440,54 @@ fn recorded(action: Result<Option<Arc<FileAction>>, String>) -> OpOutcome {
     OpOutcome::recorded(action.map(|action| action.map(UndoAction::Files)))
 }
 
+fn finish_index_only(
+    mut transaction: IndexTransaction,
+    root: &Path,
+    head: &Head,
+    before: Result<Index, String>,
+    scope: Option<&[&str]>,
+) -> Result<OpOutcome, String> {
+    let result = before.and_then(|before| {
+        FileAction::new(
+            head.clone(),
+            &before,
+            &transaction.entries_for(scope)?,
+            Files::new(),
+            Files::new(),
+        )
+    });
+    transaction.finish(root, head, &BTreeMap::new(), true, true)?;
+    Ok(recorded(result))
+}
+
+fn finish_or_fallback(
+    mut transaction: IndexTransaction,
+    root: &Path,
+    repo: &str,
+    head: &Head,
+    plan: Result<Option<Arc<FileAction>>, String>,
+    fallback: impl FnOnce() -> Result<(), String>,
+) -> Result<OpOutcome, String> {
+    match plan {
+        Ok(action) => {
+            if let Some(action) = &action {
+                transaction.finish(root, head, &action.files, true, !action.index.is_empty())?;
+            }
+            Ok(recorded(Ok(action)))
+        }
+        Err(reason) => {
+            head.verify(repo)?;
+            drop(transaction);
+            fallback()?;
+            Ok(recorded(Err(reason)))
+        }
+    }
+}
+
 pub(super) fn stage(repo: &str, path: Option<&str>, stage: bool) -> Result<OpOutcome, String> {
     let root = worktree_root(repo)?;
     let repo = root.to_str().ok_or("The worktree path is not UTF-8.")?;
-    let mut transaction = IndexTransaction::begin(repo)?;
+    let transaction = IndexTransaction::begin(repo)?;
     let head = Head::read(repo)?;
     let scope = path.as_ref().map(std::slice::from_ref);
     let before = transaction.entries_for(scope);
@@ -497,17 +505,7 @@ pub(super) fn stage(repo: &str, path: Option<&str>, stage: bool) -> Result<OpOut
         args.extend(["--", "."]);
     }
     transaction.run(&args, None)?;
-    let result = before.and_then(|before| {
-        FileAction::new(
-            head.clone(),
-            &before,
-            &transaction.entries_for(scope)?,
-            Files::new(),
-            Files::new(),
-        )
-    });
-    transaction.finish(Path::new(repo), &head, &BTreeMap::new(), true, true)?;
-    Ok(recorded(result))
+    finish_index_only(transaction, &root, &head, before, scope)
 }
 
 pub(super) fn patch(
@@ -525,22 +523,12 @@ pub(super) fn patch(
     if reverse {
         args.push("--reverse");
     }
-    let mut transaction = IndexTransaction::begin(repo)?;
+    let transaction = IndexTransaction::begin(repo)?;
     let head = Head::read(repo)?;
     if cached {
         let before = transaction.entries();
         transaction.run(&args, Some(patch.as_bytes()))?;
-        let result = before.and_then(|before| {
-            FileAction::new(
-                head.clone(),
-                &before,
-                &transaction.entries()?,
-                Files::new(),
-                Files::new(),
-            )
-        });
-        transaction.finish(Path::new(repo), &head, &BTreeMap::new(), true, true)?;
-        return Ok(recorded(result));
+        return finish_index_only(transaction, &root, &head, before, None);
     }
 
     let plan = (|| {
@@ -594,27 +582,16 @@ pub(super) fn patch(
         FileAction::new(head.clone(), &Index::new(), &Index::new(), before, after)
     })();
 
-    match plan {
-        Ok(action) => {
-            if let Some(action) = &action {
-                transaction.finish(&root, &head, &action.files, true, false)?;
-            }
-            Ok(recorded(Ok(action)))
-        }
-        Err(reason) => {
-            head.verify(repo)?;
-            drop(transaction);
-            super::git_write_stdin(repo, &args, patch.as_bytes())?;
-            Ok(recorded(Err(reason)))
-        }
-    }
+    finish_or_fallback(transaction, &root, repo, &head, plan, || {
+        super::git_write_stdin(repo, &args, patch.as_bytes()).map(|_| ())
+    })
 }
 
 pub(super) fn discard_file(repo: &str, path: &str, untracked: bool) -> Result<OpOutcome, String> {
     literal_path(path)?;
     let root = worktree_root(repo)?;
     let repo = root.to_str().ok_or("The worktree path is not UTF-8.")?;
-    let mut transaction = IndexTransaction::begin(repo)?;
+    let transaction = IndexTransaction::begin(repo)?;
     let head = Head::read(repo)?;
     let paths = BTreeSet::from([path.to_owned()]);
     let plan = (|| {
@@ -627,31 +604,21 @@ pub(super) fn discard_file(repo: &str, path: &str, untracked: bool) -> Result<Op
         };
         FileAction::new(head.clone(), &Index::new(), &Index::new(), before, after)
     })();
-    match plan {
-        Ok(action) => {
-            if let Some(action) = &action {
-                transaction.finish(&root, &head, &action.files, true, false)?;
+    finish_or_fallback(transaction, &root, repo, &head, plan, || {
+        if untracked {
+            let real_path = file_path(&root, path)?;
+            match fs::symlink_metadata(&real_path) {
+                Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&real_path),
+                Ok(_) => fs::remove_file(&real_path),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
             }
-            Ok(recorded(Ok(action)))
+            .map_err(|e| format!("Could not discard {path}: {e}"))?;
+        } else {
+            git_write(repo, &["--literal-pathspecs", "checkout", "--", path])?;
         }
-        Err(reason) => {
-            head.verify(repo)?;
-            drop(transaction);
-            if untracked {
-                let real_path = file_path(&root, path)?;
-                match fs::symlink_metadata(&real_path) {
-                    Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&real_path),
-                    Ok(_) => fs::remove_file(&real_path),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-                    Err(e) => Err(e),
-                }
-                .map_err(|e| format!("Could not discard {path}: {e}"))?;
-            } else {
-                git_write(repo, &["--literal-pathspecs", "checkout", "--", path])?;
-            }
-            Ok(recorded(Err(reason)))
-        }
-    }
+        Ok(())
+    })
 }
 
 fn checkout_images(
@@ -716,7 +683,7 @@ fn discard_paths(transaction: &IndexTransaction) -> Result<BTreeSet<String>, Str
 pub(super) fn discard_all(repo: &str) -> Result<OpOutcome, String> {
     let root = worktree_root(repo)?;
     let repo = root.to_str().ok_or("The worktree path is not UTF-8.")?;
-    let mut transaction = IndexTransaction::begin(repo)?;
+    let transaction = IndexTransaction::begin(repo)?;
     let head = Head::read(repo)?;
     let plan = (|| {
         let before_index = transaction.entries()?;
@@ -752,25 +719,15 @@ pub(super) fn discard_all(repo: &str) -> Result<OpOutcome, String> {
         let after = checkout_images(&transaction, &paths, &after_index, false)?;
         FileAction::new(head.clone(), &before_index, &after_index, before, after)
     })();
-    match plan {
-        Ok(action) => {
-            if let Some(action) = &action {
-                transaction.finish(&root, &head, &action.files, true, !action.index.is_empty())?;
-            }
-            Ok(recorded(Ok(action)))
+    finish_or_fallback(transaction, &root, repo, &head, plan, || {
+        if let Some(oid) = &head.oid {
+            git_write(repo, &["read-tree", "--reset", "-u", oid])?;
+        } else {
+            git_write(repo, &["read-tree", "--empty"])?;
         }
-        Err(reason) => {
-            head.verify(repo)?;
-            drop(transaction);
-            if let Some(oid) = &head.oid {
-                git_write(repo, &["read-tree", "--reset", "-u", oid])?;
-            } else {
-                git_write(repo, &["read-tree", "--empty"])?;
-            }
-            git_write(repo, &["clean", "-fd"])?;
-            Ok(recorded(Err(reason)))
-        }
-    }
+        git_write(repo, &["clean", "-fd"])?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]

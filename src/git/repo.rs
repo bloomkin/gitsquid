@@ -171,17 +171,11 @@ fn change_fingerprint(repo: &str, status: Option<&str>, refs: &str, worktrees: &
             field.hash(&mut h);
         }
     }
-    mtime_nanos(&Path::new(repo).join(".git/logs/refs/stash")).hash(&mut h);
-    h.finish()
-}
-
-fn mtime_nanos(path: &Path) -> u64 {
-    std::fs::metadata(path)
+    std::fs::metadata(Path::new(repo).join(".git/logs/refs/stash"))
         .and_then(|m| m.modified())
         .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() * 1_000_000 + u64::from(d.subsec_micros()))
-        .unwrap_or(0)
+        .hash(&mut h);
+    h.finish()
 }
 
 enum StatusEntry<'a> {
@@ -221,8 +215,7 @@ fn load_status_into(status: &str, data: &mut RepoData) {
         match entry {
             StatusEntry::Header(header) => {
                 if let Some(branch) = header.strip_prefix("branch.head ") {
-                    data.detached_head = branch == "(detached)";
-                    data.head_branch = (!data.detached_head).then(|| branch.to_string());
+                    data.head_branch = (branch != "(detached)").then(|| branch.to_string());
                 } else if let Some(sha) = header.strip_prefix("branch.oid ")
                     && sha != "(initial)"
                 {
@@ -464,13 +457,7 @@ fn load_commits(
 }
 
 fn intern_str<'a>(pool: &mut HashMap<&'a str, Arc<str>>, value: &'a str) -> Arc<str> {
-    if let Some(existing) = pool.get(value) {
-        Arc::clone(existing)
-    } else {
-        let shared: Arc<str> = Arc::from(value);
-        pool.insert(value, Arc::clone(&shared));
-        shared
-    }
+    Arc::clone(pool.entry(value).or_insert_with(|| Arc::from(value)))
 }
 
 fn parse_commit_records(raw: &str) -> Vec<Commit> {
@@ -732,46 +719,18 @@ fn stream_blame(
     count: usize,
     stdin_bytes: &[u8],
 ) -> Result<Vec<BlameLine>, String> {
-    use std::io::{self, BufReader, Read, Write};
-    use std::process::Stdio;
-
     let range = format!("1,{count}");
     let mut args = vec!["blame", "--porcelain", "-L", &range];
-    let mut cmd = if let Some(revision) = revision {
+    if let Some(revision) = revision {
         args.extend([revision, "--", path]);
-        super::git_read_command(repo, &args)
     } else {
         args.extend(["--contents", "-", "--", path]);
-        super::git_read_command(repo, &args)
-    };
-    cmd.stdin(if revision.is_some() { Stdio::null() } else { Stdio::piped() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("failed to run git: {e}"))?;
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take().expect("piped git stdout");
-    let mut stderr = child.stderr.take().expect("piped git stderr");
-
-    std::thread::scope(|scope| {
-        let writer = stdin.map(|mut stdin| scope.spawn(move || stdin.write_all(stdin_bytes)));
-        let err_reader = scope.spawn(move || {
-            let mut err = Vec::new();
-            let _ = stderr.by_ref().take(8192).read_to_end(&mut err);
-            let _ = io::copy(&mut stderr, &mut io::sink());
-            err
-        });
-        let lines = parse_blame(&mut BufReader::new(stdout), count);
-        let status = child.wait().map_err(|e| format!("wait git: {e}"))?;
-        if let Some(writer) = writer {
-            let _ = writer.join().expect("write git stdin");
-        }
-        let err = err_reader.join().expect("read git stderr");
-        if status.success() {
-            Ok(lines)
-        } else {
-            Err(super::git_error(&[], &err))
-        }
-    })
+    }
+    super::git_stream(
+        super::git_read_command(repo, &args),
+        revision.is_none().then_some(stdin_bytes),
+        |reader| Ok(parse_blame(reader, count)),
+    )
 }
 
 fn parse_blame(reader: &mut impl std::io::BufRead, expected_lines: usize) -> Vec<BlameLine> {

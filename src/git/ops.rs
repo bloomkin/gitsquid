@@ -454,8 +454,7 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
             super::stash::apply(repo, &selector, &sha, false)
         }
         GitOpRequest::StashDrop { selector, sha } => {
-            let backup = super::stash::drop(repo, &selector, &sha)?;
-            Ok(OpOutcome::ok(Some(UndoAction::DropStash(backup))))
+            super::stash::drop(repo, &selector, &sha)
         }
         GitOpRequest::CreateTag { name, target, message } => {
             ref_undo::create_tag(repo, &name, &target, &message).map(OpOutcome::ok)
@@ -482,20 +481,17 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         GitOpRequest::SubmoduleUpdate { path, init } => {
             let mut args = vec!["submodule", "update"];
             if init {
-                args.push("--init");
-                args.push("--recursive");
+                args.extend(["--init", "--recursive"]);
             }
             if let Some(p) = &path {
-                args.push("--");
-                args.push(p);
+                args.extend(["--", p]);
             }
             run(&args)
         }
         GitOpRequest::SubmoduleSync(path) => {
             let mut args = vec!["submodule", "sync", "--recursive"];
             if let Some(p) = &path {
-                args.push("--");
-                args.push(p);
+                args.extend(["--", p]);
             }
             run(&args)
         }
@@ -506,32 +502,13 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
 }
 
 fn run_undo_redo(repo: &str, act: UndoAction, redo: bool) -> Result<OpOutcome, String> {
-    match act {
-        UndoAction::Files(ref action) => {
-            action.restore(repo, redo)?;
-            Ok(OpOutcome::undo_redo(Some(act), redo))
-        }
-        UndoAction::LocalRef(ref change) => {
-            change.apply(repo, redo)?;
-            Ok(OpOutcome::undo_redo(Some(act), redo))
-        }
-        UndoAction::MoveRef(ref change) => {
-            let rewritten_commit = change.apply(repo, redo)?;
-            Ok(OpOutcome { rewritten_commit, ..OpOutcome::undo_redo(Some(act), redo) })
-        }
-        UndoAction::DropStash(ref backup) => {
-            if redo {
-                backup.remove(repo, "stash@{0}")?;
-            } else {
-                backup.store(repo)?;
-            }
-            Ok(OpOutcome::undo_redo(Some(act), redo))
-        }
-        UndoAction::ChangeStash(ref change) => {
-            change.restore(repo, redo)?;
-            Ok(OpOutcome::undo_redo(Some(act), redo))
-        }
-    }
+    let rewritten_commit = match &act {
+        UndoAction::Files(action) => { action.restore(repo, redo)?; None }
+        UndoAction::LocalRef(change) => { change.apply(repo, redo)?; None }
+        UndoAction::MoveRef(change) => change.apply(repo, redo)?,
+        UndoAction::ChangeStash(change) => { change.restore(repo, redo)?; None }
+    };
+    Ok(OpOutcome { rewritten_commit, ..OpOutcome::undo_redo(Some(act), redo) })
 }
 
 

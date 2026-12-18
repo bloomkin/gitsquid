@@ -2,7 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use super::{UndoAction, git_read, git_read_command, git_result, git_write, git_write_stdin};
+use super::{Change, UndoAction, git_error, git_read, git_read_command, git_result, git_write, git_write_stdin};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LocalRefUndo {
@@ -16,19 +16,9 @@ pub enum LocalRefUndo {
     Checkout(CheckoutChange),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Change<T> {
-    before: T,
-    after: T,
-}
-
-impl<T> Change<T> {
-    fn states(&self, redo: bool) -> (&T, &T) {
-        if redo {
-            (&self.before, &self.after)
-        } else {
-            (&self.after, &self.before)
-        }
+impl From<LocalRefUndo> for UndoAction {
+    fn from(value: LocalRefUndo) -> Self {
+        Self::LocalRef(Box::new(value))
     }
 }
 
@@ -40,7 +30,7 @@ pub struct RefChange {
 
 impl RefChange {
     fn verify(&self, repo: &str, redo: bool) -> Result<(), String> {
-        if direct_ref(repo, &self.name)? != *self.oid.states(redo).0 {
+        if direct_ref(repo, &self.name)? != *self.oid.direction(redo).0 {
             return Err(format!("{} changed outside this operation.", self.name));
         }
         Ok(())
@@ -48,7 +38,7 @@ impl RefChange {
 
     fn apply(&self, repo: &str, redo: bool) -> Result<(), String> {
         self.verify(repo, redo)?;
-        let (from, to) = self.oid.states(redo);
+        let (from, to) = self.oid.direction(redo);
         if from == to {
             return Ok(());
         }
@@ -156,7 +146,7 @@ impl CheckoutChange {
     }
 
     fn verify_current(&self, repo: &str, redo: bool) -> Result<(), String> {
-        if Head::read(repo)?.as_ref() != Some(self.0.states(redo).0) {
+        if Head::read(repo)?.as_ref() != Some(self.0.direction(redo).0) {
             return Err("The current checkout changed outside this operation.".into());
         }
         Ok(())
@@ -164,7 +154,7 @@ impl CheckoutChange {
 
     fn apply(&self, repo: &str, redo: bool) -> Result<(), String> {
         self.verify_current(repo, redo)?;
-        let (_, to) = self.0.states(redo);
+        let (_, to) = self.0.direction(redo);
         let mut args = vec![
             "switch",
             "--no-guess",
@@ -215,7 +205,7 @@ impl BranchConfig {
             .output()
             .map_err(|error| error.to_string())?;
         if !output.status.success() {
-            return git_result(output).map(|_| Vec::new());
+            return Err(git_error(&output.stdout, &output.stderr));
         }
         let prefix = format!("branch.{branch}");
         let mut entries = Vec::new();
@@ -284,7 +274,7 @@ impl ConfigLock {
             .lock_path
             .to_str()
             .ok_or("Unsupported Git config path.")?;
-        let (from, to) = change.entries.states(redo);
+        let (from, to) = change.entries.direction(redo);
         let branch = &change.branch;
         if change.scope.read(repo, branch, &["--file", file])? != *from {
             return Err(format!(
@@ -397,7 +387,7 @@ fn apply_branch(
     redo: bool,
 ) -> Result<(), String> {
     reference.verify(repo, redo)?;
-    let (from, to) = reference.oid.states(redo);
+    let (from, to) = reference.oid.direction(redo);
     if from == to {
         return Ok(());
     }
@@ -443,7 +433,7 @@ pub(super) fn checkout(repo: &str, target: &str) -> Result<Option<UndoAction>, S
     let before = Head::read(repo)?;
     git_write(repo, &["checkout", "--no-guess", target])?;
     Ok(CheckoutChange::record(before, Head::read(repo)?)
-        .map(|change| UndoAction::LocalRef(Box::new(LocalRefUndo::Checkout(change)))))
+        .map(|change| LocalRefUndo::Checkout(change).into()))
 }
 
 pub(super) fn branch(
@@ -472,7 +462,7 @@ pub(super) fn branch(
     };
     Ok(
         (before != after || config_before != config_after || checkout.is_some()).then(|| {
-            UndoAction::LocalRef(Box::new(LocalRefUndo::Branch {
+            LocalRefUndo::Branch {
                 reference: RefChange {
                     name: reference,
                     oid: Change { before, after },
@@ -486,7 +476,8 @@ pub(super) fn branch(
                     },
                 },
                 checkout,
-            }))
+            }
+            .into()
         }),
     )
 }
@@ -525,9 +516,7 @@ pub(super) fn delete_tag(repo: &str, name: &str) -> Result<Option<UndoAction>, S
         },
     };
     action.apply(repo, true)?;
-    Ok(Some(UndoAction::LocalRef(Box::new(LocalRefUndo::Tag(
-        action,
-    )))))
+    Ok(Some(LocalRefUndo::Tag(action).into()))
 }
 
 pub(super) fn tag_change(
@@ -536,10 +525,7 @@ pub(super) fn tag_change(
     after: Option<String>,
 ) -> Option<UndoAction> {
     (before != after).then(|| {
-        UndoAction::LocalRef(Box::new(LocalRefUndo::Tag(RefChange {
-            name,
-            oid: Change { before, after },
-        })))
+        LocalRefUndo::Tag(RefChange { name, oid: Change { before, after } }).into()
     })
 }
 
@@ -554,7 +540,7 @@ pub(super) fn move_branch_tip(
         oid: Change { before: Some(before), after: Some(after) },
     });
     action.apply(repo, true)?;
-    Ok(UndoAction::LocalRef(Box::new(action)))
+    Ok(action.into())
 }
 
 #[cfg(test)]

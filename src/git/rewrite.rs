@@ -122,8 +122,7 @@ impl<'a> Rewrite<'a> {
             repo,
             reference: format!("refs/heads/{branch}"),
             head,
-            sign: git_read(repo, &["config", "--type=bool", "--get", "commit.gpgsign"])
-                .is_ok_and(|out| out.trim() == "true"),
+            sign: super::git_config_bool(repo, "commit.gpgsign"),
         };
         verify_checkout(repo, &rewrite.reference, head)?;
         ensure_idle(repo)?;

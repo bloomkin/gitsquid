@@ -5,12 +5,12 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use super::file_undo::{FileAction, IndexTransaction, RepositoryState};
-use super::{UndoAction, git_command, git_read, git_result, git_write, ops::OpOutcome, take_fields};
+use super::{UndoAction, git_command, git_config_bool, git_read, git_result, git_write, ops::OpOutcome, take_fields};
 
 const TOP: &str = "stash@{0}";
 
 #[derive(Clone, Debug)]
-pub struct SavedStash {
+struct SavedStash {
     sha: String,
     message: String,
     pack: Arc<tempfile::TempPath>,
@@ -31,11 +31,15 @@ pub struct StashChange {
     store_on_redo: bool,
 }
 
-pub(super) fn drop(repo: &str, selector: &str, sha: &str) -> Result<SavedStash, String> {
+pub(super) fn drop(repo: &str, selector: &str, sha: &str) -> Result<OpOutcome, String> {
     let backup = SavedStash::capture(repo, selector, sha)?;
     // Packing can take a while, so recheck the positional selector immediately before deleting it.
     backup.remove(repo, selector)?;
-    Ok(backup)
+    Ok(OpOutcome::recorded(Ok(Some(UndoAction::ChangeStash(Box::new(StashChange {
+        files: None,
+        stash: Some(backup),
+        store_on_redo: false,
+    }))))))
 }
 
 impl SavedStash {
@@ -52,7 +56,7 @@ impl SavedStash {
         Ok(())
     }
 
-    pub(super) fn remove(&self, repo: &str, selector: &str) -> Result<(), String> {
+    fn remove(&self, repo: &str, selector: &str) -> Result<(), String> {
         self.verify(repo, selector)?;
         git_write(repo, &["stash", "drop", selector])?;
         Ok(())
@@ -71,11 +75,6 @@ impl SavedStash {
         git_write(repo, &["stash", "store", "-m", &self.message, &self.sha])?;
         Ok(())
     }
-
-    pub(super) fn store(&self, repo: &str) -> Result<(), String> {
-        self.unpack(repo)?;
-        self.store_ref(repo)
-    }
 }
 
 impl StashChange {
@@ -88,7 +87,7 @@ impl StashChange {
         if let Some(stash) = &self.stash {
             if store {
                 stash.unpack(repo)?;
-            } else {
+            } else if self.files.is_some() {
                 stash.verify(repo, TOP)?;
             }
         }
@@ -245,9 +244,7 @@ fn apply_paths(
     let mut paths = BTreeSet::new();
     let base = base_tree.trim_end();
     merge_paths(repo, base, current, sha, diff_algorithm.as_deref(), &mut paths)?;
-    if git_read(repo, &["config", "--type=bool", "--get", "stash.index"])
-        .is_ok_and(|value| value.trim_end() == "true")
-    {
+    if git_config_bool(repo, "stash.index") {
         merge_paths(
             repo, base, current, &format!("{sha}^2"), diff_algorithm.as_deref(), &mut paths,
         )?;

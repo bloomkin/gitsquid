@@ -134,35 +134,22 @@ impl GraphLayout {
     }
 }
 
-pub fn relative_time_bucket(ts: i64, now_secs: i64) -> String {
+fn relative_time_bucket(ts: i64, now_secs: i64) -> String {
     let diff = (now_secs - ts).max(0);
-    let mins = diff / 60;
     let hours = diff / 3600;
     let days = diff / 86400;
-    if mins < 60 {
-        "just now".to_string()
-    } else if hours < 24 {
-        if hours == 1 {
-            "an hour ago".to_string()
-        } else {
-            format!("{hours} hours ago")
-        }
-    } else if days == 1 {
-        "yesterday".to_string()
-    } else if days < 7 {
-        format!("{days} days ago")
-    } else if days < 14 {
-        "a week ago".to_string()
-    } else if days < 30 {
-        format!("{} weeks ago", days / 7)
-    } else if days < 60 {
-        "a month ago".to_string()
-    } else if days < 365 {
-        format!("{} months ago", days / 30)
-    } else if days < 730 {
-        "a year ago".to_string()
-    } else {
-        format!("{} years ago", days / 365)
+    match (hours, days) {
+        (0, _) => "just now".into(),
+        (1, _) => "an hour ago".into(),
+        (2..24, _) => format!("{hours} hours ago"),
+        (_, 1) => "yesterday".into(),
+        (_, 2..7) => format!("{days} days ago"),
+        (_, 7..14) => "a week ago".into(),
+        (_, 14..30) => format!("{} weeks ago", days / 7),
+        (_, 30..60) => "a month ago".into(),
+        (_, 60..365) => format!("{} months ago", days / 30),
+        (_, 365..730) => "a year ago".into(),
+        (_, _) => format!("{} years ago", days / 365),
     }
 }
 

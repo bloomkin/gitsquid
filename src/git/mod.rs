@@ -230,7 +230,6 @@ pub struct RepoData {
     pub path: String,
     pub head_branch: Option<String>,
     pub head_sha: Option<String>,
-    pub detached_head: bool,
     pub remotes: Vec<RemoteEntry>,
     pub refs: Vec<RefInfo>,
     pub commits: Vec<Commit>,
@@ -322,11 +321,26 @@ impl RepoData {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Change<T> {
+    pub before: T,
+    pub after: T,
+}
+
+impl<T> Change<T> {
+    pub(super) fn direction(&self, redo: bool) -> (&T, &T) {
+        undo_order(redo, &self.before, &self.after)
+    }
+}
+
+pub(super) fn undo_order<'a, T>(redo: bool, before: &'a T, after: &'a T) -> (&'a T, &'a T) {
+    if redo { (before, after) } else { (after, before) }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UndoAction {
     Files(Arc<file_undo::FileAction>),
     LocalRef(Box<ref_undo::LocalRefUndo>),
     MoveRef(Box<history::Change>),
-    DropStash(stash::SavedStash),
     ChangeStash(Box<stash::StashChange>),
 }
 
@@ -335,7 +349,7 @@ impl UndoAction {
         match self {
             Self::Files(action) => action.memory_bytes(),
             Self::ChangeStash(change) => change.memory_bytes(),
-            Self::LocalRef(_) | Self::MoveRef(_) | Self::DropStash(_) => 0,
+            Self::LocalRef(_) | Self::MoveRef(_) => 0,
         }
     }
 }
@@ -391,8 +405,57 @@ pub fn git_read(repo: &str, args: &[&str]) -> Result<String, String> {
     run_cmd(git_read_command(repo, args))
 }
 
-pub(super) fn git_read_prefix(repo: &str, args: &[&str], limit: usize) -> Result<Vec<u8>, String> {
+pub(super) fn git_config_bool(repo: &str, key: &str) -> bool {
+    git_read(repo, &["config", "--type=bool", "--get", key])
+        .is_ok_and(|value| value.trim() == "true")
+}
+
+fn drain_stderr(mut stderr: std::process::ChildStderr) -> Vec<u8> {
     use std::io::{self, Read};
+
+    let mut prefix = Vec::new();
+    let _ = stderr.by_ref().take(8192).read_to_end(&mut prefix);
+    let _ = io::copy(&mut stderr, &mut io::sink());
+    prefix
+}
+
+pub(super) fn git_stream<T>(
+    mut cmd: Command,
+    stdin_bytes: Option<&[u8]>,
+    read: impl FnOnce(&mut std::io::BufReader<std::process::ChildStdout>) -> Result<T, String>,
+) -> Result<T, String> {
+    use std::io::{BufReader, Write};
+    use std::process::Stdio;
+
+    cmd.stdin(if stdin_bytes.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("failed to run git: {e}"))?;
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take().expect("piped git stdout");
+    let stderr = child.stderr.take().expect("piped git stderr");
+
+    std::thread::scope(|scope| {
+        let writer = stdin_bytes.zip(stdin).map(|(bytes, mut stdin)| {
+            scope.spawn(move || stdin.write_all(bytes))
+        });
+        let err_reader = scope.spawn(move || drain_stderr(stderr));
+        let parsed = read(&mut BufReader::new(stdout));
+        let status = child.wait().map_err(|e| format!("wait git: {e}"))?;
+        if let Some(writer) = writer {
+            let _ = writer.join().expect("write git stdin");
+        }
+        let err = err_reader.join().expect("read git stderr");
+        if status.success() {
+            parsed
+        } else {
+            Err(git_error(&[], &err))
+        }
+    })
+}
+
+pub(super) fn git_read_prefix(repo: &str, args: &[&str], limit: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     use std::process::Stdio;
 
     let mut child = git_read_command(repo, args)
@@ -402,14 +465,9 @@ pub(super) fn git_read_prefix(repo: &str, args: &[&str], limit: usize) -> Result
         .spawn()
         .map_err(|e| format!("failed to run git: {e}"))?;
     let stdout = child.stdout.take().expect("piped git stdout");
-    let mut stderr = child.stderr.take().expect("piped git stderr");
+    let stderr = child.stderr.take().expect("piped git stderr");
     std::thread::scope(|scope| {
-        let errors = scope.spawn(move || {
-            let mut prefix = Vec::new();
-            let _ = stderr.by_ref().take(8192).read_to_end(&mut prefix);
-            let _ = io::copy(&mut stderr, &mut io::sink());
-            prefix
-        });
+        let errors = scope.spawn(move || drain_stderr(stderr));
         let mut bytes = Vec::new();
         let read = stdout.take(limit as u64).read_to_end(&mut bytes);
         let reached_limit = bytes.len() == limit;

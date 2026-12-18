@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use super::file_undo::IndexTransaction;
-use super::{UndoAction, git_command, git_error, git_read, git_write};
+use super::{UndoAction, git_command, git_error, git_read, git_write, undo_order as order};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {
@@ -258,11 +258,7 @@ fn index_tree(repo: &str) -> Option<String> {
 }
 
 fn index_tree_with(repo: &str, run: &impl Fn(&[&str]) -> Result<String, String>) -> Option<String> {
-    if git_read(
-        repo,
-        &["config", "--type=bool", "--get", "core.sparseCheckout"],
-    )
-    .is_ok_and(|value| value.trim() == "true")
+    if super::git_config_bool(repo, "core.sparseCheckout")
         || run(&["ls-files", "-v", "-z"])
             .ok()?
             .split_terminator('\0')
@@ -340,14 +336,6 @@ fn is_gitlink_change(line: &str) -> bool {
             .take(2)
             .any(|mode| mode == "160000")
     })
-}
-
-fn order<'a, T>(redo: bool, before: &'a T, after: &'a T) -> (&'a T, &'a T) {
-    if redo {
-        (before, after)
-    } else {
-        (after, before)
-    }
 }
 
 struct RefFailure {
