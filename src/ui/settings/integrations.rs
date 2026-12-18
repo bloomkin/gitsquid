@@ -1,10 +1,12 @@
-use rune::{El, TextEdit, Tx, col, el, icon, row};
+use rune::{El, TextEdit, Tx, col, icon, row};
 use rune_kit::Spinner;
 
 use crate::avatars::providers::{GITHUB, GITLAB, custom_host, is_builtin};
 use crate::state::{AppState, IntegrationRemoval};
 
-use super::super::controls::{action_btn, ghost_btn, primary_btn, raised_btn, surface_panel};
+use super::super::controls::{
+    action_btn, ghost_btn, hairline, primary_btn, raised_btn, raised_control, surface_panel,
+};
 use super::super::theme::{
     ICON_CHECK, ICON_EXTERNAL_LINK, ICON_GITHUB, ICON_GITLAB, ICON_PLUS, ICON_TRASH, Theme, mono_text, ui_text,
 };
@@ -54,32 +56,21 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
         );
 
     if !editor.adding_host {
-        let mut add_btn = row()
-            .key("integration-add-host")
-            .role("button")
-            .label("Add GitLab host")
-            .focusable(!busy)
-            .h(28.0)
-            .px(10.0)
-            .gap(5.0)
-            .radius(4.0)
-            .fill(theme.elevated)
-            .border(1.0, theme.control_border)
-            .center()
-            .child(icon(&ICON_PLUS, 12.0).color(accent).a11y_hidden())
-            .child(ui_text("Add host", 12.5, 500.0, theme.text));
-        if !busy {
-            add_btn = add_btn
-                .hover(theme.text_emphasis.alpha(0.08))
-                .press(theme.text_emphasis.alpha(0.14))
-                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                    s.set_adding_integration_host(true);
-                    tx.scroll_into_view("integration-add-host-form");
-                    tx.focus_when_shown("integration-custom-host", true);
-                });
-        } else {
-            add_btn = add_btn.opacity(0.5);
-        }
+        let add_btn = idle_button(
+            raised_control(theme, "integration-add-host")
+                .h(28.0)
+                .px(10.0)
+                .gap(5.0)
+                .child(icon(&ICON_PLUS, 12.0).color(accent).a11y_hidden())
+                .child(ui_text("Add host", 12.5, 500.0, theme.text)),
+            "Add GitLab host",
+            busy,
+            |s, tx| {
+                s.set_adding_integration_host(true);
+                tx.scroll_into_view("integration-add-host-form");
+                tx.focus_when_shown("integration-custom-host", true);
+            },
+        );
         section_header = section_header.child(add_btn);
     }
 
@@ -134,10 +125,6 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
         .child(self_hosted);
 
     settings_scroll(theme, "settings-integrations-scroll", body)
-}
-
-fn hairline(theme: &Theme) -> El {
-    el().w_full().h(1.0).fill(theme.border)
 }
 
 fn add_host_composer(s: &AppState, theme: &'static Theme) -> El {

@@ -1,4 +1,8 @@
-use rune::{Color, El, icon, row};
+use rune::{Color, El, ScrollSpec, col, el, icon, row};
+use rune_kit::ScrollBar;
+
+use crate::config::initials_of;
+use crate::state::AppState;
 
 use super::theme::{ICON_CHECK, ICON_CLOSE, Theme, ui_text};
 
@@ -145,4 +149,56 @@ pub(super) fn current_indicator(theme: &Theme, label: &'static str) -> El {
         .center_y()
         .child(icon(&ICON_CHECK, 12.0).color(theme.ui_accent()))
         .child(ui_text(label, 12.0, 500.0, theme.text_dim))
+}
+
+pub(super) fn hairline(theme: &Theme) -> El {
+    el().w_full().h(1.0).fill(theme.border)
+}
+
+pub(super) fn scroll_column(theme: &Theme, key: impl rune::IntoMemoKey, content: El) -> El {
+    col()
+        .key(key)
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .scroll(ScrollSpec::default())
+        .child(content)
+        .scroll_bar(&theme.kit)
+}
+
+pub(super) fn danger_ghost_btn(theme: &Theme, key: impl rune::IntoMemoKey) -> El {
+    row()
+        .key(key)
+        .radius(4.0)
+        .hover(theme.red.alpha(0.15))
+        .press(theme.red.alpha(0.22))
+        .center()
+}
+
+pub(super) fn profile_badge(name: &str, color: Color, size: f32, radius: f32, font_size: f32) -> El {
+    row()
+        .size(size, size)
+        .radius(radius)
+        .fill(color)
+        .center()
+        .child(ui_text(initials_of(name), font_size, 700.0, Theme::contrast_ink(color)))
+}
+
+pub(super) fn author_avatar(
+    s: &AppState,
+    theme: &Theme,
+    author: &str,
+    email: &str,
+    size: f32,
+    radius: f32,
+    font_size: f32,
+) -> El {
+    let base = row().size(size, size).radius(radius);
+    if let Some(img) = s.avatar_for_email(email).filter(|i| i.is_ready()) {
+        base.pixels(img.pixels())
+    } else {
+        base.fill(theme.author_tint(email))
+            .center()
+            .child(ui_text(initials_of(author), font_size, 700.0, theme.text_emphasis))
+    }
 }

@@ -9,7 +9,7 @@ use rune::{
 use rune_kit::{Placement, ScrollBar, TextInput, popover};
 
 use crate::git::graph::{GraphLayout, GraphNodeKind, GraphRow};
-use crate::git::{BranchDrop, Commit, GitOpRequest, RefInfo, RefKind, RepoData, ResetMode, WorktreeEntry};
+use crate::git::{BranchDrop, Commit, GitOpRequest, RefInfo, RefKind, RepoData, WorktreeEntry};
 use crate::state::{
     AppState, CenterView, ContextMenuState, ContextTarget, GraphBranchDrag, GraphDropTarget, ModalState,
 };
@@ -224,15 +224,43 @@ fn with_ref_activation(label: El, reference: &RefInfo) -> El {
     label.on_double_press(move |s: &mut AppState| activate_branch_ref(s, &name))
 }
 
+fn ref_icon(reference: &RefInfo, repo: Option<&RepoData>) -> &'static rune::Icon {
+    match reference.kind {
+        RefKind::LocalBranch
+            if repo.is_some_and(|r| r.branch_worktree(reference).is_some_and(|tree| !tree.is_main)) =>
+        {
+            &ICON_WORKTREE
+        }
+        RefKind::LocalBranch => &ICON_LAPTOP,
+        RefKind::RemoteBranch => &ICON_REMOTE,
+        RefKind::Tag => &ICON_TAG,
+    }
+}
+
+fn decorate_ref(
+    el: El,
+    theme: &'static Theme,
+    sha: &str,
+    key: &str,
+    drop_label: Option<&str>,
+    activation: &RefInfo,
+    drag_ref: &RefInfo,
+) -> El {
+    let el = with_drop_label(el, theme, sha, key, drop_label);
+    let el = with_ref_activation(el, activation);
+    with_branch_drag(el, drag_ref)
+}
+
 pub(super) fn build_drag_label(s: &AppState, theme: &'static Theme) -> Option<El> {
     let drag = s.graph_branch_drag.as_ref().filter(|drag| drag.started)?;
     let [local_bg, local_fg] = theme.graph.local_ref.unwrap_or([theme.remote_bg, theme.graph.ref_text]);
-    let (bg, fg, glyph) = match drag.source.kind {
-        RefKind::LocalBranch if drag.source.is_head => (theme.cyan_bg, theme.graph.head_text, &ICON_LAPTOP),
-        RefKind::LocalBranch => (local_bg, local_fg, &ICON_LAPTOP),
-        RefKind::RemoteBranch => (theme.remote_bg, theme.graph.ref_text, &ICON_REMOTE),
-        RefKind::Tag => (theme.tag_bg, theme.tag_fg, &ICON_TAG),
+    let (bg, fg) = match drag.source.kind {
+        RefKind::LocalBranch if drag.source.is_head => (theme.cyan_bg, theme.graph.head_text),
+        RefKind::LocalBranch => (local_bg, local_fg),
+        RefKind::RemoteBranch => (theme.remote_bg, theme.graph.ref_text),
+        RefKind::Tag => (theme.tag_bg, theme.tag_fg),
     };
+    let glyph = ref_icon(&drag.source, None);
     Some(
         row().key("graph-branch-drag-label")
             .absolute(0.0, 0.0)
@@ -280,12 +308,7 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
             (false, RefKind::LocalBranch, Some(local)) => local,
             _ => [theme.remote_bg, theme.graph.ref_text],
         };
-        let glyph = match reference.kind {
-            RefKind::LocalBranch if repo.branch_worktree(reference).is_some_and(|tree| !tree.is_main) => &ICON_WORKTREE,
-            RefKind::LocalBranch => &ICON_LAPTOP,
-            RefKind::RemoteBranch => &ICON_REMOTE,
-            RefKind::Tag => &ICON_TAG,
-        };
+        let glyph = ref_icon(reference, Some(repo));
         let commit = sha.to_owned();
         let key = format!("graph-listed-{}", reference.full_name);
         let select_commit = move |s: &mut AppState, tx: &mut Tx| {
@@ -319,13 +342,11 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
                 .hit()
                 .on_press(select_commit)
                 .child(icon(&ICON_REMOTE, REF_ICON_SIZE).color(fg));
-            let remote_icon = with_drop_label(remote_icon, theme, sha, &key, drop_label);
-            let remote_icon = with_ref_activation(remote_icon, reference);
-            item = item.child(super::with_ref_context_menu(with_branch_drag(remote_icon, remote), remote, true));
+            let remote_icon = decorate_ref(remote_icon, theme, sha, &key, drop_label, reference, remote);
+            item = item.child(super::with_ref_context_menu(remote_icon, remote, true));
         }
-        let item = with_drop_label(item, theme, sha, &key, drop_label);
-        let item = with_ref_activation(item, reference);
-        super::with_ref_context_menu(with_branch_drag(item, reference), reference, true)
+        let item = decorate_ref(item, theme, sha, &key, drop_label, reference, reference);
+        super::with_ref_context_menu(item, reference, true)
     };
     let primary_item = build_item(primary);
     let mut sorted: Vec<_> = refs.collect();
@@ -873,33 +894,29 @@ fn build_branch_cell<'a>(
     let lane_col = theme.lane_color(gr.node_color as usize);
     let [local_bg, local_fg] = theme.graph.local_ref.unwrap_or([theme.remote_bg, theme.text]);
 
-    let (pill_bg, pill_border, pill_fg, ic, conn_col) = match primary.kind {
+    let (pill_bg, pill_border, pill_fg, conn_col) = match primary.kind {
         RefKind::LocalBranch if primary.is_head => (
             theme.cyan_bg,
             theme.graph.head_border,
             theme.graph.head_text,
-            &ICON_LAPTOP,
             lane_col,
         ),
         RefKind::LocalBranch => (
             local_bg,
             lane_col,
             local_fg,
-            &ICON_LAPTOP,
             lane_col.alpha(0.85),
         ),
         RefKind::RemoteBranch => (
             theme.remote_bg,
             theme.graph.remote_border,
             theme.remote_fg,
-            &ICON_REMOTE,
             theme.graph.remote_connector.unwrap_or(lane_col.alpha(0.65)),
         ),
         RefKind::Tag => (
             theme.tag_bg,
             theme.tag_fg,
             theme.tag_fg,
-            &ICON_TAG,
             theme.tag_fg.alpha(0.8),
         ),
     };
@@ -921,24 +938,20 @@ fn build_branch_cell<'a>(
         pill = pill.child(icon(&ICON_CHECK, REF_ICON_SIZE).color(theme.graph.head_mark));
     }
 
-    let ic = if repo.branch_worktree(primary).is_some_and(|tree| !tree.is_main) { &ICON_WORKTREE } else { ic };
     pill = pill
         .child(ref_label_text(primary, pill_fg).truncate())
-        .child(icon(ic, REF_ICON_SIZE).color(pill_fg));
+        .child(icon(ref_icon(primary, Some(repo)), REF_ICON_SIZE).color(pill_fg));
 
     if let Some(remote) = remote {
         let key = format!("graph-folded-{}", remote.full_name);
         let remote_icon = row().key(&key).hit()
             .child(icon(&ICON_REMOTE, REF_ICON_SIZE).color(pill_fg));
-        let remote_icon = with_drop_label(remote_icon, theme, sha, &key, drop_label);
-        let remote_icon = with_ref_activation(remote_icon, primary);
-        pill = pill.child(with_branch_drag(remote_icon, remote));
+        pill = pill.child(decorate_ref(remote_icon, theme, sha, &key, drop_label, primary, remote));
     }
 
-    let pill = with_drop_label(pill, theme, sha, &key, drop_label);
-    let pill = with_ref_activation(pill, primary);
+    let pill = decorate_ref(pill, theme, sha, &key, drop_label, primary, primary);
     let mut group = row().key(ref_group_key(sha)).h(REF_LABEL_H).gap(3.0).center_y()
-        .child(with_branch_drag(pill, primary));
+        .child(pill);
     if extra > 0 {
         group = group.child(
             row()
@@ -1093,8 +1106,7 @@ fn activate_branch_ref(s: &mut AppState, reference: &str) {
                     s.dispatch_op(GitOpRequest::Checkout(local.name.clone()));
                 }
                 Some(local) if local.target_sha != target.target_sha => {
-                    s.dialog_reset_mode = ResetMode::Mixed;
-                    s.modal = Some(ModalState::ResetConfirm {
+                    s.open_dialog(ModalState::ResetConfirm {
                         sha: target.target_sha.clone(),
                         short: upstream.to_owned(),
                         branch_drop: None,
@@ -1160,47 +1172,39 @@ fn build_graph_cell(
         );
     }
 
-    // Top links (y=0 -> mid_y) with orthogonal rounded 90-degree elbows
-    for seg in layout.top_links(gr) {
-        let x1 = lane_x(seg.from_lane);
-        let x2 = lane_x(seg.to_lane);
-        let col = theme.lane_color(seg.color as usize);
-        if seg.from_lane == seg.to_lane {
-            shape = draw_vertical_track(shape, x1, 0.0, mid_y, seg.dashed, col);
-        } else if seg.dashed {
-            shape = draw_dashed_elbow(shape, x1, x2, mid_y, col);
-        } else {
-            let dx = x2 - x1;
-            let sign = dx.signum();
-            let r = 10.0_f32.min(dx.abs() * 0.5).min(mid_y - 1.0);
-            let path = Path::new()
-                .move_to([x1, 0.0])
-                .line_to([x1, mid_y - r])
-                .quad_to([x1, mid_y], [x1 + sign * r, mid_y])
-                .line_to([x2, mid_y]);
-            shape = shape.stroke_path(&path, TRACK_WIDTH, LineCap::Round, col);
+    let draw_links = |mut shape: Shape, links: &[crate::git::graph::LaneSegment], top: bool| {
+        for seg in links {
+            let (x1, x2) = (lane_x(seg.from_lane), lane_x(seg.to_lane));
+            let col = theme.lane_color(seg.color as usize);
+            if seg.from_lane == seg.to_lane {
+                let (y0, y1) = if top { (0.0, mid_y) } else { (mid_y, ROW_H) };
+                shape = draw_vertical_track(shape, x1, y0, y1, seg.dashed, col);
+            } else if top && seg.dashed {
+                shape = draw_dashed_elbow(shape, x1, x2, mid_y, col);
+            } else {
+                let dx = x2 - x1;
+                let sign = dx.signum();
+                let r = 10.0_f32.min(dx.abs() * 0.5).min(mid_y - 1.0);
+                let path = if top {
+                    Path::new()
+                        .move_to([x1, 0.0])
+                        .line_to([x1, mid_y - r])
+                        .quad_to([x1, mid_y], [x1 + sign * r, mid_y])
+                        .line_to([x2, mid_y])
+                } else {
+                    Path::new()
+                        .move_to([x1, mid_y])
+                        .line_to([x2 - sign * r, mid_y])
+                        .quad_to([x2, mid_y], [x2, mid_y + r])
+                        .line_to([x2, ROW_H])
+                };
+                shape = shape.stroke_path(&path, TRACK_WIDTH, LineCap::Round, col);
+            }
         }
-    }
-
-    // Bottom links (mid_y -> ROW_H) with orthogonal rounded 90-degree elbows
-    for seg in layout.bottom_links(gr) {
-        let x1 = lane_x(seg.from_lane);
-        let x2 = lane_x(seg.to_lane);
-        let col = theme.lane_color(seg.color as usize);
-        if seg.from_lane == seg.to_lane {
-            shape = draw_vertical_track(shape, x1, mid_y, ROW_H, seg.dashed, col);
-        } else {
-            let dx = x2 - x1;
-            let sign = dx.signum();
-            let r = 10.0_f32.min(dx.abs() * 0.5).min(mid_y - 1.0);
-            let path = Path::new()
-                .move_to([x1, mid_y])
-                .line_to([x2 - sign * r, mid_y])
-                .quad_to([x2, mid_y], [x2, mid_y + r])
-                .line_to([x2, ROW_H]);
-            shape = shape.stroke_path(&path, TRACK_WIDTH, LineCap::Round, col);
-        }
-    }
+        shape
+    };
+    shape = draw_links(shape, layout.top_links(gr), true);
+    shape = draw_links(shape, layout.bottom_links(gr), false);
 
     // Node geometry (paint over tracks behind the marker)
     let fill_col = theme.canvas;

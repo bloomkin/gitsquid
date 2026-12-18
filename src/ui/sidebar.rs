@@ -5,9 +5,8 @@ use std::path::Path;
 use std::rc::Rc;
 
 use rune::{
-    Color, Cursor, El, GrowthSpec, Icon, Phase, ScrollSpec, col, el, icon, row,
+    Color, Cursor, El, GrowthSpec, Icon, Phase, col, el, icon, row,
 };
-use rune_kit::ScrollBar;
 
 use crate::config::{SidebarSections, repo_display_name};
 use crate::git::{GitOpRequest, RefInfo, RepoData, SubmoduleState};
@@ -53,11 +52,7 @@ const SECTIONS: &[SectionSpec] = &[
         icon: &ICON_REMOTE,
         rail_key: "rail-remote",
         rail_label: "Remotes",
-        add: Some(("add-remote-btn", |s| {
-            s.dialog_input1 = rune::TextEdit::default();
-            s.dialog_input2 = rune::TextEdit::default();
-            s.modal = Some(ModalState::AddRemote);
-        })),
+        add: Some(("add-remote-btn", |s| s.open_dialog(ModalState::AddRemote))),
     },
     SectionSpec {
         id: Stashes,
@@ -84,12 +79,7 @@ const SECTIONS: &[SectionSpec] = &[
         icon: &ICON_WORKTREE,
         rail_key: "rail-wt",
         rail_label: "Worktrees",
-        add: Some(("add-wt-btn", |s| {
-            s.dialog_input1 = rune::TextEdit::default();
-            s.dialog_input2 = rune::TextEdit::default();
-            s.dialog_flag = true;
-            s.modal = Some(ModalState::AddWorktree);
-        })),
+        add: Some(("add-wt-btn", |s| s.open_dialog(ModalState::AddWorktree))),
     },
     SectionSpec {
         id: Submodules,
@@ -98,16 +88,12 @@ const SECTIONS: &[SectionSpec] = &[
         icon: &ICON_SUBMODULE,
         rail_key: "rail-sub",
         rail_label: "Submodules",
-        add: Some(("add-sub-btn", |s| {
-            s.dialog_input1 = rune::TextEdit::default();
-            s.dialog_input2 = rune::TextEdit::default();
-            s.modal = Some(ModalState::AddSubmodule);
-        })),
+        add: Some(("add-sub-btn", |s| s.open_dialog(ModalState::AddSubmodule))),
     },
 ];
 
 impl SidebarSectionId {
-    fn expanded(self, sections: &SidebarSections) -> bool {
+    fn field(self, sections: &SidebarSections) -> bool {
         match self {
             Local => sections.local,
             Remote => sections.remote,
@@ -118,16 +104,23 @@ impl SidebarSectionId {
         }
     }
 
-    fn set_expanded(self, s: &mut AppState, expanded: bool) {
-        let sections = &mut s.config.sidebar_sections;
+    fn field_mut(self, sections: &mut SidebarSections) -> &mut bool {
         match self {
-            Local => sections.local = expanded,
-            Remote => sections.remote = expanded,
-            Stashes => sections.stashes = expanded,
-            Tags => sections.tags = expanded,
-            Worktrees => sections.worktrees = expanded,
-            Submodules => sections.submodules = expanded,
+            Local => &mut sections.local,
+            Remote => &mut sections.remote,
+            Stashes => &mut sections.stashes,
+            Tags => &mut sections.tags,
+            Worktrees => &mut sections.worktrees,
+            Submodules => &mut sections.submodules,
         }
+    }
+
+    fn expanded(self, sections: &SidebarSections) -> bool {
+        self.field(sections)
+    }
+
+    fn set_expanded(self, s: &mut AppState, expanded: bool) {
+        *self.field_mut(&mut s.config.sidebar_sections) = expanded;
         s.save_config();
     }
 
@@ -376,12 +369,9 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.border)
         .child(row().grow(1.0))
         .child(
-            row()
-                .key("sidebar-collapse-btn")
+            super::controls::neutral_control(theme, "sidebar-collapse-btn")
                 .size(22.0, 20.0)
                 .radius(3.0)
-                .hover(theme.text_emphasis.alpha(0.08))
-                .center()
                 .label("Collapse sidebar")
                 .on_press(|s: &mut AppState| s.sidebar_collapsed = true)
                 .child(icon(&ICON_SIDEBAR, 13.5).color(theme.text_dim)),
@@ -418,14 +408,11 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         }
 
         let item_count = sec.body.item_count();
-        let body = col()
-            .key(format!("sec-scroll-{key}"))
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .scroll(ScrollSpec::default())
-            .child(sec.body.into_el())
-            .scroll_bar(&theme.kit);
+        let body = super::controls::scroll_column(
+            theme,
+            format!("sec-scroll-{key}"),
+            sec.body.into_el(),
+        );
 
         if Some(idx) == last_expanded {
             sidebar_col = sidebar_col.child(
@@ -660,17 +647,15 @@ fn build_tag_row(theme: &'static Theme, t: &RefInfo) -> El {
 }
 
 fn stash_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
-    let mut stash_items = Vec::new();
-    for st in &repo.stashes {
-        let sel_ctx = st.selector.clone();
-        let sha_ctx = st.sha.clone();
-        let graph_sha = format!("__stash_{}", st.index);
-        let title = st.display_title();
-        let label = if title.is_empty() { "Stash" } else { title };
-        stash_items.push(
+    repo.stashes
+        .iter()
+        .map(|st| {
+            let sel_ctx = st.selector.clone();
+            let sha_ctx = st.sha.clone();
+            let title = st.display_title();
             jump_to_commit(
                 sidebar_row(theme, format!("stash-row-{}", st.index), 18.0),
-                graph_sha,
+                format!("__stash_{}", st.index),
             )
             .on_secondary_press(move |s: &mut AppState, p, _| {
                 s.context_menu = Some(ContextMenuState {
@@ -682,27 +667,23 @@ fn stash_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
                 });
             })
             .child(icon(&ICON_STASH, 13.5).color(theme.stash_fg))
-            .child(entry_name(label, theme.text_dim, 400.0))
-            .child(ui_text(&st.selector, 11.5, 400.0, theme.text_muted)),
-        );
-    }
-    stash_items
+            .child(entry_name(if title.is_empty() { "Stash" } else { title }, theme.text_dim, 400.0))
+            .child(ui_text(&st.selector, 11.5, 400.0, theme.text_muted))
+        })
+        .collect()
 }
 
 fn worktree_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
-    let mut wt_items = Vec::new();
-    for wt in &repo.worktrees {
-        let dir_name = repo_display_name(&wt.path);
-        let branch_lbl = if wt.available {
-            wt.branch.as_deref().unwrap_or("detached")
-        } else {
-            "Unavailable"
-        };
-        let open_path = wt.path.clone();
-        let ctx_path = wt.path.clone();
-        let is_main = wt.is_main;
-        let available = wt.available;
-        wt_items.push(
+    repo.worktrees
+        .iter()
+        .map(|wt| {
+            let branch_lbl = if wt.available {
+                wt.branch.as_deref().unwrap_or("detached")
+            } else {
+                "Unavailable"
+            };
+            let (open_path, ctx_path, is_main, available) =
+                (wt.path.clone(), wt.path.clone(), wt.is_main, wt.available);
             sidebar_row(theme, format!("wt-{}", wt.path), 18.0)
                 .on_double_press(move |s: &mut AppState| {
                     if available {
@@ -723,32 +704,31 @@ fn worktree_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
                 } else {
                     theme.cyan
                 }))
-                .child(entry_name(dir_name, theme.text, 500.0))
+                .child(entry_name(repo_display_name(&wt.path), theme.text, 500.0))
                 .child(
                     ui_text(branch_lbl, 11.5, 400.0, theme.text_muted)
                         .max_w(85.0)
                         .truncate(),
-                ),
-        );
-    }
-    wt_items
+                )
+        })
+        .collect()
 }
 
 fn submodule_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
-    let mut sub_items = Vec::new();
-    for sm in &repo.submodules {
-        let dot_color = match sm.state {
-            SubmoduleState::Clean => theme.green,
-            SubmoduleState::Modified => theme.amber,
-            SubmoduleState::Uninitialized => theme.text_muted,
-            SubmoduleState::MergeConflict => theme.red,
-        };
-        let full_sub_path = Path::new(&repo.path)
-            .join(&sm.path)
-            .to_string_lossy()
-            .into_owned();
-        let sm_path = sm.path.clone();
-        sub_items.push(
+    repo.submodules
+        .iter()
+        .map(|sm| {
+            let dot_color = match sm.state {
+                SubmoduleState::Clean => theme.green,
+                SubmoduleState::Modified => theme.amber,
+                SubmoduleState::Uninitialized => theme.text_muted,
+                SubmoduleState::MergeConflict => theme.red,
+            };
+            let full_sub_path = Path::new(&repo.path)
+                .join(&sm.path)
+                .to_string_lossy()
+                .into_owned();
+            let sm_path = sm.path.clone();
             sidebar_row(theme, format!("sub-{}", sm.path), 18.0)
                 .on_double_press(move |s: &mut AppState| {
                     s.add_and_open_repo(&full_sub_path);
@@ -763,10 +743,9 @@ fn submodule_items(repo: &RepoData, theme: &'static Theme) -> Vec<El> {
                 })
                 .child(icon(&ICON_SUBMODULE, 13.5).color(theme.text_dim))
                 .child(row().size(6.5, 6.5).radius(3.25).fill(dot_color))
-                .child(entry_name(sm.path.as_str(), theme.text_dim, 400.0)),
-        );
-    }
-    sub_items
+                .child(entry_name(sm.path.as_str(), theme.text_dim, 400.0))
+        })
+        .collect()
 }
 
 fn section_resize_divider(
@@ -824,12 +803,8 @@ fn build_collapsed_rail(theme: &'static Theme, s: &AppState) -> El {
         .gap(4.0)
         .center_y()
         .child(
-            row()
-                .key("sidebar-expand-btn")
+            super::controls::neutral_control(theme, "sidebar-expand-btn")
                 .size(28.0, 26.0)
-                .radius(4.0)
-                .hover(theme.text_emphasis.alpha(0.08))
-                .center()
                 .label("Expand sidebar")
                 .on_press(|s: &mut AppState| s.sidebar_collapsed = false)
                 .child(icon(&ICON_CHEVRON_RIGHT, 13.0).color(theme.text_dim)),

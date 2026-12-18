@@ -8,7 +8,6 @@ use std::borrow::Cow;
 use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Span, Tx, col, icon, row};
 use rune_kit::{Checkbox, ScrollBar, Spinner, TextArea, TextInput};
 
-use crate::config::initials_of;
 use crate::git::{Commit, CommitRange, DiffTarget, FileChange, FileStatus, GitOpRequest};
 use crate::state::{
     AppState, BusyOp, CenterView, ContextMenuState, ContextTarget, InspectorViewMode, ModalState,
@@ -62,7 +61,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         return empty(base, "No commit selected");
     };
     if sel_sha == "__wip__" {
-        return build_wip_inspector(s, theme, repo);
+        return build_wip_inspector(base, s, theme, repo);
     }
     if let Some(range) = &s.tab.commit_range {
         return build_range_inspector(base, s, theme, range);
@@ -191,11 +190,6 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
             ),
     );
 
-    let mode_bar = row()
-        .w_full()
-        .center()
-        .child(view_mode_switch(theme, "insp", s.inspector_mode));
-
     base.child(header)
         .child(
             col()
@@ -205,18 +199,13 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 .child(message::build(s, theme, commit))
                 .child(author_row),
         )
-        .child(commit_file_controls(theme, &s.commit_files, mode_bar))
+        .child(commit_file_controls(theme, &s.commit_files, s.inspector_mode))
         .child(files::build(s, theme, files::Section::Commit))
 }
 
 fn commit_avatar(s: &AppState, theme: &'static Theme, commit: &Commit, size: f32) -> El {
-    let avatar = row().size(size, size).radius(4.0).border(1.0, theme.border_strong);
-    if let Some(img) = s.avatar_for_email(&commit.author_email).filter(|i| i.is_ready()) {
-        avatar.pixels(img.pixels())
-    } else {
-        avatar.fill(theme.author_tint(&commit.author_email)).center()
-            .child(ui_text(initials_of(&commit.author_name), 12.5, 700.0, theme.text_emphasis))
-    }
+    super::controls::author_avatar(s, theme, &commit.author_name, &commit.author_email, size, 4.0, 12.5)
+        .border(1.0, theme.border_strong)
 }
 
 fn build_range_inspector(base: El, s: &AppState, theme: &'static Theme, range: &CommitRange) -> El {
@@ -265,18 +254,15 @@ fn build_range_inspector(base: El, s: &AppState, theme: &'static Theme, range: &
                     .scroll(ScrollSpec::default()).child(list).scroll_bar(&theme.kit),
             ),
     )
-    .child(commit_file_controls(
-        theme, &s.commit_files,
-        row().w_full().center().child(view_mode_switch(theme, "insp", s.inspector_mode)),
-    ))
+    .child(commit_file_controls(theme, &s.commit_files, s.inspector_mode))
     .child(files::build(s, theme, files::Section::Commit))
 }
 
-fn commit_file_controls(theme: &'static Theme, files: &[FileChange], mode_bar: El) -> El {
+fn commit_file_controls(theme: &'static Theme, files: &[FileChange], mode: InspectorViewMode) -> El {
     col().w_full().px(12.0).pt(16.0).pb(7.0).gap(12.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.border)
         .child(summarize_changes(theme, files))
-        .child(mode_bar)
+        .child(row().w_full().center().child(view_mode_switch(theme, "insp", mode)))
 }
 
 fn view_mode_switch(theme: &'static Theme, scope: &str, mode: InspectorViewMode) -> El {
@@ -344,11 +330,7 @@ fn summarize_changes(theme: &'static Theme, files: &[FileChange]) -> El {
     out
 }
 
-pub fn status_glyph(theme: &'static Theme, status: FileStatus) -> El {
-    sized_status_glyph(theme, status, 1.0)
-}
-
-fn sized_status_glyph(theme: &'static Theme, status: FileStatus, scale: f32) -> El {
+pub fn status_glyph(theme: &'static Theme, status: FileStatus, scale: f32) -> El {
     match status {
         FileStatus::Added | FileStatus::Untracked => icon(&ICON_PLUS, 12.5 * scale).color(theme.green),
         FileStatus::Modified | FileStatus::Conflicted => {
@@ -395,7 +377,7 @@ fn changed_file_row(theme: &'static Theme, file: &FileChange, selected: bool, pl
         .fill(if selected { theme.row_selected } else { Color::TRANSPARENT })
         .hover(if selected { theme.row_selected } else { theme.row_hover })
         .center_y()
-        .child(row().w(18.0).center().child(sized_status_glyph(theme, file.status, 1.2)))
+        .child(row().w(18.0).center().child(status_glyph(theme, file.status, 1.2)))
         .child(file_name_label(theme, &file.path, show_dir))
 }
 
@@ -423,7 +405,7 @@ fn is_wip_file_selected(s: &AppState, path: &str, staged: bool) -> bool {
     )
 }
 
-fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::RepoData) -> El {
+fn build_wip_inspector(base: El, s: &AppState, theme: &'static Theme, repo: &crate::git::RepoData) -> El {
     let any_busy = s.is_op_busy();
     let busy = s.active_busy_op();
     let total = repo.total_wip_changes();
@@ -697,13 +679,7 @@ fn build_wip_inspector(s: &AppState, theme: &'static Theme, repo: &crate::git::R
                 .child(commit_btn),
         );
 
-    col()
-        .key("inspector")
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .fill(theme.panel)
-        .child(header)
+    base.child(header)
         .child(mode_bar)
         .child(split_lists)
         .child(composer)
@@ -721,23 +697,12 @@ fn build_wip_section(s: &AppState, theme: &'static Theme, staged: bool, count: u
         ("Unstaged", files::Section::Unstaged)
     };
     let action = (count > 0).then(|| {
-        let (button, loading, op) = if staged {
-            let loading = matches!(busy, Some(BusyOp::UnstageAll));
-            let button = if loading {
-                theme.unstage_loading_btn("unstage-all-btn", "Unstaging...", 25.0)
-            } else {
-                theme.unstage_outline_btn("unstage-all-btn", "Unstage All Changes", 25.0)
-            };
-            (button, loading, GitOpRequest::UnstageAll)
+        let (key, idle, active, loading, op) = if staged {
+            ("unstage-all-btn", "Unstage All Changes", "Unstaging...", matches!(busy, Some(BusyOp::UnstageAll)), GitOpRequest::UnstageAll)
         } else {
-            let loading = matches!(busy, Some(BusyOp::StageAll));
-            let button = if loading {
-                theme.stage_loading_btn("stage-all-btn", "Staging...", 25.0)
-            } else {
-                theme.stage_outline_btn("stage-all-btn", "Stage All Changes", 25.0)
-            };
-            (button, loading, GitOpRequest::StageAll)
+            ("stage-all-btn", "Stage All Changes", "Staging...", matches!(busy, Some(BusyOp::StageAll)), GitOpRequest::StageAll)
         };
+        let button = theme.patch_btn(key, if loading { active } else { idle }, 25.0, !staged, loading);
         if !loading && !s.is_op_busy() {
             button.on_press(move |s: &mut AppState| s.dispatch_op(op.clone()))
         } else {

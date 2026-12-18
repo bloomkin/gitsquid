@@ -193,7 +193,7 @@ pub fn build(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> El {
             row()
                 .w(16.0)
                 .center()
-                .child(status_glyph(theme, file_status)),
+                .child(status_glyph(theme, file_status, 1.0)),
         )
         .child(
             ui_text(d.target.path(), 13.5, 500.0, theme.text)
@@ -637,12 +637,13 @@ fn build_hunk_header_row(
     for &(name, label, progress, cached, reverse) in actions {
         let key = format!("{name}-hunk-{hunk_idx}");
         let loading = patch_busy == Some((cached, reverse));
-        let mut button = match (cached && !reverse, loading) {
-            (true, true) => theme.stage_loading_btn(key, progress, 22.0),
-            (true, false) => theme.stage_outline_btn(key, label, 22.0),
-            (false, true) => theme.unstage_loading_btn(key, progress, 22.0),
-            (false, false) => theme.unstage_outline_btn(key, label, 22.0),
-        };
+        let mut button = theme.patch_btn(
+            key,
+            if loading { progress } else { label },
+            22.0,
+            cached && !reverse,
+            loading,
+        );
         if !loading && !any_busy {
             let diff = diff.clone();
             button = button.on_press(move |s: &mut AppState| {
@@ -743,26 +744,13 @@ fn code_selection(list: El) -> El {
     list.selection_group(true)
         .selection_copy(|selection| {
             // Rune's default joins paragraphs, which collapses consecutive blank lines.
-            let lines = selection
+            let lines: Vec<_> = selection
                 .texts()
                 .iter()
                 .filter(|line| line.is_selected())
-                .map(|line| line.text());
-            let capacity = lines
-                .clone()
-                .map(|line| line.len() + 1)
-                .sum::<usize>()
-                .saturating_sub(1);
-            let mut copied = String::with_capacity(capacity);
-            let mut lines = lines;
-            if let Some(first) = lines.next() {
-                copied.push_str(first);
-                for line in lines {
-                    copied.push('\n');
-                    copied.push_str(line);
-                }
-            }
-            Some(copied)
+                .map(|line| line.text())
+                .collect();
+            Some(lines.join("\n"))
         })
         .selection_copy_html(|_| None)
 }

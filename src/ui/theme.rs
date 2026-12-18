@@ -393,50 +393,15 @@ impl Theme {
         self.authors[hash % self.authors.len()]
     }
 
-    pub fn stage_outline_btn(
+    pub(super) fn patch_btn(
         &self,
         key: impl rune::IntoMemoKey,
         label: impl rune::IntoTextStr,
         height: f32,
-    ) -> El {
-        self.patch_btn(key, label, height, self.stage, false)
-    }
-
-    pub fn unstage_outline_btn(
-        &self,
-        key: impl rune::IntoMemoKey,
-        label: impl rune::IntoTextStr,
-        height: f32,
-    ) -> El {
-        self.patch_btn(key, label, height, self.unstage, false)
-    }
-
-    pub fn stage_loading_btn(
-        &self,
-        key: impl rune::IntoMemoKey,
-        label: impl rune::IntoTextStr,
-        height: f32,
-    ) -> El {
-        self.patch_btn(key, label, height, self.stage, true)
-    }
-
-    pub fn unstage_loading_btn(
-        &self,
-        key: impl rune::IntoMemoKey,
-        label: impl rune::IntoTextStr,
-        height: f32,
-    ) -> El {
-        self.patch_btn(key, label, height, self.unstage, true)
-    }
-
-    fn patch_btn(
-        &self,
-        key: impl rune::IntoMemoKey,
-        label: impl rune::IntoTextStr,
-        height: f32,
-        role: PatchColors,
+        positive: bool,
         loading: bool,
     ) -> El {
+        let role = if positive { self.stage } else { self.unstage };
         let mut button = row()
             .key(key)
             .px(if height <= 23.5 { 8.0 } else { 9.0 })

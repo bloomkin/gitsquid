@@ -4,7 +4,7 @@ use rune::{Color, Cx, El, FileDialogOptions, Icon, TextEdit, TextStyle, col, el,
 use rune_kit::{Menu, MenuEntry, MenuItem, Placement, ScrollBar, TextInput, popover};
 
 use crate::avatars::providers::{GITHUB, GITLAB};
-use crate::config::{initials_of, repo_display_name};
+use crate::config::repo_display_name;
 use crate::git::remote::repository_web_url;
 use crate::git::{BranchDropAction, BranchDropRelation, GitOpRequest, PullMode, ResetMode};
 use crate::state::{
@@ -12,9 +12,13 @@ use crate::state::{
 };
 
 use super::controls::{
-    action_btn, close_button, current_indicator, ghost_btn, raised_btn, raised_control,
+    action_btn, close_button, current_indicator, ghost_btn, hairline, profile_badge, raised_btn,
+    raised_control, selectable_row,
 };
-use super::settings::{browse_field, labeled_field, plain_input, segmented_bar, setting_toggle_row, wrap_input_box};
+use super::settings::{
+    browse_field, labeled_field, plain_input, segment_label, segmented_bar, setting_toggle_row,
+    settings_segment, wrap_input_box,
+};
 use super::theme::{
     ICON_ALERT, ICON_BRANCH, ICON_CHECK, ICON_COPY, ICON_EXTERNAL_LINK, ICON_FETCH, ICON_FOLDER,
     ICON_LAYERS, ICON_PLUS, ICON_POP, ICON_PUSH, ICON_REMOTE, ICON_SETTINGS, ICON_STASH,
@@ -91,24 +95,11 @@ fn build_popover(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             );
             for (idx, g) in s.config.groups.iter().enumerate() {
                 let active = idx == s.config.active_group;
-                let mut r = row()
-                    .key(format!("grp-pick-{idx}"))
-                    .w_full()
+                let mut r = selectable_row(theme, format!("grp-pick-{idx}"), active)
                     .h(30.0)
                     .px(8.0)
                     .gap(8.0)
                     .radius(4.0)
-                    .fill(if active {
-                        theme.row_selected
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .hover(if active {
-                        theme.row_selected
-                    } else {
-                        theme.row_hover
-                    })
-                    .center_y()
                     .on_press(move |s: &mut AppState| s.switch_group(idx))
                     .child(
                         ui_text(&g.name, 12.5, if active { 600.0 } else { 400.0 }, theme.text)
@@ -130,15 +121,10 @@ fn build_popover(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
                 body = body.child(r);
             }
             body = body
-                .child(row().w_full().h(1.0).my(4.0).fill(theme.border))
+                .child(hairline(theme).my(4.0))
                 .child(
-                    pop_row_icon(theme, "grp-new-btn", &ICON_PLUS, "New repository group...").on_press(
-                        |s: &mut AppState| {
-                            s.popover = None;
-                            s.dialog_input1 = TextEdit::default();
-                            s.modal = Some(ModalState::NewGroup);
-                        },
-                    ),
+                    pop_row_icon(theme, "grp-new-btn", &ICON_PLUS, "New repository group...")
+                        .on_press(|s: &mut AppState| s.open_dialog(ModalState::NewGroup)),
                 )
                 .child(
                     pop_row_icon(theme, "grp-manage-btn", &ICON_SETTINGS, "Manage groups...")
@@ -165,6 +151,22 @@ fn git_item(title: impl Into<String>, op: GitOpRequest) -> MenuItem {
     MenuItem::new(title).on_select(move |s: &mut AppState| s.dispatch_op(op.clone()))
 }
 
+fn ctx_item(title: impl Into<String>, f: impl Fn(&mut AppState) + 'static) -> MenuItem {
+    MenuItem::new(title).on_select(move |s: &mut AppState| {
+        s.close_context_menu();
+        f(s);
+    })
+}
+
+fn copy_item(title: &'static str, value: String) -> MenuItem {
+    MenuItem::new(title)
+        .icon(&ICON_COPY)
+        .on_select_tx(move |s: &mut AppState, tx| {
+            tx.copy(value.clone());
+            s.close_context_menu();
+        })
+}
+
 fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
     let Some(ctx) = &s.context_menu else { return };
     let mut menu = Menu::new("ctx-menu")
@@ -181,18 +183,16 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
             }).description(detail);
             if *relation == BranchDropRelation::Ancestor && !dragged_tag {
                 let drop = drop.clone();
-                menu = menu.item(MenuItem::new("Reset…")
-                    .description(format!("{source} to {target}"))
-                    .key("branch-drop-reset").danger(true)
-                    .on_select(move |s: &mut AppState| {
-                        s.close_context_menu();
-                        s.dialog_reset_mode = ResetMode::Mixed;
-                        s.modal = Some(ModalState::ResetConfirm {
-                            sha: drop.target_sha.clone(),
-                            short: drop.target_label().into(),
-                            branch_drop: Some(drop.clone()),
-                        });
-                    }));
+                menu = menu.item(ctx_item("Reset…", move |s| {
+                    s.open_dialog(ModalState::ResetConfirm {
+                        sha: drop.target_sha.clone(),
+                        short: drop.target_label().into(),
+                        branch_drop: Some(drop.clone()),
+                    });
+                })
+                .description(format!("{source} to {target}"))
+                .key("branch-drop-reset")
+                .danger(true));
             } else {
                 if *relation == BranchDropRelation::Descendant && drop.source.target_sha != drop.target_sha {
                     menu = menu.item(item("Fast-forward", format!("{source} to {target}"), BranchDropAction::FastForward)
@@ -238,25 +238,13 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                 None => "Select Profile...".into(),
             };
             menu = menu
-                .item(MenuItem::new(identity_label).icon(&ICON_SETTINGS).on_select(
-                    move |s: &mut AppState| {
-                        s.context_menu = None;
-                        s.open_profile_picker_for_repo(path_prof.clone());
-                    },
-                ))
-                .item(MenuItem::new("Copy Repo Path").icon(&ICON_COPY).on_select_tx(
-                    move |s: &mut AppState, tx| {
-                        tx.copy(path_copy.clone());
-                        s.context_menu = None;
-                    },
-                ))
+                .item(
+                    ctx_item(identity_label, move |s| s.open_profile_picker_for_repo(path_prof.clone()))
+                        .icon(&ICON_SETTINGS),
+                )
+                .item(copy_item("Copy Repo Path", path_copy))
                 .separator()
-                .item(MenuItem::new("Close Tab").danger(true).on_select(
-                    move |s: &mut AppState| {
-                        s.context_menu = None;
-                        s.close_repo_tab(idx);
-                    },
-                ));
+                .item(ctx_item("Close Tab", move |s| s.close_repo_tab(idx)).danger(true));
         }
         ContextTarget::LocalBranch { name, is_head, submenu } => {
             let Some(repo) = s.repo.as_ref() else { return };
@@ -434,31 +422,22 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
             let p1 = path.clone();
             let p2 = path.clone();
             let open_path = path.clone();
-            menu = menu.item(
-                MenuItem::new("Open Worktree")
-                    .icon(&ICON_WORKTREE)
-                    .disabled(s.active_repo_path() == Some(path.as_str()))
-                    .on_select(move |s: &mut AppState| {
-                        s.close_context_menu();
-                        s.open_worktree(&open_path);
-                    }),
-            ).item(
-                MenuItem::new("Open in New Tab")
-                    .icon(&ICON_WORKTREE)
-                    .on_select(move |s: &mut AppState| {
-                        s.context_menu = None;
-                        s.add_and_open_repo(&p1);
-                    }),
-            );
+            menu = menu
+                .item(
+                    ctx_item("Open Worktree", move |s| { s.open_worktree(&open_path); })
+                        .icon(&ICON_WORKTREE)
+                        .disabled(s.active_repo_path() == Some(path.as_str())),
+                )
+                .item(
+                    ctx_item("Open in New Tab", move |s| s.add_and_open_repo(&p1))
+                        .icon(&ICON_WORKTREE),
+                );
             if !*is_main && s.active_repo_path() != Some(path.as_str()) {
                 menu = menu.separator().item(
-                    MenuItem::new("Remove Worktree...")
-                        .danger(true)
-                        .on_select(move |s: &mut AppState| {
-                            s.context_menu = None;
-                            s.dialog_flag = false;
-                            s.modal = Some(ModalState::RemoveWorktreeConfirm { path: p2.clone() });
-                        }),
+                    ctx_item("Remove Worktree...", move |s| {
+                        s.open_dialog(ModalState::RemoveWorktreeConfirm { path: p2.clone() });
+                    })
+                    .danger(true),
                 );
             }
         }
@@ -466,15 +445,13 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
             let p_open = path.clone();
             menu = menu
                 .item(
-                    MenuItem::new("Open Submodule in Tab")
-                        .icon(&ICON_SUBMODULE)
-                        .on_select(move |s: &mut AppState| {
-                            s.context_menu = None;
-                            if let Some(root) = s.active_repo_path().map(str::to_string) {
-                                let abs = Path::new(&root).join(&p_open).to_string_lossy().into_owned();
-                                s.add_and_open_repo(&abs);
-                            }
-                        }),
+                    ctx_item("Open Submodule in Tab", move |s| {
+                        if let Some(root) = s.active_repo_path().map(str::to_string) {
+                            let abs = Path::new(&root).join(&p_open).to_string_lossy().into_owned();
+                            s.add_and_open_repo(&abs);
+                        }
+                    })
+                    .icon(&ICON_SUBMODULE),
                 )
                 .item(git_item("Update Submodule", GitOpRequest::SubmoduleUpdate {
                     path: Some(path.clone()), init: false,
@@ -505,56 +482,34 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
             let s_copy = sha.clone();
             menu = menu
                 .item(
-                    MenuItem::new("Create branch here...")
-                        .icon(&ICON_BRANCH)
-                        .on_select(move |s: &mut AppState| {
-                            s.context_menu = None;
-                            s.dialog_input1 = TextEdit::default();
-                            s.dialog_flag = true;
-                            s.modal = Some(ModalState::CreateBranch {
-                                start_point: s_br.clone(),
-                            });
-                        }),
+                    ctx_item("Create branch here...", move |s| {
+                        s.open_dialog(ModalState::CreateBranch { start_point: s_br.clone() });
+                    })
+                    .icon(&ICON_BRANCH),
                 )
                 .item(
-                    MenuItem::new("Create tag here...")
-                        .key("commit-create-tag")
-                        .icon(&ICON_TAG)
-                        .on_select(move |s: &mut AppState| {
-                            s.context_menu = None;
-                            s.dialog_input1 = TextEdit::default();
-                            s.dialog_input2 = TextEdit::default();
-                            s.modal = Some(ModalState::CreateTag {
-                                target_sha: s_tag.clone(),
-                            });
-                        }),
+                    ctx_item("Create tag here...", move |s| {
+                        s.open_dialog(ModalState::CreateTag { target_sha: s_tag.clone() });
+                    })
+                    .key("commit-create-tag")
+                    .icon(&ICON_TAG),
                 )
                 .item(git_item("Checkout this commit", GitOpRequest::Checkout(sha.clone())))
                 .separator()
                 .item(git_item("Cherry-pick commit", GitOpRequest::CherryPick(sha.clone())))
                 .item(git_item("Revert commit", GitOpRequest::RevertCommit(sha.clone())))
                 .item(
-                    MenuItem::new(format!("Reset HEAD to {short}..."))
-                        .danger(true)
-                        .on_select(move |s: &mut AppState| {
-                            s.context_menu = None;
-                            s.dialog_reset_mode = ResetMode::Mixed;
-                            s.modal = Some(ModalState::ResetConfirm {
-                                sha: s_rst.clone(),
-                                short: sh_rst.clone(),
-                                branch_drop: None,
-                            });
-                        }),
+                    ctx_item(format!("Reset HEAD to {short}..."), move |s| {
+                        s.open_dialog(ModalState::ResetConfirm {
+                            sha: s_rst.clone(),
+                            short: sh_rst.clone(),
+                            branch_drop: None,
+                        });
+                    })
+                    .danger(true),
                 )
                 .separator()
-                .item(
-                    MenuItem::new("Copy Commit SHA")
-                        .icon(&ICON_COPY)
-                        .on_select_tx(move |s: &mut AppState, tx| {
-                            tx.copy(s_copy.clone());
-                            s.context_menu = None;
-                        }),
-                );
+                .item(copy_item("Copy Commit SHA", s_copy));
         }
         ContextTarget::WipFile {
             path,
@@ -568,15 +523,15 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
                 let untracked = *untracked;
                 menu = menu
                     .item(git_item("Stage file", GitOpRequest::StageFile(path.clone())))
-                    .item(MenuItem::new("Discard changes...").danger(true).on_select(
-                        move |s: &mut AppState| {
-                            s.context_menu = None;
-                            s.modal = Some(ModalState::DiscardConfirm {
+                    .item(
+                        ctx_item("Discard changes...", move |s| {
+                            s.open_dialog(ModalState::DiscardConfirm {
                                 path: path.clone(),
                                 untracked,
                             });
-                        },
-                    ));
+                        })
+                        .danger(true),
+                    );
             }
         }
     }
@@ -685,7 +640,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             {
                 if !value.is_empty() {
                     if idx > 0 {
-                        rows = rows.child(el().w_full().h(1.0).fill(theme.border));
+                        rows = rows.child(hairline(theme));
                     }
                     let val_font = if is_mono {
                         mono_font(12.0, 400.0)
@@ -861,30 +816,10 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             let hard = mode == ResetMode::Hard;
             let mode_seg = |label: &'static str, target_mode: ResetMode| {
                 let active = mode == target_mode;
-                row()
-                    .key(format!("rst-mode-{label}"))
+                settings_segment(theme, format!("rst-mode-{label}"), active)
                     .grow(1.0)
-                    .h_full()
-                    .fill(if active {
-                        theme.row_selected
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .hover(if active {
-                        theme.row_selected
-                    } else {
-                        theme.row_hover
-                    })
-                    .center()
                     .on_press(move |s: &mut AppState| s.dialog_reset_mode = target_mode)
-                    .child(
-                        ui_text(
-                            label,
-                            12.5,
-                            if active { 600.0 } else { 500.0 },
-                            if active { theme.text } else { theme.text_dim },
-                        ),
-                    )
+                    .child(segment_label(theme, label, active, false))
             };
             let mode_note = match mode {
                 ResetMode::Soft => {
@@ -962,12 +897,7 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
             } else {
                 "This permanently discards all unstaged modifications in this file."
             })
-            .child(inset_detail_box(
-                theme,
-                mono_text(path, 12.5, 400.0, theme.text)
-                    .wrap(),
-                theme.border,
-            ))
+            .child(modal_detail(theme, path, 400.0))
             .confirm(
                 theme,
                 if unt { "Delete file" } else { "Discard" },
@@ -1374,56 +1304,56 @@ impl DialogTextField {
     }
 }
 
+fn trimmed_inputs(s: &AppState) -> Option<(String, String)> {
+    let first = s.dialog_input1.text.trim();
+    let second = s.dialog_input2.text.trim();
+    (!first.is_empty() && !second.is_empty()).then(|| (first.to_owned(), second.to_owned()))
+}
+
+fn dispatch_dialog_op(s: &mut AppState, op: GitOpRequest) {
+    s.modal = None;
+    s.dispatch_op(op);
+}
+
 fn submit_create_branch(s: &mut AppState, start_point: &str) {
     let name = s.dialog_input1.text.trim().to_string();
-    if name.is_empty() {
-        return;
+    if !name.is_empty() {
+        let checkout = s.dialog_flag;
+        dispatch_dialog_op(s, GitOpRequest::CreateBranch {
+            name,
+            start_point: start_point.to_string(),
+            checkout,
+        });
     }
-    let checkout = s.dialog_flag;
-    s.modal = None;
-    s.dispatch_op(GitOpRequest::CreateBranch {
-        name,
-        start_point: start_point.to_string(),
-        checkout,
-    });
 }
 
 fn submit_create_tag(s: &mut AppState, target_sha: &str) {
-    let n = s.dialog_input1.text.trim().to_string();
-    if n.is_empty() {
-        return;
+    let name = s.dialog_input1.text.trim().to_string();
+    if !name.is_empty() {
+        let message = s.dialog_input2.text.trim().to_string();
+        dispatch_dialog_op(s, GitOpRequest::CreateTag {
+            name,
+            target: target_sha.to_string(),
+            message,
+        });
     }
-    let m = s.dialog_input2.text.trim().to_string();
-    s.modal = None;
-    s.dispatch_op(GitOpRequest::CreateTag {
-        name: n,
-        target: target_sha.to_string(),
-        message: m,
-    });
 }
 
 fn submit_add_remote(s: &mut AppState) {
-    let name = s.dialog_input1.text.trim().to_string();
-    let url = s.dialog_input2.text.trim().to_string();
-    if !name.is_empty() && !url.is_empty() {
-        s.modal = None;
-        s.dispatch_op(GitOpRequest::AddRemote { name, url });
+    if let Some((name, url)) = trimmed_inputs(s) {
+        dispatch_dialog_op(s, GitOpRequest::AddRemote { name, url });
     }
 }
 
 fn submit_add_worktree(s: &mut AppState) {
-    let path = s.dialog_input1.text.trim().to_string();
-    let branch = s.dialog_input2.text.trim().to_string();
-    if !path.is_empty() && !branch.is_empty() {
-        s.modal = None;
-        s.dispatch_op(GitOpRequest::AddWorktree { path, branch, create_branch: s.dialog_flag });
+    if let Some((path, branch)) = trimmed_inputs(s) {
+        let create_branch = s.dialog_flag;
+        dispatch_dialog_op(s, GitOpRequest::AddWorktree { path, branch, create_branch });
     }
 }
 
 fn submit_clone_repo(s: &mut AppState) {
-    let url = s.dialog_input1.text.trim().to_string();
-    let dest = s.dialog_input2.text.trim().to_string();
-    if !url.is_empty() && !dest.is_empty() {
+    if let Some((url, dest)) = trimmed_inputs(s) {
         s.open_profile_picker_for_repo(dest);
         if let Some(ModalState::SelectRepoProfile { clone_url, .. }) = &mut s.modal {
             *clone_url = Some(url);
@@ -1432,11 +1362,8 @@ fn submit_clone_repo(s: &mut AppState) {
 }
 
 fn submit_add_submodule(s: &mut AppState) {
-    let url = s.dialog_input1.text.trim().to_string();
-    let path = s.dialog_input2.text.trim().to_string();
-    if !url.is_empty() && !path.is_empty() {
-        s.modal = None;
-        s.dispatch_op(GitOpRequest::SubmoduleAdd { url, path });
+    if let Some((url, path)) = trimmed_inputs(s) {
+        dispatch_dialog_op(s, GitOpRequest::SubmoduleAdd { url, path });
     }
 }
 
@@ -1448,6 +1375,14 @@ fn submit_new_group(s: &mut AppState) {
         s.modal = None;
         s.repo = None;
         s.request_load_active_repo();
+    }
+}
+
+fn apply_selected_profile(s: &mut AppState, repo_path: &str, clone_url: Option<&str>, pid: &str) {
+    if let Some(url) = clone_url {
+        s.clone_with_profile(repo_path, url, pid);
+    } else {
+        s.assign_repo_profile(repo_path, pid, false);
     }
 }
 
@@ -1498,45 +1433,22 @@ fn select_profile_modal(
             .border(1.0, theme.border);
         for (idx, prof) in s.config.profiles.iter().enumerate() {
             if idx > 0 {
-                list = list.child(el().w_full().h(1.0).fill(theme.border));
+                list = list.child(hairline(theme));
             }
             let pid = prof.id.clone();
             let rp = repo_path.to_string();
             let url = clone_url.map(str::to_string);
             let active = selected_id == Some(prof.id.as_str());
             let badge_color = parse_hex(&prof.color);
-            let mut item = row()
-                .key(format!("pick-prof-{}", prof.id))
-                .w_full()
+            let mut item = selectable_row(theme, format!("pick-prof-{}", prof.id), active)
+                .radius(0.0)
                 .px(12.0)
                 .py(10.0)
                 .gap(10.0)
-                .fill(if active {
-                    theme.row_selected
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(if active {
-                    theme.row_selected
-                } else {
-                    theme.row_hover
-                })
-                .center_y()
                 .on_press(move |s: &mut AppState| {
-                    if let Some(url) = &url {
-                        s.clone_with_profile(&rp, url, &pid);
-                    } else {
-                        s.assign_repo_profile(&rp, &pid, false);
-                    }
+                    apply_selected_profile(s, &rp, url.as_deref(), &pid);
                 })
-                .child(
-                    row()
-                        .size(30.0, 30.0)
-                        .radius(5.0)
-                        .fill(badge_color)
-                        .center()
-                        .child(ui_text(initials_of(&prof.name), 12.0, 700.0, Theme::contrast_ink(badge_color))),
-                )
+                .child(profile_badge(&prof.name, badge_color, 30.0, 5.0, 12.0))
                 .child(
                     col()
                         .grow(1.0)
@@ -1613,11 +1525,7 @@ fn select_profile_modal(
             move |s| {
                 if let Some(pid) = super::settings::save_profile_from_editor(s) {
                     s.profile_editor.id = Some(pid.clone());
-                    if let Some(url) = &url {
-                        s.clone_with_profile(&rp, url, &pid);
-                    } else {
-                        s.assign_repo_profile(&rp, &pid, false);
-                    }
+                    apply_selected_profile(s, &rp, url.as_deref(), &pid);
                 }
             },
         ));

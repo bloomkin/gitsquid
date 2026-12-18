@@ -1,5 +1,5 @@
-use rune::{Color, Cursor, El, Key, Phase, ScrollSpec, Transition, col, row};
-use rune_kit::{ScrollBar, TextArea, TextInput};
+use rune::{Color, Cursor, El, Key, Phase, Transition, col, row};
+use rune_kit::{TextArea, TextInput};
 
 use crate::config::DEFAULT_COMMIT_MESSAGE_HEIGHT;
 use crate::git::Commit;
@@ -89,15 +89,11 @@ pub(super) fn build(s: &AppState, theme: &'static Theme, commit: &Commit) -> El 
                 .label("Edit commit message")
                 .on_press(AppState::edit_selected_message);
         }
-        card = card.child(
-            col()
-                .key("commit-message-scroll")
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(content)
-                .scroll_bar(&theme.kit),
-        );
+        card = card.child(crate::ui::controls::scroll_column(
+            theme,
+            "commit-message-scroll",
+            content,
+        ));
     }
 
     let divider = row()

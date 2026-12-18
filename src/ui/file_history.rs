@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
-use rune::{Align, Color, El, Phase, ScrollSpec, col, el, icon, oklch, row};
+use rune::{Align, Color, El, Phase, ScrollSpec, col, icon, oklch, row};
 use rune_kit::ScrollBar;
 
-use crate::config::{default_file_history_pane_fractions, initials_of};
+use crate::config::default_file_history_pane_fractions;
 use crate::git::DiffTarget;
 use crate::state::{ActiveDivider, AppState, FileBlameLine, FileHistoryState};
 
@@ -131,7 +131,7 @@ fn revision_list(s: &AppState, history: &FileHistoryState, width: f32, theme: &'
                 list = list.child(
                     revision_row(theme, format!("fhist-{}", commit.sha), target, &history.selected)
                         .h(48.0)
-                        .child(author_avatar(s, theme, &commit.author_name, &commit.author_email, 24.0))
+                        .child(super::controls::author_avatar(s, theme, &commit.author_name, &commit.author_email, 24.0, 3.0, 24.0 * 0.51))
                         .child(
                             col().grow(1.0).min_w(0.0).gap(2.0)
                                 .child(ui_text(&commit.subject, 12.0, 550.0, theme.text).truncate())
@@ -223,22 +223,13 @@ pub(super) fn blame_gutter(s: &AppState, blame: &[FileBlameLine], index: usize, 
         };
         gutter = gutter.key(format!("blame-line-{}", index + 1))
             .label(format!("{author} · {subject}"))
-            .child(author_avatar(s, theme, author, email, 15.0).mt(3.0))
+            .child(super::controls::author_avatar(s, theme, author, email, 15.0, 3.0, 15.0 * 0.51).mt(3.0))
             .child(ui_text(subject, 11.5, 500.0, theme.text_dim).grow(1.0).min_w(0.0).py(2.0).truncate())
             .children((width >= 200.0).then(|| {
                 mono_text(format_timestamp(timestamp, false), 10.5, 400.0, theme.text_muted).py(2.0)
             }));
     }
     gutter
-}
-
-fn author_avatar(s: &AppState, theme: &Theme, author: &str, email: &str, size: f32) -> El {
-    if let Some(image) = s.avatar_for_email(email).filter(|image| image.is_ready()) {
-        el().size(size, size).radius(3.0).pixels(image.pixels())
-    } else {
-        row().size(size, size).radius(3.0).center().fill(theme.author_tint(email))
-            .child(ui_text(initials_of(author), size * 0.51, 700.0, theme.text_emphasis))
-    }
 }
 
 fn status(theme: &Theme, message: &str) -> El {

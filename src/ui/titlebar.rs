@@ -196,11 +196,7 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
                 }
             });
         })
-        .on_secondary_press(|s: &mut AppState, _, _| {
-            s.dialog_input1 = rune::TextEdit::default();
-            s.dialog_input2 = rune::TextEdit::default();
-            s.modal = Some(ModalState::CloneRepo);
-        })
+        .on_secondary_press(|s: &mut AppState, _, _| s.open_dialog(ModalState::CloneRepo))
         .child(icon(&ICON_PLUS, 15.0).color(theme.text_dim));
 
     let tab_strip = row()

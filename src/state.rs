@@ -538,7 +538,6 @@ fn busy_op_for(op: &GitOpRequest) -> BusyOp {
             BusyOp::Push
         }
         GitOpRequest::Commit { amend_head, .. } => BusyOp::Commit { amend: amend_head.is_some() },
-        GitOpRequest::RewriteMessage { .. } | GitOpRequest::Squash { .. } => BusyOp::Other,
         GitOpRequest::CreateBranch { .. }
         | GitOpRequest::Checkout(_)
         | GitOpRequest::CheckoutTracking { .. }
@@ -566,19 +565,7 @@ fn busy_op_for(op: &GitOpRequest) -> BusyOp {
             cached: *cached,
             reverse: *reverse,
         },
-        GitOpRequest::DiscardFile { .. }
-        | GitOpRequest::CreateTag { .. }
-        | GitOpRequest::DeleteTag(_)
-        | GitOpRequest::CherryPick(_)
-        | GitOpRequest::RevertCommit(_)
-        | GitOpRequest::Reset { .. }
-        | GitOpRequest::AddRemote { .. }
-        | GitOpRequest::RemoveRemote(_)
-        | GitOpRequest::AddWorktree { .. }
-        | GitOpRequest::RemoveWorktree { .. }
-        | GitOpRequest::SubmoduleUpdate { .. }
-        | GitOpRequest::SubmoduleSync(_)
-        | GitOpRequest::SubmoduleAdd { .. } => BusyOp::Other,
+        _ => BusyOp::Other,
     }
 }
 
@@ -837,20 +824,30 @@ impl AppState {
         (self.active_repo_path() == Some(op.repo.as_str())).then_some(&op.kind)
     }
 
+    fn send_job(&self, job: GitJob) -> bool {
+        self.worker.as_ref().is_some_and(|tx| tx.send(job).is_ok())
+    }
+
+    pub fn open_dialog(&mut self, modal: ModalState) {
+        self.dialog_input1 = TextEdit::default();
+        self.dialog_input2 = TextEdit::default();
+        self.dialog_flag = matches!(modal, ModalState::CreateBranch { .. } | ModalState::AddWorktree);
+        self.dialog_reset_mode = ResetMode::Mixed;
+        self.popover = None;
+        self.close_context_menu();
+        self.modal = Some(modal);
+    }
+
     pub fn set_window_visible(&mut self, visible: bool) {
         let was_visible = self.window_visible.swap(visible, Ordering::AcqRel);
-        if visible && !was_visible && let Some(worker) = &self.worker {
-            let _ = worker.send(GitJob::CheckVisibleRepo);
+        if visible && !was_visible {
+            self.send_job(GitJob::CheckVisibleRepo);
         }
     }
 
     pub fn is_active_repo_fetching(&self) -> bool {
         matches!(self.active_busy_op(), Some(BusyOp::Fetch))
-            || self
-                .auto_fetching_repo
-                .as_deref()
-                .zip(self.active_repo_path())
-                .is_some_and(|(a, b)| a == b)
+            || self.active_repo_path().is_some_and(|p| self.auto_fetching_repo.as_deref() == Some(p))
     }
 
     pub fn avatar_for_email(&self, email: &str) -> Option<&Image> {
@@ -1098,13 +1095,13 @@ impl AppState {
         if self.load_gen != epoch || self.active_repo_path() != Some(&repo) {
             return;
         }
-        if result.is_none() || self.identity_revision.get() != revision {
+        let Some(result) = result.filter(|_| self.identity_revision.get() == revision) else {
             if !self.identity_status.contains_key(&repo) {
                 self.ensure_profile_for_active_repo();
             }
             return;
-        }
-        let (status, pick_profile) = match result.unwrap() {
+        };
+        let (status, pick_profile) = match result {
             Ok(Some(id)) => {
                 if self.config.profile_for_repo(&repo).is_none() {
                     self.config.bind_repo_profile(&repo, &id);
@@ -1143,12 +1140,7 @@ impl AppState {
     fn set_identity_status(&mut self, repo: &str, status: Result<(), String>) {
         let profile = status.is_ok().then(|| self.config.profile_for_repo(repo).cloned()).flatten();
         self.identity_status.insert(repo.to_string(), status);
-        if let Some(tx) = &self.worker {
-            let _ = tx.send(GitJob::UpdateWatchIdentity {
-                repo: repo.into(),
-                profile,
-            });
-        }
+        self.send_job(GitJob::UpdateWatchIdentity { repo: repo.into(), profile });
     }
 
     pub fn assign_repo_profile(&mut self, repo: &str, id: &str, confirmed: bool) {
@@ -1221,22 +1213,36 @@ impl AppState {
         Ok(())
     }
 
-    pub fn sync_edited_profile(&mut self, id: &str) {
+    fn for_each_profile_repo(
+        &mut self,
+        id: &str,
+        conflict_msg: &str,
+        mut apply: impl FnMut(&mut Self, &str, Result<(), String>) -> Result<(), String>,
+    ) -> Vec<String> {
         self.invalidate_profile_checks();
+        let mut errors = Vec::new();
+        for path in self.paths_for_profile(id) {
+            let check = self.check_linked_profiles(&path, id, conflict_msg);
+            if let Err(error) = apply(self, &path, check) {
+                errors.push(format!("{path}: {error}"));
+            }
+        }
+        errors
+    }
+
+    pub fn sync_edited_profile(&mut self, id: &str) {
         let Some(profile) = self.config.profile_by_id(id).cloned() else {
             return;
         };
-        let paths = self.paths_for_profile(id);
-        let mut errors = Vec::new();
-        for path in paths {
-            let result = self
-                .check_linked_profiles(&path, id, "Choose one profile for the linked worktrees")
-                .and_then(|()| identity::sync(&path, &profile));
-            if let Err(error) = &result {
-                errors.push(format!("{path}: {error}"));
-            }
-            self.set_identity_status(&path, result);
-        }
+        let errors = self.for_each_profile_repo(
+            id,
+            "Choose one profile for the linked worktrees",
+            |s, path, check| {
+                let result = check.and_then(|()| identity::sync(path, &profile));
+                s.set_identity_status(path, result.clone());
+                result
+            },
+        );
         if errors.is_empty() {
             self.notify_success("Saved profile");
         } else {
@@ -1245,21 +1251,16 @@ impl AppState {
     }
 
     pub fn delete_repo_profile(&mut self, id: &str) {
-        self.invalidate_profile_checks();
-        let paths = self.paths_for_profile(id);
-        let mut errors = Vec::new();
-        for path in paths {
-            let result = self
-                .check_linked_profiles(&path, id, "Choose one profile for the linked worktrees first")
-                .and_then(|()| identity::remove(&path));
-            match result {
-                Ok(()) => {
-                    self.config.repo_profiles.remove(&path);
-                    self.set_identity_status(&path, Err("Select a repository profile".into()));
-                }
-                Err(error) => errors.push(format!("{path}: {error}")),
-            }
-        }
+        let errors = self.for_each_profile_repo(
+            id,
+            "Choose one profile for the linked worktrees first",
+            |s, path, check| {
+                check.and_then(|()| identity::remove(path))?;
+                s.config.repo_profiles.remove(path);
+                s.set_identity_status(path, Err("Select a repository profile".into()));
+                Ok(())
+            },
+        );
         if errors.is_empty() {
             self.config.delete_profile(id);
             let next = self.config.profiles.first().cloned();
@@ -1305,12 +1306,10 @@ impl AppState {
         if owns_dialog {
             self.modal = None;
         }
-        if identity.is_ok() {
-            if self.config.bind_repo_profile(&repo, profile_id) {
-                self.save_config();
-            }
-        } else if let Err(error) = identity {
-            self.notify_error(error);
+        match identity {
+            Ok(()) if self.config.bind_repo_profile(&repo, profile_id) => self.save_config(),
+            Ok(()) => {}
+            Err(error) => self.notify_error(error),
         }
         if owns_dialog && self.config.active_group().id == group_id {
             self.open_repo_path(repo);
@@ -1468,29 +1467,25 @@ impl AppState {
             self.clear_active_repo_view();
             self.repo_loading = false;
             self.graph_version += 1;
-            if let Some(tx) = &self.worker {
-                let _ = tx.send(GitJob::ClearWatch);
-            }
+            self.send_job(GitJob::ClearWatch);
             return;
         };
         let epoch = self.load_gen;
         self.repo_loading = true;
         self.identity_status.remove(&repo);
-        if let Some(tx) = &self.worker {
-            let _ = tx.send(GitJob::LoadRepo {
-                repo,
-                max_commits: self.history_limit(),
-                epoch,
-            });
-        }
+        self.send_job(GitJob::LoadRepo {
+            repo,
+            max_commits: self.history_limit(),
+            epoch,
+        });
     }
 
     pub fn request_repo_details(&mut self, epoch: u64) {
         if epoch != self.load_gen {
             return;
         }
-        if let (Some(repo), Some(worker)) = (self.active_repo_path(), &self.worker) {
-            let _ = worker.send(GitJob::LoadSidebar { repo: repo.into(), epoch });
+        if let Some(repo) = self.active_repo_path() {
+            self.send_job(GitJob::LoadSidebar { repo: repo.into(), epoch });
         }
         self.ensure_profile_for_active_repo();
     }
@@ -1533,11 +1528,15 @@ impl AppState {
         self.diff_read.cancel();
         self.inspector_files.clear();
         self.sidebar_cache.clear();
-        self.commit_files = Vec::new();
+        self.clear_commit_selection_details();
+        self.reset_diff_scroll_metrics();
+    }
+
+    fn clear_commit_selection_details(&mut self) {
+        self.commit_files.clear();
         self.commit_files_sha = None;
         self.commit_metadata = None;
         self.message_edit = None;
-        self.reset_diff_scroll_metrics();
     }
 
     fn clear_active_repo_view(&mut self) {
@@ -1596,17 +1595,15 @@ impl AppState {
             self.request_selected_commit_files(sha);
         }
         self.reload_active_diff();
-        if let Some(tx) = &self.worker {
-            let _ = tx.send(GitJob::WatchCachedRepo {
-                repo: path,
-                max_commits: self.history_limit(),
-                epoch: self.load_gen,
-                fingerprint,
-                has_remotes,
-                sidebar_loaded,
-                worktrees,
-            });
-        }
+        self.send_job(GitJob::WatchCachedRepo {
+            repo: path,
+            max_commits: self.history_limit(),
+            epoch: self.load_gen,
+            fingerprint,
+            has_remotes,
+            sidebar_loaded,
+            worktrees,
+        });
         self.ensure_profile_for_active_repo();
     }
 
@@ -1767,11 +1764,9 @@ impl AppState {
             }
         } else {
             self.tab.selected_commit = Some(sha.clone());
-            self.commit_metadata = None;
-            self.message_edit = None;
             self.tab.selected_file_path = None;
             self.tab.expanded_inspector_folders.clear();
-            self.commit_files.clear();
+            self.clear_commit_selection_details();
         }
         if linked_wip || sha == "__wip__" {
             self.inspector_read.cancel();
@@ -1791,10 +1786,7 @@ impl AppState {
                 self.close_diff();
                 self.tab.commit_range = Some(Arc::new(range));
                 self.tab.expanded_inspector_folders.clear();
-                self.commit_metadata = None;
-                self.message_edit = None;
-                self.commit_files.clear();
-                self.commit_files_sha = None;
+                self.clear_commit_selection_details();
                 self.request_selected_commit_files(sha);
             }
         } else {
@@ -2186,8 +2178,8 @@ impl AppState {
     }
 
     pub fn confirm_git_action(&mut self) {
-        if let Some(ModalState::ConfirmGitAction(_)) = self.modal
-            && let Some(ModalState::ConfirmGitAction(action)) = self.modal.take()
+        if let Some(ModalState::ConfirmGitAction(action)) =
+            self.modal.take_if(|m| matches!(m, ModalState::ConfirmGitAction(_)))
             && self.active_repo_path() == Some(action.repo.as_str())
             && !self.is_op_busy()
         {
@@ -2224,15 +2216,13 @@ impl AppState {
         });
         self.popover = None;
         self.close_context_menu();
-        if let Some(tx) = &self.worker {
-            let _ = tx.send(GitJob::RunOp {
-                op_id,
-                profile,
-                repo,
-                op,
-                max_commits: self.history_limit(),
-            });
-        }
+        self.send_job(GitJob::RunOp {
+            op_id,
+            profile,
+            repo,
+            op,
+            max_commits: self.history_limit(),
+        });
     }
 
     pub fn on_repo_sidebar_loaded(&mut self, epoch: u64, sidebar: crate::git::repo::RepoSidebar) {
@@ -2292,10 +2282,7 @@ impl AppState {
             Some(sha) => self.select_commit(sha),
             None => {
                 self.tab.selected_commit = None;
-                self.commit_files.clear();
-                self.commit_files_sha = None;
-                self.commit_metadata = None;
-                self.message_edit = None;
+                self.clear_commit_selection_details();
             }
         }
         self.sync_open_wip_diff();
@@ -2326,6 +2313,21 @@ impl AppState {
         }
     }
 
+    fn apply_commit_files(&mut self, res: Result<Vec<FileChange>, String>, sha: Option<String>) {
+        match res {
+            Ok(files) => {
+                if self.commit_files != files {
+                    self.inspector_files.invalidate_commit();
+                    self.commit_files = files;
+                }
+                if sha.is_some() {
+                    self.commit_files_sha = sha;
+                }
+            }
+            Err(error) => self.notify_error(error),
+        }
+    }
+
     pub fn on_commit_files_loaded(
         &mut self,
         epoch: u64,
@@ -2333,35 +2335,40 @@ impl AppState {
         res: Result<Vec<FileChange>, String>,
         metadata: Option<CommitMetadata>,
     ) {
-        if epoch != self.load_gen || self.tab.commit_range.is_some()
+        if epoch != self.load_gen
+            || self.tab.commit_range.is_some()
             || self.tab.selected_commit.as_deref() != Some(sha.as_str())
         {
             return;
         }
         self.commit_metadata = metadata;
-        match res {
-            Ok(files) => {
-                if self.commit_files != files {
-                    self.inspector_files.invalidate_commit();
-                    self.commit_files = files;
-                }
-                self.commit_files_sha = Some(sha);
-            }
-            Err(e) => self.notify_error(e),
-        }
+        self.apply_commit_files(res, Some(sha));
     }
 
     pub fn on_range_files_loaded(&mut self, epoch: u64, res: Result<Vec<FileChange>, String>) {
         if epoch == self.load_gen && self.tab.commit_range.is_some() {
-            match res {
-                Ok(files) => {
-                    if self.commit_files != files {
-                        self.inspector_files.invalidate_commit();
-                        self.commit_files = files;
-                    }
-                }
-                Err(error) => self.notify_error(error),
-            }
+            self.apply_commit_files(res, None);
+        }
+    }
+
+    fn finish_diff_panel_load<T>(
+        &mut self,
+        epoch: u64,
+        target: &DiffTarget,
+        res: Result<T, String>,
+        apply: impl FnOnce(&mut DiffPanelState, Result<T, String>) -> Result<(), String>,
+    ) {
+        if epoch != self.load_gen {
+            return;
+        }
+        let CenterView::Diff(ref mut d) = self.tab.center_view else { return };
+        if d.target != *target {
+            return;
+        }
+        d.loading = false;
+        match apply(d, res) {
+            Ok(()) => self.diff_version += 1,
+            Err(e) => self.notify_error(e),
         }
     }
 
@@ -2373,26 +2380,15 @@ impl AppState {
         ignore_ws: bool,
         res: Result<DiffFile, String>,
     ) {
-        if epoch != self.load_gen
-            || mode != self.config.settings.diff_mode
-            || ignore_ws != self.config.settings.ignore_whitespace
-        {
+        if mode != self.config.settings.diff_mode || ignore_ws != self.config.settings.ignore_whitespace {
             return;
         }
-        if let CenterView::Diff(ref mut d) = self.tab.center_view
-            && d.target == target
-        {
-            d.loading = false;
+        self.finish_diff_panel_load(epoch, &target, res, |d, res| {
             d.loaded_diff_mode = mode;
             d.loaded_ignore_ws = ignore_ws;
-            match res {
-                Ok(diff) => {
-                    d.diff = Some(DiffPresentation::new(diff));
-                    self.diff_version += 1;
-                }
-                Err(e) => self.notify_error(e),
-            }
-        }
+            d.diff = Some(DiffPresentation::new(res?));
+            Ok(())
+        });
     }
 
     pub fn on_file_view_loaded(
@@ -2401,21 +2397,10 @@ impl AppState {
         target: DiffTarget,
         content: Result<String, String>,
     ) {
-        if epoch != self.load_gen {
-            return;
-        }
-        if let CenterView::Diff(ref mut d) = self.tab.center_view
-            && d.target == target
-        {
-            d.loading = false;
-            match content {
-                Ok(text) => {
-                    d.file_content = Some(Rc::new(FileViewContent::new(text)));
-                    self.diff_version += 1;
-                }
-                Err(e) => self.notify_error(e),
-            }
-        }
+        self.finish_diff_panel_load(epoch, &target, content, |d, res| {
+            d.file_content = Some(Rc::new(FileViewContent::new(res?)));
+            Ok(())
+        });
     }
 
     pub fn on_file_history_loaded(
@@ -2466,12 +2451,13 @@ impl AppState {
         if self.active_op.as_ref().is_some_and(|op| op.id == op_id) {
             self.active_op = None;
         }
-        if self.active_repo_path() == Some(repo_path.as_str()) {
-            match outcome {
-                Ok(out) => {
-                    if let Some(notice) = &out.undo_notice {
-                        self.notify_info(notice.clone());
-                    }
+        let active = self.active_repo_path() == Some(repo_path.as_str());
+        match outcome {
+            Ok(out) => {
+                if let Some(notice) = &out.undo_notice {
+                    self.notify_info(notice.clone());
+                }
+                if active {
                     if let Some(target) = &out.force_push {
                         self.modal = Some(ModalState::ForcePushConfirm(target.clone()));
                     }
@@ -2482,17 +2468,7 @@ impl AppState {
                         self.close_diff();
                         self.clear_active_inspector();
                     }
-                }
-                Err(e) => self.notify_error(e),
-            }
-            let epoch = self.load_gen;
-            self.on_repo_loaded(epoch, reloaded);
-        } else {
-            match outcome {
-                Ok(out) => {
-                    if let Some(notice) = &out.undo_notice {
-                        self.notify_info(notice.clone());
-                    }
+                } else {
                     if let Some(target) = &out.force_push {
                         self.notify_warning(format!(
                             "{} rejected the push. Reopen its tab and retry Push.",
@@ -2503,19 +2479,23 @@ impl AppState {
                         cached.view.apply_outcome(out);
                     }
                 }
-                Err(e) => self.notify_error(format!(
-                    "{}: {e}",
-                    crate::config::repo_display_name(&repo_path)
-                )),
             }
-            if let Ok(data) = reloaded
-                && let Some(cached) = self.tab_cache.get_mut(&repo_path)
-                && cached.repo.is_some()
-            {
-                let now = Instant::now();
-                cached.set_snapshot(data, now);
-                self.evict_expired_tabs(now);
-            }
+            Err(e) if active => self.notify_error(e),
+            Err(e) => self.notify_error(format!(
+                "{}: {e}",
+                crate::config::repo_display_name(&repo_path)
+            )),
+        }
+        if active {
+            let epoch = self.load_gen;
+            self.on_repo_loaded(epoch, reloaded);
+        } else if let Ok(data) = reloaded
+            && let Some(cached) = self.tab_cache.get_mut(&repo_path)
+            && cached.repo.is_some()
+        {
+            let now = Instant::now();
+            cached.set_snapshot(data, now);
+            self.evict_expired_tabs(now);
         }
     }
 
@@ -2652,8 +2632,7 @@ impl AppState {
         let sha = self
             .repo
             .as_ref()
-            .and_then(|r| r.graph.rows.get(row_idx))
-            .and_then(|gr| self.repo.as_ref()?.commits.get(gr.commit_idx))
+            .and_then(|r| r.commits.get(r.graph.rows.get(row_idx)?.commit_idx))
             .map(|c| c.sha.clone());
         if let Some(sha) = sha {
             tx.scroll_into_view(format!("gr-{sha}"));

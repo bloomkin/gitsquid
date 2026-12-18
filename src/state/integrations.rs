@@ -135,46 +135,58 @@ impl AppState {
         self.store_avatar_token(host, token, true);
     }
 
-    fn store_avatar_token(&mut self, host: String, token: String, adding_host: bool) {
+    fn run_integration_task<T: Send + 'static>(
+        &mut self,
+        host: String,
+        removing: bool,
+        work: impl FnOnce(&str) -> Result<T, String> + Send + 'static,
+        on_ok: impl FnOnce(&mut AppState, &mut rune::Tx, String, T) + Send + 'static,
+    ) {
         let Some(handle) = self.avatar_handle.clone() else {
             return;
         };
         self.integration_editor.busy = Some(IntegrationBusy {
             host: host.clone(),
-            removing: false,
+            removing,
         });
         std::thread::spawn(move || {
-            let result = providers::save_token(&host, &token);
+            let result = work(&host);
             handle.update(move |s, tx| {
                 s.integration_editor.busy = None;
                 match result {
-                    Ok(account) => {
-                        if adding_host
-                            && s.integration_editor
-                                .custom_host
-                                .text
-                                .trim()
-                                .eq_ignore_ascii_case(&host)
-                        {
-                            s.integration_editor.clear_add_host();
-                        }
-                        if s.integration_editor.editing_host.as_deref() == Some(&host) {
-                            s.edit_integration_token(None);
-                        }
-                        if !providers::is_builtin(&host) {
-                            s.notify_success(format!("Token saved for {account} on {host}"));
-                            if matches!(s.modal, Some(ModalState::Settings))
-                                && s.settings_tab == SettingsTab::Integrations
-                            {
-                                tx.scroll_into_view(format!("integration-host-{host}"));
-                            }
-                        }
-                        s.commit_avatar_integration(host, Some(account), true);
-                    }
+                    Ok(value) => on_ok(s, tx, host, value),
                     Err(message) => s.notify_error(message),
                 }
             });
         });
+    }
+
+    fn store_avatar_token(&mut self, host: String, token: String, adding_host: bool) {
+        self.run_integration_task(
+            host,
+            false,
+            move |host| providers::save_token(host, &token),
+            move |s, tx, host, account| {
+                if adding_host
+                    && s.integration_editor
+                        .custom_host
+                        .text
+                        .trim()
+                        .eq_ignore_ascii_case(&host)
+                {
+                    s.integration_editor.clear_add_host();
+                }
+                if !providers::is_builtin(&host) {
+                    s.notify_success(format!("Token saved for {account} on {host}"));
+                    if matches!(s.modal, Some(ModalState::Settings))
+                        && s.settings_tab == SettingsTab::Integrations
+                    {
+                        tx.scroll_into_view(format!("integration-host-{host}"));
+                    }
+                }
+                s.commit_avatar_integration(host, Some(account), true);
+            },
+        );
     }
 
     pub fn remove_avatar_integration(&mut self, host: String, keep_host: bool) {
@@ -189,28 +201,12 @@ impl AppState {
             self.commit_avatar_integration(host, None, keep_host);
             return;
         }
-        let Some(handle) = self.avatar_handle.clone() else {
-            return;
-        };
-        self.integration_editor.busy = Some(IntegrationBusy {
-            host: host.clone(),
-            removing: true,
-        });
-        std::thread::spawn(move || {
-            let result = providers::remove_token(&host);
-            handle.update(move |s, _| {
-                s.integration_editor.busy = None;
-                match result {
-                    Ok(()) => {
-                        if s.integration_editor.editing_host.as_deref() == Some(&host) {
-                            s.edit_integration_token(None);
-                        }
-                        s.commit_avatar_integration(host, None, keep_host);
-                    }
-                    Err(message) => s.notify_error(message),
-                }
-            });
-        });
+        self.run_integration_task(
+            host,
+            true,
+            providers::remove_token,
+            move |s, _, host, ()| s.commit_avatar_integration(host, None, keep_host),
+        );
     }
 
     fn commit_avatar_integration(
@@ -219,12 +215,12 @@ impl AppState {
         account: Option<String>,
         keep_host: bool,
     ) {
+        if self.integration_editor.editing_host.as_deref() == Some(&host) {
+            self.edit_integration_token(None);
+        }
         if keep_host {
             self.config.avatar_integrations.insert(host, account);
         } else {
-            if self.integration_editor.editing_host.as_deref() == Some(&host) {
-                self.edit_integration_token(None);
-            }
             self.config.avatar_integrations.remove(&host);
         }
         self.save_config();

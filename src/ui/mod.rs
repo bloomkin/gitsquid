@@ -61,12 +61,13 @@ fn stage_file_button(
         Some(BusyOp::UnstageFile(file)) => staged && file == path,
         _ => false,
     };
-    let mut button = match (staged, loading) {
-        (true, true) => theme.unstage_loading_btn(key, "Unstaging...", height),
-        (true, false) => theme.unstage_outline_btn(key, "Unstage File", height),
-        (false, true) => theme.stage_loading_btn(key, "Staging...", height),
-        (false, false) => theme.stage_outline_btn(key, "Stage File", height),
+    let label = match (staged, loading) {
+        (true, true) => "Unstaging...",
+        (true, false) => "Unstage File",
+        (false, true) => "Staging...",
+        (false, false) => "Stage File",
     };
+    let mut button = theme.patch_btn(key, label, height, !staged, loading);
     if !loading && !any_busy {
         let path = path.to_owned();
         button = button.on_press(move |s: &mut AppState| {

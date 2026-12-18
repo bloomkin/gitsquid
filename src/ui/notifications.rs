@@ -115,49 +115,49 @@ fn build_card(
     }
 
     let id = n.id;
-    let mut actions = row().h(24.0).gap(2.0).center_y();
-    if n.tone == NotificationTone::Error || has_detail {
-        let raw = n.raw_text.clone();
-        actions = actions.child(
-            row()
-                .key(format!("toast-copy-{id}"))
-                .role("button")
-                .label(if copied { "Copied" } else { "Copy notification" })
-                .focusable(true)
-                .size(22.0, 22.0)
-                .radius(6.0)
-                .hover(theme.text_emphasis.alpha(0.08))
-                .center()
-                .on_press(move |_: &mut AppState, tx: &mut rune::Tx| {
-                    tx.copy_then(raw.clone(), move |s: &mut AppState, result, tx| {
-                        if result.is_ok() {
-                            let until = tx.clock() + 1.5;
-                            s.copied_notification = Some((id, until));
-                            tx.wake_at(until);
-                        }
-                    });
-                })
-                .child(
-                    icon(
-                        if copied { &ICON_CHECK } else { &ICON_COPY },
-                        11.5,
-                    )
-                    .color(if copied { theme.green } else { theme.text_muted }),
-                ),
-        );
-    }
-    actions = actions.child(
+    let icon_btn = |key: String, label: &'static str, glyph: &'static rune::Icon, size: f32, color| {
         row()
-            .key(format!("toast-dismiss-{id}"))
+            .key(key)
             .role("button")
-            .label("Dismiss notification")
+            .label(label)
             .focusable(true)
             .size(22.0, 22.0)
             .radius(6.0)
             .hover(theme.text_emphasis.alpha(0.08))
             .center()
-            .on_press(move |s: &mut AppState| s.dismiss_notification(id))
-            .child(icon(&ICON_CLOSE, 10.5).color(theme.text_muted)),
+            .child(icon(glyph, size).color(color))
+    };
+    let mut actions = row().h(24.0).gap(2.0).center_y();
+    if n.tone == NotificationTone::Error || has_detail {
+        let raw = n.raw_text.clone();
+        actions = actions.child(
+            icon_btn(
+                format!("toast-copy-{id}"),
+                if copied { "Copied" } else { "Copy notification" },
+                if copied { &ICON_CHECK } else { &ICON_COPY },
+                11.5,
+                if copied { theme.green } else { theme.text_muted },
+            )
+            .on_press(move |_: &mut AppState, tx: &mut rune::Tx| {
+                tx.copy_then(raw.clone(), move |s: &mut AppState, result, tx| {
+                    if result.is_ok() {
+                        let until = tx.clock() + 1.5;
+                        s.copied_notification = Some((id, until));
+                        tx.wake_at(until);
+                    }
+                });
+            }),
+        );
+    }
+    actions = actions.child(
+        icon_btn(
+            format!("toast-dismiss-{id}"),
+            "Dismiss notification",
+            &ICON_CLOSE,
+            10.5,
+            theme.text_muted,
+        )
+        .on_press(move |s: &mut AppState| s.dismiss_notification(id)),
     );
 
     let mut card = row()

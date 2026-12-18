@@ -1,17 +1,17 @@
 mod integrations;
 
 use rune::{Color, Cursor, Cx, El, FileDialogOptions, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, text};
-use rune_kit::{ControlSize, Placement, ScrollBar, Select, SelectAppearance, Switch, TextInput};
+use rune_kit::{ControlSize, Placement, Select, SelectAppearance, Switch, TextInput};
 use rune_kit::syntax::Syntax;
 
 #[cfg(target_os = "macos")]
 use crate::config::DockIcon;
-use crate::config::{PROFILE_COLORS, Profile, ThemeId, initials_of, repo_display_name};
+use crate::config::{PROFILE_COLORS, Profile, ThemeId, repo_display_name};
 use crate::state::{AppState, SettingsTab};
 
 use super::controls::{
-    action_btn, close_button, current_indicator, ghost_btn, neutral_control, primary_btn,
-    raised_btn, raised_control, selectable_row,
+    action_btn, close_button, current_indicator, danger_ghost_btn, ghost_btn, neutral_control,
+    primary_btn, profile_badge, raised_btn, raised_control, scroll_column, selectable_row,
 };
 use super::dialogs::focus_on_mount;
 #[cfg(not(target_os = "macos"))]
@@ -572,77 +572,32 @@ fn build_dock_icon_row(s: &AppState, theme: &'static Theme) -> El {
 
 fn build_diff_preview(theme: &'static Theme, font_size: f32) -> El {
     let line_h = (font_size * 1.48).round();
-    let code_font = TextStyle {
-        line_height: line_h,
-        ..mono_font(font_size, 400.0)
-    };
-    let gutter_font = TextStyle {
-        line_height: line_h,
-        ..mono_font((font_size - 1.5).max(10.0), 400.0)
-    };
+    let code_font = TextStyle { line_height: line_h, ..mono_font(font_size, 400.0) };
+    let gutter_font = TextStyle { line_height: line_h, ..mono_font((font_size - 1.5).max(10.0), 400.0) };
     let syn = |kind: Syntax| theme.diff.syntax.color(kind);
-    let tok = |txt: String, col: Color| text(txt).font(code_font).color(col);
-
-    let line1 = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .center_y()
-        .child(tok("fn ".into(), syn(Syntax::Keyword)))
-        .child(tok("render_diff".into(), syn(Syntax::Function)))
-        .child(tok("(".into(), syn(Syntax::Punctuation)))
-        .child(tok("font_size".into(), syn(Syntax::Parameter)))
-        .child(tok(": ".into(), syn(Syntax::Punctuation)))
-        .child(tok("f32".into(), syn(Syntax::Type)))
-        .child(tok(") {".into(), syn(Syntax::Punctuation)));
-
-    let line2 = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .center_y()
-        .child(tok("    ".into(), theme.text))
-        .child(tok("let ".into(), syn(Syntax::Keyword)))
-        .child(tok("line_h".into(), syn(Syntax::Variable)))
-        .child(tok(" = ".into(), syn(Syntax::Operator)))
-        .child(tok("12.0".into(), syn(Syntax::Number)))
-        .child(tok(" * ".into(), syn(Syntax::Operator)))
-        .child(tok("1.45".into(), syn(Syntax::Number)))
-        .child(tok(";".into(), syn(Syntax::Punctuation)));
-
-    let line3 = row()
-        .grow(1.0)
-        .min_w(0.0)
-        .center_y()
-        .child(tok("    ".into(), theme.text))
-        .child(tok("let ".into(), syn(Syntax::Keyword)))
-        .child(tok("line_h".into(), syn(Syntax::Variable)))
-        .child(tok(" = ".into(), syn(Syntax::Operator)))
-        .child(tok("font_size".into(), syn(Syntax::Parameter)))
-        .child(tok(" * ".into(), syn(Syntax::Operator)))
-        .child(tok(format!("{font_size:.0}.0"), syn(Syntax::Number)))
-        .child(tok(";".into(), syn(Syntax::Punctuation)));
-
-    let preview_row = |line_no: u32, marker: char, bg: Color, mark_col: Color, body: El| {
-        row()
-            .w_full()
-            .min_h(line_h + 4.0)
-            .px(10.0)
-            .gap(10.0)
-            .fill(bg)
-            .center_y()
-            .child(
-                text(line_no.to_string())
-                    .font(gutter_font)
-                    .color(theme.text_muted)
-                    .w(20.0),
-            )
-            .child(
-                text(marker.to_string())
-                    .font(code_font)
-                    .color(mark_col)
-                    .w(10.0),
-            )
-            .child(body)
+    let code_line = |tokens: &[(&str, Color)]| {
+        row().grow(1.0).min_w(0.0).center_y().children(
+            tokens.iter().map(|&(s, c)| text(s).font(code_font).color(c)),
+        )
     };
+    let size_lit = format!("{font_size:.0}.0");
+    let lines = [
+        (42, ' ', Color::TRANSPARENT, theme.text_muted, code_line(&[
+            ("fn ", syn(Syntax::Keyword)), ("render_diff", syn(Syntax::Function)),
+            ("(", syn(Syntax::Punctuation)), ("font_size", syn(Syntax::Parameter)),
+            (": ", syn(Syntax::Punctuation)), ("f32", syn(Syntax::Type)), (") {", syn(Syntax::Punctuation)),
+        ])),
+        (43, '-', theme.diff.del_bg, theme.diff.del_mark, code_line(&[
+            ("    ", theme.text), ("let ", syn(Syntax::Keyword)), ("line_h", syn(Syntax::Variable)),
+            (" = ", syn(Syntax::Operator)), ("12.0", syn(Syntax::Number)),
+            (" * ", syn(Syntax::Operator)), ("1.45", syn(Syntax::Number)), (";", syn(Syntax::Punctuation)),
+        ])),
+        (44, '+', theme.diff.add_bg, theme.diff.add_mark, code_line(&[
+            ("    ", theme.text), ("let ", syn(Syntax::Keyword)), ("line_h", syn(Syntax::Variable)),
+            (" = ", syn(Syntax::Operator)), ("font_size", syn(Syntax::Parameter)),
+            (" * ", syn(Syntax::Operator)), (&size_lit, syn(Syntax::Number)), (";", syn(Syntax::Punctuation)),
+        ])),
+    ];
 
     col()
         .key("settings-diff-preview")
@@ -652,9 +607,18 @@ fn build_diff_preview(theme: &'static Theme, font_size: f32) -> El {
         .clip_rounded(5.0)
         .fill(theme.inset)
         .border(1.0, theme.border)
-        .child(preview_row(42, ' ', Color::TRANSPARENT, theme.text_muted, line1))
-        .child(preview_row(43, '-', theme.diff.del_bg, theme.diff.del_mark, line2))
-        .child(preview_row(44, '+', theme.diff.add_bg, theme.diff.add_mark, line3))
+        .children(lines.into_iter().map(|(line_no, marker, bg, mark_col, body)| {
+            row()
+                .w_full()
+                .min_h(line_h + 4.0)
+                .px(10.0)
+                .gap(10.0)
+                .fill(bg)
+                .center_y()
+                .child(text(line_no.to_string()).font(gutter_font).color(theme.text_muted).w(20.0))
+                .child(text(marker.to_string()).font(code_font).color(mark_col).w(10.0))
+                .child(body)
+        }))
 }
 
 pub(super) fn setting_toggle_row(
@@ -708,7 +672,7 @@ pub(super) fn segmented_bar(theme: &'static Theme, items: Vec<El>) -> El {
     )
 }
 
-fn settings_segment(theme: &Theme, key: impl rune::IntoMemoKey, active: bool) -> El {
+pub(super) fn settings_segment(theme: &Theme, key: impl rune::IntoMemoKey, active: bool) -> El {
     super::segmented_choice(theme, key, active, theme.row_selected)
         .h_full()
         .hover(if active {
@@ -719,7 +683,7 @@ fn settings_segment(theme: &Theme, key: impl rune::IntoMemoKey, active: bool) ->
         .center()
 }
 
-fn segment_label(theme: &Theme, label: impl rune::IntoTextStr, active: bool, tabular: bool) -> El {
+pub(super) fn segment_label(theme: &Theme, label: impl rune::IntoTextStr, active: bool, tabular: bool) -> El {
     let mut font = ui_font(12.5, if active { 600.0 } else { 500.0 });
     if tabular {
         font.features = "'tnum' 1";
@@ -757,20 +721,20 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
         .child(icon(&ICON_PLUS, 12.5).color(theme.ui_accent()))
         .child(ui_text("New profile", 12.5, 500.0, theme.text));
 
+    let preview_name = {
+        let trimmed = s.profile_editor.name.text.trim();
+        if trimmed.is_empty() { "New profile" } else { trimmed }
+    };
+    let preview_color = parse_hex(PROFILE_COLORS[s.profile_editor.color_idx % PROFILE_COLORS.len()]);
+
     let mut list_items = col().w_full().padding(8.0).gap(4.0);
     if s.profile_editor.id.is_none() {
-        let draft_name = if s.profile_editor.name.text.trim().is_empty() {
-            "New profile"
-        } else {
-            s.profile_editor.name.text.trim()
-        };
-        let draft_color = parse_hex(PROFILE_COLORS[s.profile_editor.color_idx % PROFILE_COLORS.len()]);
         list_items = list_items.child(profile_list_row(
             theme,
             "set-prof-draft",
-            draft_name,
+            preview_name,
             "Unsaved draft",
-            draft_color,
+            preview_color,
             true,
             None,
         ));
@@ -810,12 +774,6 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
             settings_scroll(theme, "settings-profiles-scroll", list_items),
         );
 
-    let preview_name = if s.profile_editor.name.text.trim().is_empty() {
-        "New profile"
-    } else {
-        s.profile_editor.name.text.trim()
-    };
-    let preview_color = parse_hex(PROFILE_COLORS[s.profile_editor.color_idx % PROFILE_COLORS.len()]);
     let preview_identity = match (
         s.profile_editor.git_name.text.trim().is_empty(),
         s.profile_editor.git_email.text.trim().is_empty(),
@@ -848,14 +806,7 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
         .gap(12.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.border)
         .center_y()
-        .child(
-            row()
-                .size(36.0, 36.0)
-                .radius(6.0)
-                .fill(preview_color)
-                .center()
-                .child(ui_text(initials_of(preview_name), 13.0, 700.0, Theme::contrast_ink(preview_color))),
-        )
+        .child(profile_badge(preview_name, preview_color, 36.0, 6.0, 13.0))
         .child(
             col()
                 .grow(1.0)
@@ -915,14 +866,7 @@ fn profile_list_row(
         .px(9.0)
         .py(8.0)
         .gap(9.0)
-        .child(
-            row()
-                .size(26.0, 26.0)
-                .radius(5.0)
-                .fill(color)
-                .center()
-                .child(ui_text(initials_of(name), 11.5, 700.0, Theme::contrast_ink(color))),
-        )
+        .child(profile_badge(name, color, 26.0, 5.0, 11.5))
         .child(
             col()
                 .grow(1.0)
@@ -973,14 +917,9 @@ fn build_profile_footer(s: &AppState, theme: &'static Theme) -> El {
         } else {
             let arm_id = editing_id.clone();
             footer = footer.child(
-                row()
-                    .key(format!("del-prof-{editing_id}"))
+                danger_ghost_btn(theme, format!("del-prof-{editing_id}"))
                     .h(28.0)
                     .px(10.0)
-                    .radius(4.0)
-                    .hover(theme.red.alpha(0.14))
-                    .press(theme.red.alpha(0.22))
-                    .center()
                     .on_press(move |s: &mut AppState| {
                         s.settings_edits.confirm_delete_profile = Some(arm_id.clone());
                     })
@@ -1152,9 +1091,12 @@ pub(super) fn profile_editor_fields(s: &AppState, theme: &'static Theme, compact
         }))
 }
 
+fn loaded_signing_keys(s: &AppState) -> &[crate::git::signing::SigningKey] {
+    s.signing_keys.as_ref().and_then(|r| r.as_ref().ok()).map_or(&[], Vec::as_slice)
+}
+
 fn signing_key_select(s: &AppState) -> Select {
-    let keys = s.signing_keys.as_ref().and_then(|result| result.as_ref().ok())
-        .map_or(&[][..], Vec::as_slice);
+    let keys = loaded_signing_keys(s);
     let labels: Vec<_> = keys.iter().map(|key| key.label.as_str()).collect();
     let current = keys.iter().find(|key| Some(&key.fingerprint) == s.profile_editor.signing_key.as_ref())
         .map(|key| key.label.as_str());
@@ -1169,8 +1111,7 @@ fn signing_key_select(s: &AppState) -> Select {
         .label("GPG signing key").placeholder(placeholder).current(current)
         .open(s.profile_editor.signing_key_open && !keys.is_empty())
         .on_toggle(|s: &mut AppState| {
-            let has_keys = s.signing_keys.as_ref().and_then(|result| result.as_ref().ok())
-                .is_some_and(|keys| !keys.is_empty());
+            let has_keys = !loaded_signing_keys(s).is_empty();
             s.profile_editor.signing_key_open = !s.profile_editor.signing_key_open || !has_keys;
             if s.profile_editor.signing_key_open {
                 s.load_signing_keys();
@@ -1178,9 +1119,7 @@ fn signing_key_select(s: &AppState) -> Select {
         })
         .on_close(|s: &mut AppState| s.profile_editor.signing_key_open = false)
         .on_choose(|s: &mut AppState, label, _| {
-            if let Some(key) = s.signing_keys.as_ref().and_then(|result| result.as_ref().ok())
-                .and_then(|keys| keys.iter().find(|key| key.label == label))
-            {
+            if let Some(key) = loaded_signing_keys(s).iter().find(|key| key.label == label) {
                 s.profile_editor.signing_key = Some(key.fingerprint.clone());
             }
             s.profile_editor.signing_key_open = false;
@@ -1246,14 +1185,7 @@ pub(super) fn plain_input(
 }
 
 fn settings_scroll(theme: &Theme, key: &'static str, content: El) -> El {
-    col()
-        .key(key)
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .scroll(rune::ScrollSpec::default())
-        .child(content)
-        .scroll_bar(&theme.kit)
+    scroll_column(theme, key, content)
 }
 
 pub(super) fn browse_field(
@@ -1499,15 +1431,10 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                 if can_delete {
                     let id = g.id.clone();
                     row_el = row_el.child(
-                        row()
-                            .key(format!("set-grp-del-{idx}"))
+                        danger_ghost_btn(theme, format!("set-grp-del-{idx}"))
                             .role("button")
                             .label("Delete group")
                             .size(26.0, 26.0)
-                            .radius(4.0)
-                            .hover(theme.red.alpha(0.16))
-                            .press(theme.red.alpha(0.24))
-                            .center()
                             .on_press(move |s: &mut AppState| {
                                 s.settings_edits.renaming_group = None;
                                 s.settings_edits.confirm_delete_group = Some(id.clone());

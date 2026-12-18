@@ -162,9 +162,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
         .child(button("tb-push", "Push", &ICON_PUSH, ready, busy == Some(&BusyOp::Push),
             |s| s.dispatch_op(GitOpRequest::Push)))
         .child(button("tb-branch", "Branch", &ICON_BRANCH, ready, busy == Some(&BusyOp::Branch), |s| {
-            s.dialog_input1 = rune::TextEdit::default();
-            s.dialog_flag = true;
-            s.modal = Some(ModalState::CreateBranch { start_point: "HEAD".into() });
+            s.open_dialog(ModalState::CreateBranch { start_point: "HEAD".into() });
         }))
         .child(button("tb-stash", "Stash", &ICON_STASH, ready && has_wip, busy == Some(&BusyOp::Stash),
             AppState::quick_stash))
