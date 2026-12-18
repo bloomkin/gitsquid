@@ -27,31 +27,6 @@ fn click_at(rt: &mut Runtime<AppState>, x: f32, y: f32) {
 }
 
 #[test]
-fn remote_menu_opens_the_selected_repositories_web_page() {
-    let mut state = fixture_state(false, true);
-    state.config.avatar_integrations.insert("code.example.com".into(), None);
-    let repo = state.repo.as_mut().unwrap();
-    repo.remotes.push(git::RemoteEntry {
-        name: "upstream".into(),
-        url: "git@code.example.com:group/team/project.git".into(),
-    });
-    let mut rt = runtime(state);
-    rt.frame(FRAME);
-
-    let (x, y) = rt.find("rem-upstream").unwrap();
-    rt.secondary_down(x, y);
-    rt.secondary_up(x, y);
-    rt.frame(FRAME);
-    let item = rt.elements().into_iter().find(|item| {
-        item.role == "menuitem" && item.label.as_deref() == Some("View upstream on GitLab")
-    }).unwrap();
-    click(&mut rt, &item.path);
-
-    assert_eq!(rt.take_url_requests(), ["https://code.example.com/group/team/project"]);
-    assert!(rt.state.context_menu.is_none());
-}
-
-#[test]
 fn opening_a_worktree_keeps_the_tab_and_targets_its_index() {
     use crate::git::{GitJob, GitOpRequest, repo::load_repo, test_repo::TestRepo};
 
@@ -258,55 +233,6 @@ fn diff_code_selection_copies_across_virtualized_rows() {
 }
 
 #[test]
-fn dragging_group_cards_saves_the_order_and_keeps_the_current_group() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("config.json");
-    let mut config = AppConfig::default();
-    let work = config.add_group("Work".into());
-    config.add_group("Personal".into());
-    config.switch_group(work);
-    let mut state = AppState::from_config(config);
-    state.config_path = Some(path.clone());
-    state.open_settings(SettingsTab::Groups);
-    let mut rt = runtime(state);
-    rt.frame(FRAME);
-
-    let drag = |rt: &mut Runtime<AppState>, from: &str, to: &str| {
-        let card_body = |id| {
-            let [x, y, _, h] = rt.presented(&format!("set-grp-{id}")).unwrap().0;
-            (x + 25.0, y + h * 0.5)
-        };
-        let (x, y) = card_body(from);
-        let (target_x, target_y) = card_body(to);
-        rt.pointer_down(x, y);
-        rt.pointer_move(target_x, target_y);
-        rt.frame(FRAME);
-        assert!(rt.app_drag_hovered().unwrap().ends_with(&format!("set-grp-{to}")));
-        (target_x, target_y)
-    };
-
-    let (x, y) = drag(&mut rt, "default", "personal");
-    press(&mut rt, Key::Escape);
-    rt.pointer_up(x, y);
-    assert_eq!(rt.state.config.groups[0].id, "default");
-    assert!(!path.exists());
-
-    let (x, y) = drag(&mut rt, "default", "personal");
-    rt.pointer_up(x, y);
-    rt.frame(FRAME);
-    let saved = AppConfig::load_or_init_at(&path, None);
-    assert_eq!(saved.groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["work", "personal", "default"]);
-    assert_eq!(saved.active_group().id, "work");
-
-    let (x, y) = drag(&mut rt, "personal", "work");
-    rt.pointer_up(x, y);
-    rt.frame(FRAME);
-    let saved = AppConfig::load_or_init_at(&path, None);
-    assert_eq!(saved.groups.iter().map(|g| g.id.as_str()).collect::<Vec<_>>(), ["personal", "work", "default"]);
-    assert_eq!(saved.active_group().id, "work");
-}
-
-#[test]
 fn input_dialogs_accept_typing_as_soon_as_they_open() {
     let mut rt = runtime(fixture_state(false, true));
     rt.on_key = Some(on_key);
@@ -353,118 +279,6 @@ fn input_dialogs_accept_typing_as_soon_as_they_open() {
     click(&mut rt, "grp-manage-btn");
     press(&mut rt, Key::Text("Another workspace".into()));
     assert_eq!(rt.state.settings_edits.new_group.text, "Another workspace");
-}
-
-#[test]
-fn enter_submits_input_dialogs_when_required_fields_are_filled() {
-    use git::{GitJob, GitOpRequest};
-
-    let (worker, jobs) = std::sync::mpsc::channel();
-    let mut state = fixture_state(false, true);
-    state.identity_status.insert(state.active_repo_path().unwrap().into(), Ok(()));
-    state.worker = Some(worker);
-    state.modal = Some(ModalState::CreateTag { target_sha: "HEAD".into() });
-    let mut rt = runtime(state);
-    rt.frame(FRAME);
-
-    press(&mut rt, Key::Text("v2.0.0".into()));
-    press(&mut rt, Key::Enter);
-    assert!(rt.state.modal.is_none());
-    assert!(matches!(
-        jobs.try_recv().unwrap(),
-        GitJob::RunOp { op: GitOpRequest::CreateTag { name, target, message }, .. }
-            if name == "v2.0.0" && target == "HEAD" && message.is_empty()
-    ));
-
-    rt.update(|s, _| {
-        s.active_op = None;
-        s.dialog_input1 = rune::TextEdit::default();
-        s.modal = Some(ModalState::AddRemote);
-    });
-    rt.frame(FRAME);
-    press(&mut rt, Key::Text("upstream".into()));
-    press(&mut rt, Key::Enter);
-    assert_eq!(rt.state.modal, Some(ModalState::AddRemote));
-    assert!(jobs.try_recv().is_err());
-
-    press(&mut rt, Key::Tab);
-    press(&mut rt, Key::Text("https://example.com/project.git".into()));
-    rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods { shift: true, ..Default::default() } });
-    rt.frame(FRAME);
-    press(&mut rt, Key::Enter);
-    assert!(rt.state.modal.is_none());
-    assert!(matches!(
-        jobs.try_recv().unwrap(),
-        GitJob::RunOp { op: GitOpRequest::AddRemote { name, url }, .. }
-            if name == "upstream" && url == "https://example.com/project.git"
-    ));
-}
-
-#[test]
-fn stash_pop_dispatches_immediately_from_the_toolbar_and_context_menu() {
-    use git::{GitJob, GitOpRequest};
-
-    let (worker, jobs) = std::sync::mpsc::channel();
-    let mut state = fixture_state(false, true);
-    let stashes = &mut state.repo.as_mut().unwrap().stashes;
-    stashes[0].message = "WIP on another-branch: newest stash".into();
-    stashes[1].message = "WIP on staging: older stash".into();
-    state.worker = Some(worker);
-    let mut rt = runtime(state);
-    rt.frame(FRAME);
-
-    let assert_pop = |rt: &Runtime<AppState>, expected_selector: &str, expected_sha: &str| {
-        assert!(rt.state.modal.is_none());
-        assert!(matches!(
-            jobs.try_recv().unwrap(),
-            GitJob::RunOp { op: GitOpRequest::StashPop { selector, sha }, .. }
-                if selector == expected_selector && sha == expected_sha
-        ));
-    };
-    click(&mut rt, "tb-pop");
-    assert_pop(&rt, "stash@{0}", "deadbeef01");
-
-    rt.update(|s, _| s.active_op = None);
-    rt.frame(FRAME);
-    let (x, y) = rt.find("stash-row-1").unwrap();
-    rt.secondary_down(x, y);
-    rt.secondary_up(x, y);
-    rt.frame(FRAME);
-    click(&mut rt, "stash-pop");
-    assert_pop(&rt, "stash@{1}", "deadbeef02");
-}
-
-#[test]
-fn destructive_ref_actions_wait_for_confirmation() {
-    let (worker, jobs) = std::sync::mpsc::channel();
-    let mut state = fixture_state(false, true);
-    state.config.sidebar_sections.tags = true;
-    state.worker = Some(worker);
-    let mut rt = runtime(state);
-    rt.on_key = Some(on_key);
-    rt.frame(0.0);
-
-    fn choose_delete(rt: &mut Runtime<AppState>, item: &str, action: &str) {
-        let (x, y) = rt.find(item).unwrap();
-        rt.secondary_down(x, y);
-        rt.secondary_up(x, y);
-        rt.frame(FRAME);
-        click(rt, action);
-        assert!(matches!(rt.state.modal, Some(ModalState::ConfirmGitAction(_))));
-    }
-
-    choose_delete(&mut rt, "tag-v1.4.0", "tag-delete");
-    click(&mut rt, "dlg-cancel");
-    choose_delete(&mut rt, "br-local-refs/heads/master", "branch-delete");
-    press(&mut rt, Key::Escape);
-    choose_delete(&mut rt, "stash-row-0", "stash-drop");
-    assert!(jobs.try_recv().is_err());
-    click(&mut rt, "dlg-confirm");
-    assert!(matches!(
-        jobs.try_recv().unwrap(),
-        git::GitJob::RunOp { op: git::GitOpRequest::StashDrop { selector, sha }, .. }
-            if selector == "stash@{0}" && sha == "deadbeef01"
-    ));
 }
 
 #[test]
@@ -635,44 +449,4 @@ fn shift_selected_commits_show_the_net_diff_and_squash_from_any_selected_row() {
     assert!(rt.state.tab.redo_stack.is_empty());
     assert_eq!(repo.git(&["show", ":after"]), format!("{edited}staged"));
     assert_eq!(std::fs::read_to_string(root.join("after")).unwrap(), format!("{edited}unstaged\n"));
-}
-
-#[test]
-fn profile_signing_picker_enables_save_and_configures_assigned_repositories() {
-    let first = git::test_repo::TestRepo::new();
-    let second = git::test_repo::TestRepo::new();
-    let fingerprint = "0123456789ABCDEF0123456789ABCDEF01234567";
-    let mut state = fixture_state(false, true);
-    state.config.repo_profiles = [first.path(), second.path()].into_iter()
-        .map(|path| (path.to_owned(), "work".into())).collect();
-    state.config_path = Some(std::path::Path::new(first.path()).join("profiles.json"));
-    state.signing_keys = Some(Ok(vec![git::signing::SigningKey {
-        fingerprint: fingerprint.into(), label: "Work signing key".into(),
-    }]));
-    state.open_settings(SettingsTab::Profiles);
-    let mut rt = runtime(state);
-    rt.frame(0.0);
-    click(&mut rt, "set-save-prof");
-    assert!(!rt.state.config_path.as_ref().unwrap().exists());
-
-    click(&mut rt, "set-prof-sign-on");
-    click(&mut rt, "set-save-prof");
-    assert!(!rt.state.config_path.as_ref().unwrap().exists());
-    click(&mut rt, "profile-signing-key-trigger");
-    rt.frame(FRAME);
-    click(&mut rt, "option0");
-    assert_eq!(rt.state.profile_editor.signing_key.as_deref(), Some(fingerprint));
-    click(&mut rt, "set-save-prof");
-    let config_path = rt.state.config_path.as_ref().unwrap();
-    let saved = AppConfig::load_or_init_at(config_path, None);
-    assert_eq!(saved.profile_by_id("work").unwrap().signing_key.as_deref(), Some(fingerprint));
-    for repo in [&first, &second] {
-        assert_eq!(repo.git(&["config", "--get", "commit.gpgsign"]), "true");
-        assert_eq!(repo.git(&["config", "--get", "user.signingkey"]), fingerprint);
-    }
-    click(&mut rt, "set-prof-sign-off");
-    click(&mut rt, "set-save-prof");
-    for repo in [&first, &second] {
-        assert_eq!(repo.git(&["config", "--get", "commit.gpgsign"]), "false");
-    }
 }

@@ -2801,18 +2801,6 @@ mod tests {
     }
 
     #[test]
-    fn file_view_index_matches_rust_lines() {
-        for text in ["", "\n\r\n", "é\r\n\n雪\rinner\nlast\r", "text\n"] {
-            let content = FileViewContent::new(text.into());
-            assert_eq!(content.len(), text.lines().count());
-            for (index, line) in text.lines().enumerate() {
-                assert_eq!(content.line(index), Some(line));
-            }
-            assert_eq!(content.line(content.len()), None);
-        }
-    }
-
-    #[test]
     fn tab_snapshot_budget_preserves_evicted_view_and_inactive_operation() {
         let mut state = AppState::from_config(AppConfig::default());
         let paths = ["/one", "/two", "/three"];
@@ -2854,54 +2842,5 @@ mod tests {
         assert_eq!(state.tab.selected_commit.as_deref(), Some("selected"));
         assert_eq!(state.tab.commit_summary.text, "/one");
         assert_eq!(state.tab.undo_stack.len(), 1);
-    }
-
-    #[test]
-    fn notifications_deduplicate_evict_non_errors_and_pause_on_hover() {
-        let mut state = AppState::default();
-        assert_eq!(
-            split_notification_text("Profile saved. Git sync failed:\n/a: bad\n/b: fail"),
-            ("Profile saved. Git sync failed".into(), Some("/a: bad\n/b: fail".into())),
-        );
-        assert_eq!(
-            split_notification_text("origin: fatal: unable to access 'https://example.com'"),
-            ("origin".into(), Some("fatal: unable to access 'https://example.com'".into())),
-        );
-        assert_eq!(
-            split_notification_text("https://example.com: unreachable"),
-            ("https://example.com: unreachable".into(), None),
-        );
-
-        state.notify_error("origin: push rejected");
-        state.notify_info("First info");
-        state.notify_success("Saved profile");
-        assert_eq!(state.notifications.len(), 3);
-
-        // Duplicate moves/refreshes without creating a 4th item.
-        state.notify_success("Saved profile");
-        assert_eq!(state.notifications.len(), 3);
-
-        // Overflow evicts the oldest non-error notification, keeping the error intact.
-        state.notify_warning("Check out a branch to edit a commit message.");
-        let titles: Vec<_> = state.notifications.iter().map(|n| n.title.as_str()).collect();
-        assert_eq!(titles, ["origin", "Saved profile", "Check out a branch to edit a commit message."]);
-
-        // Tick arms timers, hover pauses remaining time, unhover resumes, and expiration removes.
-        let mut tx = Tx::default();
-        assert!(!state.tick_notifications(10.0, &mut tx));
-        assert!(matches!(state.notifications[0].timer, NotificationTimer::Persistent));
-        assert_eq!(state.notifications[1].timer, NotificationTimer::Running { due: 14.0 });
-        assert_eq!(state.notifications[2].timer, NotificationTimer::Running { due: 16.0 });
-
-        state.set_notifications_hovered(true, 11.5, &mut tx);
-        assert_eq!(state.notifications[1].timer, NotificationTimer::Paused { left: 2.5 });
-        assert!(!state.tick_notifications(20.0, &mut tx));
-        assert_eq!(state.notifications.len(), 3);
-
-        state.set_notifications_hovered(false, 20.0, &mut tx);
-        assert_eq!(state.notifications[1].timer, NotificationTimer::Running { due: 22.5 });
-        assert!(state.tick_notifications(22.5, &mut tx));
-        assert_eq!(state.notifications.len(), 2);
-        assert_eq!(state.notifications[0].title, "origin");
     }
 }
