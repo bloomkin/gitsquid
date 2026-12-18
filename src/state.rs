@@ -521,10 +521,10 @@ pub enum BusyOp {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActiveOp {
-    pub id: u64,
-    pub repo: String,
-    pub kind: BusyOp,
+struct ActiveOp {
+    id: u64,
+    repo: String,
+    kind: BusyOp,
 }
 
 fn busy_op_for(op: &GitOpRequest) -> BusyOp {
@@ -624,7 +624,7 @@ pub struct AppState {
     pub repo: Option<RepoData>,
     pub repo_loading: bool,
     history_loading: bool,
-    pub active_op: Option<ActiveOp>,
+    active_ops: Vec<ActiveOp>,
     #[cfg(target_os = "macos")]
     pub update_available: bool,
     pub op_seq: u64,
@@ -729,7 +729,7 @@ impl AppState {
             repo: None,
             repo_loading: false,
             history_loading: false,
-            active_op: None,
+            active_ops: Vec::new(),
             #[cfg(target_os = "macos")]
             update_available: false,
             op_seq: 0,
@@ -816,12 +816,12 @@ impl AppState {
     }
 
     pub fn is_op_busy(&self) -> bool {
-        self.active_op.is_some()
+        self.active_busy_op().is_some()
     }
 
     pub fn active_busy_op(&self) -> Option<&BusyOp> {
-        let op = self.active_op.as_ref()?;
-        (self.active_repo_path() == Some(op.repo.as_str())).then_some(&op.kind)
+        let repo = self.active_repo_path()?;
+        self.active_ops.iter().find(|op| op.repo == repo).map(|op| &op.kind)
     }
 
     fn send_job(&self, job: GitJob) -> bool {
@@ -2207,22 +2207,24 @@ impl AppState {
             GitOpRequest::Redo(action) if self.tab.redo_stack.last() != Some(action) => return,
             _ => {}
         }
+        let Some(worker) = self.worker.clone() else { return };
         self.op_seq += 1;
         let op_id = self.op_seq;
-        self.active_op = Some(ActiveOp {
+        let kind = busy_op_for(&op);
+        let push = kind == BusyOp::Push;
+        self.active_ops.push(ActiveOp {
             id: op_id,
             repo: repo.clone(),
-            kind: busy_op_for(&op),
+            kind,
         });
         self.popover = None;
         self.close_context_menu();
-        self.send_job(GitJob::RunOp {
-            op_id,
-            profile,
-            repo,
-            op,
-            max_commits: self.history_limit(),
-        });
+        let max_commits = self.history_limit();
+        if push {
+            crate::git::spawn_push(worker, op_id, repo, profile.expect("push requires a profile"), op, max_commits);
+        } else {
+            let _ = worker.send(GitJob::RunOp { op_id, profile, repo, op, max_commits });
+        }
     }
 
     pub fn on_repo_sidebar_loaded(&mut self, epoch: u64, sidebar: crate::git::repo::RepoSidebar) {
@@ -2434,9 +2436,7 @@ impl AppState {
     }
 
     pub fn on_identity_verification_failed(&mut self, op_id: Option<u64>, repo: &str, error: String) {
-        if self.active_op.as_ref().is_some_and(|op| Some(op.id) == op_id) {
-            self.active_op = None;
-        }
+        self.active_ops.retain(|op| Some(op.id) != op_id);
         self.set_identity_status(repo, Err(error.clone()));
         self.notify_error(error);
     }
@@ -2448,9 +2448,7 @@ impl AppState {
         outcome: Result<OpOutcome, String>,
         reloaded: Result<RepoData, String>,
     ) {
-        if self.active_op.as_ref().is_some_and(|op| op.id == op_id) {
-            self.active_op = None;
-        }
+        self.active_ops.retain(|op| op.id != op_id);
         let active = self.active_repo_path() == Some(repo_path.as_str());
         match outcome {
             Ok(out) => {
@@ -2712,20 +2710,9 @@ pub fn op_requires_profile(op: &GitOpRequest) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn amend_composer_reuses_head_message_and_only_includes_staged_changes() {
-        let repo = crate::git::test_repo::TestRepo::with_author();
-        repo.git(&["commit", "--allow-empty", "-m", "Root"]);
-        let parent = repo.oid("HEAD");
-        repo.git(&["commit", "--allow-empty", "--cleanup=verbatim", "-m",
-            "Previous subject\ncontinued subject\n\nBody line one\n\nBody line two  "]);
-        let head = repo.oid("HEAD");
-        let message = repo.git_raw(&["show", "-s", "--format=format:%B", "HEAD"]);
-        let path = Path::new(repo.path()).join("file");
-        std::fs::write(&path, "staged contents").unwrap();
-        repo.git(&["add", "file"]);
-        std::fs::write(&path, "unstaged contents").unwrap();
+    use crate::git::test_repo::TestRepo;
 
+    fn state_with_worker(repo: &TestRepo) -> (AppState, mpsc::Receiver<GitJob>) {
         let mut state = AppState::from_config(AppConfig::default());
         state.config.add_repo_to_active_group(repo.path());
         state.config.add_or_update_profile(Profile {
@@ -2742,6 +2729,83 @@ mod tests {
         state.identity_status.insert(repo.path().into(), Ok(()));
         let (worker, jobs) = mpsc::channel();
         state.worker = Some(worker);
+        (state, jobs)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stalled_push_leaves_other_repositories_usable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let source = TestRepo::with_author();
+        let remote = TestRepo::new();
+        remote.git(&["config", "receive.denyCurrentBranch", "ignore"]);
+        source.git(&["commit", "--allow-empty", "-m", "Root"]);
+        source.git(&["remote", "add", "origin", remote.path()]);
+        source.git(&["config", "core.hooksPath", ".git/hooks"]);
+        let git = Path::new(source.path()).join(".git");
+        let hook = git.join("hooks/pre-push");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, r#"#!/bin/sh
+touch .git/pushing
+for i in $(seq 1 200); do
+    test -f .git/release && exit 0
+    sleep 0.05
+done
+exit 1
+"#).unwrap();
+        std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (mut state, jobs) = state_with_worker(&source);
+        state.dispatch_op(GitOpRequest::Push);
+        let start = Instant::now();
+        while !git.join("pushing").exists() {
+            assert!(jobs.try_recv().is_err() && start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        state.dispatch_op(GitOpRequest::StageAll);
+        assert!(jobs.try_recv().is_err());
+
+        let other = TestRepo::with_author();
+        std::fs::write(Path::new(other.path()).join("file"), "contents").unwrap();
+        state.config.add_repo_to_active_group(other.path());
+        state.request_load_active_repo();
+        let GitJob::LoadRepo { repo, epoch, .. } = jobs.try_recv().unwrap() else { panic!() };
+        state.on_repo_loaded(epoch, crate::git::repo::load_repo(&repo, 1));
+        state.dispatch_op(GitOpRequest::StageAll);
+        let (path, op) = jobs.try_iter().find_map(|job| match job {
+            GitJob::RunOp { repo, op, .. } => Some((repo, op)),
+            _ => None,
+        }).unwrap();
+        crate::git::ops::execute_op(&path, op).unwrap();
+        assert_eq!(other.git(&["show", ":file"]), "contents");
+        assert!(jobs.try_recv().is_err());
+
+        std::fs::write(git.join("release"), "").unwrap();
+        let GitJob::PushFinished { op_id, repo, outcome, .. } =
+            jobs.recv_timeout(Duration::from_secs(5)).unwrap() else { panic!() };
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(remote.oid("main"), source.oid("main"));
+        state.on_op_finished(op_id, repo, outcome, crate::git::repo::load_repo(source.path(), 1));
+        assert_eq!(state.active_busy_op(), Some(&BusyOp::StageAll));
+        assert_eq!(state.repo.unwrap().path, other.path());
+    }
+
+    #[test]
+    fn amend_composer_reuses_head_message_and_only_includes_staged_changes() {
+        let repo = TestRepo::with_author();
+        repo.git(&["commit", "--allow-empty", "-m", "Root"]);
+        let parent = repo.oid("HEAD");
+        repo.git(&["commit", "--allow-empty", "--cleanup=verbatim", "-m",
+            "Previous subject\ncontinued subject\n\nBody line one\n\nBody line two  "]);
+        let head = repo.oid("HEAD");
+        let message = repo.git_raw(&["show", "-s", "--format=format:%B", "HEAD"]);
+        let path = Path::new(repo.path()).join("file");
+        std::fs::write(&path, "staged contents").unwrap();
+        repo.git(&["add", "file"]);
+        std::fs::write(&path, "unstaged contents").unwrap();
+
+        let (mut state, jobs) = state_with_worker(&repo);
         state.repo = Some(crate::git::repo::load_repo(repo.path(), 1).unwrap());
         state.tab.selected_commit = Some("__wip__".into());
         state.tab.commit_summary = TextEdit::new("New commit draft");

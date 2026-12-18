@@ -620,6 +620,13 @@ pub enum GitJob {
         op: GitOpRequest,
         max_commits: usize,
     },
+    PushFinished {
+        op_id: u64,
+        repo: String,
+        max_commits: usize,
+        outcome: Result<ops::OpOutcome, String>,
+    },
+    IdentityFailed { op_id: u64, repo: String, error: String },
     ClearWatch,
     CheckVisibleRepo,
 }
@@ -1063,6 +1070,24 @@ fn publish_sidebar(handle: &AppHandle<AppState>, watch: &mut WatchedRepo) {
     handle.update(move |s, _| s.on_repo_sidebar_loaded(epoch, sidebar));
 }
 
+// Keep network waits off the shared worker. Queue the reload there so it
+// stays ordered with tab loads and updates the current watch.
+pub fn spawn_push(
+    worker: mpsc::Sender<GitJob>, op_id: u64, repo: String, profile: Profile,
+    op: GitOpRequest, max_commits: usize,
+) {
+    std::thread::spawn(move || {
+        let job = match identity::verify(&repo, &profile) {
+            Ok(()) => {
+                let outcome = ops::execute_op(&repo, op);
+                GitJob::PushFinished { op_id, repo, max_commits, outcome }
+            }
+            Err(error) => GitJob::IdentityFailed { op_id, repo, error },
+        };
+        let _ = worker.send(job);
+    });
+}
+
 fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<WatchedRepo>) {
     match job {
         GitJob::LoadRepo { repo, max_commits, epoch } => {
@@ -1158,22 +1183,35 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
             }
             let was_fetch = matches!(op, GitOpRequest::FetchAll | GitOpRequest::FetchRemote(_));
             let outcome = ops::execute_op(&repo, op);
-            let max_commits = watched.as_ref().filter(|watch| watch.repo == repo)
-                .map_or(max_commits, |watch| watch.max_commits.max(max_commits));
-            let reloaded = repo::load_repo(&repo, max_commits);
-            if let (Ok(data), Some(watch)) = (&reloaded, watched.as_mut())
-                && watch.repo == repo
-            {
-                watch.observe(data);
-                if was_fetch {
-                    watch.last_fetch = std::time::Instant::now();
-                }
-            }
-            handle.update(move |s, _| s.on_op_finished(op_id, repo, outcome, reloaded));
+            finish_op(handle, watched, op_id, repo, max_commits, outcome, was_fetch);
+        }
+        GitJob::PushFinished { op_id, repo, max_commits, outcome } => {
+            finish_op(handle, watched, op_id, repo, max_commits, outcome, false);
+        }
+        GitJob::IdentityFailed { op_id, repo, error } => {
+            handle.update(move |s, _| s.on_identity_verification_failed(Some(op_id), &repo, error));
         }
         GitJob::CheckVisibleRepo => {}
         GitJob::ClearWatch => {
             *watched = None;
         }
     }
+}
+
+fn finish_op(
+    handle: &AppHandle<AppState>, watched: &mut Option<WatchedRepo>, op_id: u64,
+    repo: String, max_commits: usize, outcome: Result<ops::OpOutcome, String>, was_fetch: bool,
+) {
+    let max_commits = watched.as_ref().filter(|watch| watch.repo == repo)
+        .map_or(max_commits, |watch| watch.max_commits.max(max_commits));
+    let reloaded = repo::load_repo(&repo, max_commits);
+    if let (Ok(data), Some(watch)) = (&reloaded, watched.as_mut())
+        && watch.repo == repo
+    {
+        watch.observe(data);
+        if was_fetch {
+            watch.last_fetch = std::time::Instant::now();
+        }
+    }
+    handle.update(move |s, _| s.on_op_finished(op_id, repo, outcome, reloaded));
 }
