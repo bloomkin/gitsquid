@@ -7,12 +7,20 @@ license = "MIT"
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "6b78eef30f5d8a981656457d204fd4df2e324006", default-features = false, features = [
     "accessibility",
+    "gif",
     "hunspell",
+    "jpeg",
+    "layer-effects",
+    "macos-standard-menus",
     "metal-backend",
     "native-file-dialog",
+    "partial-damage",
     "png",
+    "retained-paint",
     "svg",
+    "uber-shaders",
     "wayland-csd-title",
+    "webp",
 ] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "6b78eef30f5d8a981656457d204fd4df2e324006", default-features = false, features = ["syntax", "menu"] }
 serde = { version = "1", features = ["derive"] }

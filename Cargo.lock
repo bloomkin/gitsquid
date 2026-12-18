@@ -733,6 +733,7 @@ dependencies = [
  "rune-a11y",
  "rune-codecs",
  "rune-core",
+ "rune-cpu-boot",
  "rune-dbus",
  "rune-devtools",
  "rune-edit",
@@ -808,6 +809,19 @@ dependencies = [
  "rune-win32",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "rune-cpu-boot"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=6b78eef30f5d8a981656457d204fd4df2e324006#6b78eef30f5d8a981656457d204fd4df2e324006"
+dependencies = [
+ "bytemuck",
+ "procwatch",
+ "rune-core",
+ "rune-image",
+ "rune-paint",
+ "rune-text",
 ]
 
 [[package]]
@@ -945,6 +959,7 @@ dependencies = [
  "rune-a11y",
  "rune-codecs",
  "rune-core",
+ "rune-cpu-boot",
  "rune-dbus",
  "rune-el",
  "rune-gpu",
@@ -983,11 +998,18 @@ dependencies = [
  "rune-codecs",
  "rune-core",
  "rune-deflate",
+ "rune-jpeg",
  "rune-objc",
  "rune-svg",
  "rune-vector",
+ "rune-webp",
  "rune-win32",
 ]
+
+[[package]]
+name = "rune-jpeg"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=6b78eef30f5d8a981656457d204fd4df2e324006#6b78eef30f5d8a981656457d204fd4df2e324006"
 
 [[package]]
 name = "rune-json"
@@ -1385,6 +1407,11 @@ source = "git+https://github.com/anomalyco/rune?rev=6b78eef30f5d8a981656457d204f
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "rune-webp"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=6b78eef30f5d8a981656457d204fd4df2e324006#6b78eef30f5d8a981656457d204fd4df2e324006"
 
 [[package]]
 name = "rune-win-com"
