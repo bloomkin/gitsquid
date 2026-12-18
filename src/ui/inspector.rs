@@ -123,7 +123,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                         .center()
                         .cursor(Cursor::Pointer)
                         .label(if copied { "Copied".to_owned() } else { format!("Copy {label} ID") })
-                        .on_press_tx(move |_: &mut AppState, tx| {
+                        .on_press(move |_: &mut AppState, tx: &mut Tx| {
                             let id = copy_sha.clone();
                             tx.copy_then(copy_sha.clone(), move |s: &mut AppState, result, tx| {
                                 match result {
@@ -153,7 +153,7 @@ pub fn build(s: &AppState, theme: &'static Theme) -> El {
                 .py(1.0)
                 .radius(3.0)
                 .hover(theme.text_emphasis.alpha(0.08))
-                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     tx.scroll_into_view(format!("gr-{p_full}"));
                     s.select_commit(p_full.clone());
                 })
@@ -408,7 +408,7 @@ fn build_commit_file_row(
     show_dir: bool,
 ) -> El {
     changed_file_row(theme, f, selected, pl, show_dir)
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
             tx.blur();
             s.open_diff(target.clone());
         })
@@ -785,7 +785,7 @@ fn build_wip_file_row(
 
     changed_file_row(theme, f, selected, pl, show_dir)
         .hover_group()
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
             tx.blur();
             let target = if staged {
                 DiffTarget::WipStaged(path_diff.clone())

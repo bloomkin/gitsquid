@@ -159,7 +159,7 @@ fn revision_list(s: &AppState, history: &FileHistoryState, width: f32, theme: &'
         .scroll(ScrollSpec::default()).child(list).scroll_bar(&theme.kit)
 }
 
-fn revision_row(theme: &Theme, key: impl Into<String>, target: DiffTarget, selected: &DiffTarget) -> El {
+fn revision_row(theme: &Theme, key: impl rune::IntoMemoKey, target: DiffTarget, selected: &DiffTarget) -> El {
     row().key(key).w_full().px(9.0).gap(8.0).radius(4.0).center_y()
         .fill(if selected == &target { theme.diff.selected } else { theme.panel })
         .hover(if selected == &target { theme.diff.selected_hover } else { theme.row_hover })

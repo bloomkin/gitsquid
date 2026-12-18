@@ -7,7 +7,7 @@ use rune::{
     icon, rich, row, text,
 };
 use rune_kit::{ScrollBar, ScrollBarStyle};
-use rune_kit::syntax::{highlight, lang_for_path};
+use rune_kit::syntax::{Highlighter, lang_for_path};
 
 use crate::config::DiffViewMode;
 use crate::git::diff::{
@@ -720,7 +720,7 @@ impl CodeStyle {
             // Give a blank line a selectable range without putting a space on the clipboard.
             text(" ").uncopied(0..1)
         } else {
-            let hl = highlight(self.lang, line);
+            let hl = Highlighter::builtin().highlight(self.lang, line);
             let mut spans = self.theme.diff.syntax.spans(&hl, 0);
             if let Some(((start, end), bg)) = word_change {
                 let mut span = Span::new(start as usize, end as usize);

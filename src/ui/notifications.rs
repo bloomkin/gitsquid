@@ -128,7 +128,7 @@ fn build_card(
                 .radius(6.0)
                 .hover(theme.text_emphasis.alpha(0.08))
                 .center()
-                .on_press_tx(move |_: &mut AppState, tx| {
+                .on_press(move |_: &mut AppState, tx: &mut rune::Tx| {
                     tx.copy_then(raw.clone(), move |s: &mut AppState, result, tx| {
                         if result.is_ok() {
                             let until = tx.clock() + 1.5;

@@ -49,7 +49,7 @@ fn with_ref_context_menu(el: El, reference: &RefInfo, keep_stack: bool) -> El {
 
 fn stage_file_button(
     theme: &Theme,
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     path: &str,
     staged: bool,
     height: f32,
@@ -88,7 +88,7 @@ fn segmented_bar(bar: El, separator: Option<Color>, items: impl IntoIterator<Ite
     })
 }
 
-fn segmented_choice(theme: &Theme, key: impl Into<String>, active: bool, selected: Color) -> El {
+fn segmented_choice(theme: &Theme, key: impl rune::IntoMemoKey, active: bool, selected: Color) -> El {
     let choice = row().key(key).fill(if active { selected } else { Color::TRANSPARENT });
     match (active, theme.selection_edge) {
         (true, Some(edge)) => choice.border_sides([0.0, 0.0, 2.0, 0.0], edge),

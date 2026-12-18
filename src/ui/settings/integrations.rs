@@ -72,7 +72,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme) -> El {
             add_btn = add_btn
                 .hover(theme.text_emphasis.alpha(0.08))
                 .press(theme.text_emphasis.alpha(0.14))
-                .on_press_tx(|s: &mut AppState, tx| {
+                .on_press(|s: &mut AppState, tx: &mut Tx| {
                     s.set_adding_integration_host(true);
                     tx.scroll_into_view("integration-add-host-form");
                     tx.focus_when_shown("integration-custom-host", true);
@@ -528,7 +528,7 @@ fn save_button(
     on_press: fn(&mut AppState, &mut Tx),
 ) -> El {
     let button = primary_btn(theme, key, label, enabled);
-    if enabled { button.on_press_tx(on_press) } else { button }
+    if enabled { button.on_press(on_press) } else { button }
 }
 
 fn idle_button(
@@ -538,7 +538,7 @@ fn idle_button(
     on_press: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     let button = button.role("button").label(label).focusable(!busy);
-    if busy { button.opacity(0.5) } else { button.on_press_tx(on_press) }
+    if busy { button.opacity(0.5) } else { button.on_press(on_press) }
 }
 
 fn remove_buttons(
@@ -593,7 +593,7 @@ fn gitlab_token_url(host: &str) -> String {
 
 fn token_link(
     theme: &'static Theme,
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     label: &'static str,
     url: String,
 ) -> El {
@@ -610,7 +610,7 @@ fn token_link(
         .hover(accent.alpha(0.10))
         .press(accent.alpha(0.18))
         .center_y()
-        .on_press_tx(move |_: &mut AppState, tx| {
+        .on_press(move |_: &mut AppState, tx: &mut Tx| {
             let _ = tx.open_url_then(&url, |s: &mut AppState, result, _| {
                 if let Err(error) = result {
                     s.notify_error(format!("Could not open token page: {error}"));

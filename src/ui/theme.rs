@@ -395,8 +395,8 @@ impl Theme {
 
     pub fn stage_outline_btn(
         &self,
-        key: impl Into<String>,
-        label: impl Into<String>,
+        key: impl rune::IntoMemoKey,
+        label: impl rune::IntoTextStr,
         height: f32,
     ) -> El {
         self.patch_btn(key, label, height, self.stage, false)
@@ -404,8 +404,8 @@ impl Theme {
 
     pub fn unstage_outline_btn(
         &self,
-        key: impl Into<String>,
-        label: impl Into<String>,
+        key: impl rune::IntoMemoKey,
+        label: impl rune::IntoTextStr,
         height: f32,
     ) -> El {
         self.patch_btn(key, label, height, self.unstage, false)
@@ -413,8 +413,8 @@ impl Theme {
 
     pub fn stage_loading_btn(
         &self,
-        key: impl Into<String>,
-        label: impl Into<String>,
+        key: impl rune::IntoMemoKey,
+        label: impl rune::IntoTextStr,
         height: f32,
     ) -> El {
         self.patch_btn(key, label, height, self.stage, true)
@@ -422,8 +422,8 @@ impl Theme {
 
     pub fn unstage_loading_btn(
         &self,
-        key: impl Into<String>,
-        label: impl Into<String>,
+        key: impl rune::IntoMemoKey,
+        label: impl rune::IntoTextStr,
         height: f32,
     ) -> El {
         self.patch_btn(key, label, height, self.unstage, true)
@@ -431,8 +431,8 @@ impl Theme {
 
     fn patch_btn(
         &self,
-        key: impl Into<String>,
-        label: impl Into<String>,
+        key: impl rune::IntoMemoKey,
+        label: impl rune::IntoTextStr,
         height: f32,
         role: PatchColors,
         loading: bool,
@@ -566,11 +566,11 @@ pub fn mono_font(size: f32, weight: f32) -> TextStyle {
     TextStyle::new(size, weight).mono()
 }
 
-pub(super) fn ui_text(content: impl Into<String>, size: f32, weight: f32, color: Color) -> El {
+pub(super) fn ui_text(content: impl rune::IntoTextStr, size: f32, weight: f32, color: Color) -> El {
     text(content).font(ui_font(size, weight)).color(color)
 }
 
-pub(super) fn mono_text(content: impl Into<String>, size: f32, weight: f32, color: Color) -> El {
+pub(super) fn mono_text(content: impl rune::IntoTextStr, size: f32, weight: f32, color: Color) -> El {
     text(content).font(mono_font(size, weight)).color(color)
 }
 

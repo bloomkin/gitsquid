@@ -302,7 +302,7 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
             .center_y()
             .fill(bg)
             .hover(if is_primary { theme.cyan_bg } else { theme.row_selected })
-            .on_press_tx(select_commit.clone());
+            .on_press(select_commit.clone());
         if reference.is_head {
             item = item.child(icon(&ICON_CHECK, REF_ICON_SIZE).color(theme.graph.head_mark));
         }
@@ -317,7 +317,7 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
                 .center()
                 .label(remote.remote.as_deref().unwrap_or(&remote.name))
                 .hit()
-                .on_press_tx(select_commit)
+                .on_press(select_commit)
                 .child(icon(&ICON_REMOTE, REF_ICON_SIZE).color(fg));
             let remote_icon = with_drop_label(remote_icon, theme, sha, &key, drop_label);
             let remote_icon = with_ref_activation(remote_icon, reference);
@@ -547,7 +547,7 @@ fn build_search_popover(s: &AppState, theme: &'static Theme) -> El {
         let fg = if has_matches { theme.text_emphasis } else { theme.text_emphasis.alpha(0.45) };
         let button = if has_matches {
             button.hover(theme.text_emphasis.alpha(0.14))
-                .on_press_tx(move |s: &mut AppState, tx| s.step_search_match(step, tx))
+                .on_press(move |s: &mut AppState, tx: &mut rune::Tx| s.step_search_match(step, tx))
         } else {
             button
         };
@@ -597,7 +597,7 @@ fn build_search_popover(s: &AppState, theme: &'static Theme) -> El {
                 .hover(theme.text_emphasis.alpha(0.14))
                 .center()
                 .label("Close search")
-                .on_press_tx(|s: &mut AppState, tx| s.close_search(tx))
+                .on_press(|s: &mut AppState, tx: &mut rune::Tx| s.close_search(tx))
                 .child(icon(&ICON_CLOSE, 13.0).color(theme.text_emphasis)),
         )
 }
@@ -627,7 +627,7 @@ fn build_graph_row(
         .hover_group()
         .fill(Color::TRANSPARENT)
         .center_y();
-    row_el = row_el.on_press_tx(move |s: &mut AppState, tx| {
+    row_el = row_el.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
         tx.blur();
         s.select_graph_commit(sha.clone(), tx.mods().shift);
     });

@@ -87,7 +87,7 @@ pub(super) fn build(s: &AppState, theme: &'static Theme, commit: &Commit) -> El 
                 .hover(theme.text_emphasis.alpha(0.035))
                 .cursor(Cursor::Text)
                 .label("Edit commit message")
-                .on_press_tx(AppState::edit_selected_message);
+                .on_press(AppState::edit_selected_message);
         }
         card = card.child(
             col()

@@ -4,7 +4,7 @@ use super::theme::{ICON_CHECK, ICON_CLOSE, Theme, ui_text};
 
 pub(super) fn primary_btn(
     theme: &Theme,
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     label: &'static str,
     enabled: bool,
 ) -> El {
@@ -49,7 +49,7 @@ pub(super) fn primary_btn(
 
 pub(super) fn action_btn(
     theme: &Theme,
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     label: &str,
     positive: bool,
     font_size: f32,
@@ -68,11 +68,11 @@ pub(super) fn action_btn(
         .child(ui_text(label, font_size, 600.0, foreground))
 }
 
-pub(super) fn raised_btn(theme: &Theme, key: impl Into<String>, label: &str, font_size: f32) -> El {
+pub(super) fn raised_btn(theme: &Theme, key: impl rune::IntoMemoKey, label: &str, font_size: f32) -> El {
     raised_control(theme, key).child(ui_text(label, font_size, 500.0, theme.text))
 }
 
-pub(super) fn ghost_btn(theme: &Theme, key: impl Into<String>, label: &str, fg: Color) -> El {
+pub(super) fn ghost_btn(theme: &Theme, key: impl rune::IntoMemoKey, label: &str, fg: Color) -> El {
     neutral_control(theme, key)
         .h(28.0)
         .px(10.0)
@@ -81,7 +81,7 @@ pub(super) fn ghost_btn(theme: &Theme, key: impl Into<String>, label: &str, fg: 
 
 pub(super) fn close_button(
     theme: &Theme,
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     label: &'static str,
     size: f32,
     icon_size: f32,
@@ -95,13 +95,13 @@ pub(super) fn close_button(
         .child(icon(&ICON_CLOSE, icon_size).color(theme.text_dim))
 }
 
-pub(super) fn raised_control(theme: &Theme, key: impl Into<String>) -> El {
+pub(super) fn raised_control(theme: &Theme, key: impl rune::IntoMemoKey) -> El {
     neutral_control(theme, key)
         .fill(theme.elevated)
         .border(1.0, theme.control_border)
 }
 
-pub(super) fn neutral_control(theme: &Theme, key: impl Into<String>) -> El {
+pub(super) fn neutral_control(theme: &Theme, key: impl rune::IntoMemoKey) -> El {
     row()
         .key(key)
         .radius(4.0)
@@ -111,7 +111,7 @@ pub(super) fn neutral_control(theme: &Theme, key: impl Into<String>) -> El {
 }
 
 /// Restrained tonal fill and hover pair for selectable list items (no side accent stripes).
-pub(super) fn selectable_row(theme: &Theme, key: impl Into<String>, active: bool) -> El {
+pub(super) fn selectable_row(theme: &Theme, key: impl rune::IntoMemoKey, active: bool) -> El {
     row()
         .key(key)
         .w_full()

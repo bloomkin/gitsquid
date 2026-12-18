@@ -316,7 +316,7 @@ fn sidebar_row(theme: &Theme, key: String, indent: f32) -> El {
         .center_y()
 }
 
-fn entry_name(name: impl Into<String>, color: Color, weight: f32) -> El {
+fn entry_name(name: impl rune::IntoTextStr, color: Color, weight: f32) -> El {
     ui_text(name, 13.0, weight, color)
         .grow(1.0)
         .min_w(0.0)
@@ -336,7 +336,7 @@ fn disclosure(theme: &Theme, expanded: bool, size: f32) -> El {
 }
 
 fn jump_to_commit(row: El, sha: String) -> El {
-    row.on_press_tx(move |s: &mut AppState, tx| {
+    row.on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
         s.close_diff();
         tx.scroll_into_view(format!("gr-{sha}"));
         s.select_commit(sha.clone());

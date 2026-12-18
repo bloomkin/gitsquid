@@ -502,7 +502,7 @@ fn theme_swatch_card(theme: &'static Theme, id: ThemeId, active: bool) -> El {
         } else {
             theme.row_hover
         })
-        .on_press_tx(move |s: &mut AppState, tx| {
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
             if s.config.settings.theme != id {
                 s.config.settings.theme = id;
                 s.save_config();
@@ -708,7 +708,7 @@ pub(super) fn segmented_bar(theme: &'static Theme, items: Vec<El>) -> El {
     )
 }
 
-fn settings_segment(theme: &Theme, key: impl Into<String>, active: bool) -> El {
+fn settings_segment(theme: &Theme, key: impl rune::IntoMemoKey, active: bool) -> El {
     super::segmented_choice(theme, key, active, theme.row_selected)
         .h_full()
         .hover(if active {
@@ -719,7 +719,7 @@ fn settings_segment(theme: &Theme, key: impl Into<String>, active: bool) -> El {
         .center()
 }
 
-fn segment_label(theme: &Theme, label: impl Into<String>, active: bool, tabular: bool) -> El {
+fn segment_label(theme: &Theme, label: impl rune::IntoTextStr, active: bool, tabular: bool) -> El {
     let mut font = ui_font(12.5, if active { 600.0 } else { 500.0 });
     if tabular {
         font.features = "'tnum' 1";
@@ -731,8 +731,8 @@ fn segment_label(theme: &Theme, label: impl Into<String>, active: bool, tabular:
 
 fn numeric_segment(
     theme: &Theme,
-    key: impl Into<String>,
-    label: impl Into<String>,
+    key: impl rune::IntoMemoKey,
+    label: impl rune::IntoTextStr,
     active: bool,
     on_press: impl Fn(&mut AppState) + 'static,
 ) -> El {
@@ -904,7 +904,7 @@ fn build_profiles_pane(s: &AppState, theme: &'static Theme) -> El {
 
 fn profile_list_row(
     theme: &'static Theme,
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     name: &str,
     subtitle: &str,
     color: Color,
@@ -1267,7 +1267,7 @@ pub(super) fn browse_field(
         .child(row().grow(1.0).min_w(0.0).child(input))
         .child(raised_btn(theme, key, "Browse", 12.5)
             .role("button").label(label).focusable(true)
-            .h(32.0).px(12.0).on_press_tx(on_browse))
+            .h(32.0).px(12.0).on_press(on_browse))
 }
 
 pub(super) fn wrap_input_box(theme: &'static Theme, focused: bool, input: El) -> El {
@@ -1334,7 +1334,7 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
 
     let mut add_btn = primary_btn(theme, "set-grp-add", "Add group", can_add);
     if can_add {
-        add_btn = add_btn.on_press_tx(create_group_inline);
+        add_btn = add_btn.on_press(create_group_inline);
     }
 
     let create_bar = row()
@@ -1428,11 +1428,11 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                 .child(
                     action_btn(theme, format!("set-grp-ren-save-{idx}"), "Save", true, 12.5)
                         .h(28.0).px(12.0)
-                        .on_press_tx(move |s: &mut AppState, tx| commit_group_rename(s, idx, tx)),
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| commit_group_rename(s, idx, tx)),
                 )
                 .child(
                     ghost_btn(theme, format!("set-grp-ren-cancel-{idx}"), "Cancel", theme.text_dim)
-                        .on_press_tx(stop_group_rename),
+                        .on_press(stop_group_rename),
                 );
         } else {
             let info = col()
@@ -1487,7 +1487,7 @@ fn build_groups_pane(s: &AppState, theme: &'static Theme) -> El {
                         .role("button")
                         .label("Rename group")
                         .size(26.0, 26.0)
-                        .on_press_tx(move |s: &mut AppState, tx| {
+                        .on_press(move |s: &mut AppState, tx: &mut Tx| {
                             s.settings_edits.confirm_delete_group = None;
                             s.settings_edits.renaming_group = Some(id.clone());
                             s.settings_edits.rename_group_input = TextEdit::new(&name);

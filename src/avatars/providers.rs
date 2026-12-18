@@ -315,6 +315,7 @@ pub fn save_token(host: &str, token: &str) -> Result<String, String> {
 pub fn remove_token(host: &str) -> Result<(), String> {
     Credentials::system()
         .delete(&credential_service(host))
+        .map(|_| ())
         .map_err(|err| format!("Could not remove the token ({err})."))
 }
 

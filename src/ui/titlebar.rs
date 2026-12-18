@@ -65,7 +65,7 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
                 .no_window_drag()
                 .drawn_rect_into(&rect_lives[idx])
                 .on_press(move |s: &mut AppState| s.activate_repo_tab(idx))
-                .on_middle_press(move |s: &mut AppState, _| s.close_repo_tab(idx))
+                .on_middle_press(move |s: &mut AppState| s.close_repo_tab(idx))
                 .on_secondary_press(move |s: &mut AppState, p, _| {
                     s.context_menu = Some(ContextMenuState {
                         point: p,
@@ -185,7 +185,7 @@ pub fn build(s: &AppState, cx: &Cx<AppState>, theme: &'static Theme) -> El {
         .size(30.0, 30.0)
         .no_window_drag()
         .label("Open repository")
-        .on_press_tx(|_: &mut AppState, tx| {
+        .on_press(|_: &mut AppState, tx: &mut Tx| {
             let opts = FileDialogOptions {
                 title: "Open Git Repository".to_string(),
                 ..Default::default()

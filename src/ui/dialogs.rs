@@ -57,9 +57,9 @@ fn push_popover_panel(
 
 fn pop_row_icon(
     theme: &'static Theme,
-    key: impl Into<String>,
+    key: impl rune::IntoMemoKey,
     ic: &'static Icon,
-    label: impl Into<String>,
+    label: impl rune::IntoTextStr,
 ) -> El {
     row()
         .key(key)
@@ -1225,8 +1225,8 @@ impl ModalShell {
 pub(super) fn push_modal(
     layer: &mut Vec<El>,
     theme: &Theme,
-    scrim_key: impl Into<String>,
-    layer_key: impl Into<String>,
+    scrim_key: impl rune::IntoMemoKey,
+    layer_key: impl rune::IntoMemoKey,
     sheet: El,
     dismiss: impl Fn(&mut AppState) + 'static,
 ) {
@@ -1277,7 +1277,7 @@ fn dlg_primary_btn(
         .h(30.0).px(14.0).on_press(on_press)
 }
 
-fn modal_detail(theme: &'static Theme, content: impl Into<String>, weight: f32) -> El {
+fn modal_detail(theme: &'static Theme, content: impl rune::IntoTextStr, weight: f32) -> El {
     inset_detail_box(
         theme,
         mono_text(content, 12.5, weight, theme.text).wrap(),
