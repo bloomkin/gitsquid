@@ -653,6 +653,7 @@ fn build_wip_inspector(base: El, s: &AppState, theme: &'static Theme, repo: &cra
                 .label("Commit description")
                 .rows(5)
                 .on_edit(|s: &mut AppState| &mut s.tab.commit_desc)
+                .on_submit(|s: &mut AppState, _| s.submit_commit())
                 .build(&theme.kit),
         );
 
