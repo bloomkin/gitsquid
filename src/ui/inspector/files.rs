@@ -369,6 +369,41 @@ impl AppState {
         self.open_diff(target);
     }
 
+    // Use the old inspector order while checking which files survived the refresh.
+    pub(crate) fn sync_open_wip_diff(&mut self, data: &crate::git::RepoData) -> Option<DiffTarget> {
+        let CenterView::Diff(diff) = &self.tab.center_view else { return None };
+        let section = Section::for_target(&diff.target);
+        let (current, other) = match section {
+            Section::Unstaged => (&data.unstaged, &data.staged),
+            Section::Staged => (&data.staged, &data.unstaged),
+            Section::Commit => return None,
+        };
+        let path = diff.target.path();
+        if current.iter().any(|file| file.path == path) {
+            return None;
+        }
+        if !current.is_empty() && other.iter().any(|file| file.path == path) {
+            let rows = section.rows(self);
+            let remaining: HashSet<_> = current.iter().map(|file| file.path.as_str()).collect();
+            let next = rows.paths(section.files(self))
+                .skip_while(|p| *p != path)
+                .find(|p| remaining.contains(p))
+                .map(str::to_owned);
+            if let Some(next) = next {
+                if self.inspector_mode == InspectorViewMode::Tree {
+                    self.expand_tree_folders_for_path(section.scope(), &next);
+                }
+                return Some(if section == Section::Staged {
+                    DiffTarget::WipStaged(next)
+                } else {
+                    DiffTarget::WipUnstaged(next)
+                });
+            }
+        }
+        self.close_diff();
+        None
+    }
+
     fn next_inspector_file(&self, delta: Option<isize>) -> Option<DiffTarget> {
         let sha = self.tab.selected_commit.as_deref()?;
         let wip = sha == "__wip__";

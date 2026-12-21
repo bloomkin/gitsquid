@@ -2258,6 +2258,7 @@ impl AppState {
             self.close_diff();
         }
 
+        let next_diff = self.sync_open_wip_diff(&data);
         self.repo = Some(data);
         self.graph_version += 1;
         self.request_missing_avatars();
@@ -2269,31 +2270,10 @@ impl AppState {
                 self.clear_commit_selection_details();
             }
         }
-        self.sync_open_wip_diff();
-        self.reload_active_diff();
-    }
-
-    fn sync_open_wip_diff(&mut self) {
-        let (Some(repo), CenterView::Diff(diff)) = (&self.repo, &mut self.tab.center_view) else {
-            return;
-        };
-        let (current, other) = match &diff.target {
-            DiffTarget::WipUnstaged(_) => (&repo.unstaged, &repo.staged),
-            DiffTarget::WipStaged(_) => (&repo.staged, &repo.unstaged),
-            _ => return,
-        };
-        let path = diff.target.path();
-        if current.iter().any(|file| file.path == path) {
-            return;
-        }
-        if other.iter().any(|file| file.path == path) {
-            diff.target = if matches!(diff.target, DiffTarget::WipUnstaged(_)) {
-                DiffTarget::WipStaged(path.into())
-            } else {
-                DiffTarget::WipUnstaged(path.into())
-            };
+        if let Some(target) = next_diff {
+            self.open_diff(target);
         } else {
-            self.close_diff();
+            self.reload_active_diff();
         }
     }
 

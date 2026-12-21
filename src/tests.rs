@@ -27,6 +27,34 @@ fn click_at(rt: &mut Runtime<AppState>, x: f32, y: f32) {
 }
 
 #[test]
+fn moving_the_open_file_advances_only_within_its_section() {
+    let mut rt = runtime(fixture_state(true, true));
+    rt.frame(FRAME);
+    let mut repo = rt.state.repo.clone().unwrap();
+    let first = repo.unstaged[0].path.clone();
+    let last = repo.unstaged[1].path.clone();
+    let staged = repo.staged[0].path.clone();
+    let mut move_file = |target, data, expected: Option<DiffTarget>| {
+        rt.update(|s, _| {
+            s.open_diff(target);
+            s.on_repo_loaded(s.load_gen, Ok(data));
+        });
+        rt.frame(FRAME);
+        assert_eq!(rt.state.tab.selected_file_path.as_deref(), expected.as_ref().map(DiffTarget::path));
+        match &rt.state.tab.center_view {
+            CenterView::Diff(diff) => assert_eq!(Some(&diff.target), expected.as_ref()),
+            CenterView::Graph => assert!(expected.is_none()),
+        }
+    };
+    repo.staged.push(repo.unstaged.remove(0));
+    move_file(DiffTarget::WipUnstaged(first.clone()), repo.clone(), Some(DiffTarget::WipUnstaged(last.clone())));
+    repo.unstaged.push(repo.staged.pop().unwrap());
+    move_file(DiffTarget::WipStaged(first), repo.clone(), Some(DiffTarget::WipStaged(staged)));
+    repo.staged.push(repo.unstaged.remove(0));
+    move_file(DiffTarget::WipUnstaged(last), repo, None);
+}
+
+#[test]
 fn opening_a_worktree_keeps_the_tab_and_targets_its_index() {
     use crate::git::{GitJob, GitOpRequest, repo::load_repo, test_repo::TestRepo};
 
