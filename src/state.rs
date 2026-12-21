@@ -1926,6 +1926,9 @@ impl AppState {
 
     pub fn open_diff(&mut self, target: DiffTarget) {
         self.close_file_history();
+        if matches!(&self.tab.center_view, CenterView::Diff(d) if d.target == target) {
+            return;
+        }
         self.graph_ref_hover = None;
         self.tab.selected_file_path = Some(target.path().to_owned());
         self.reset_diff_scroll_metrics();
