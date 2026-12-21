@@ -697,6 +697,7 @@ pub struct AppState {
     pub last_placement_save: Option<Instant>,
     pub graph_scroll_y: Live<f32>,
     pub diff_scroll_metrics: Arc<Mutex<ScrollPos>>,
+    pub diff_view_width: f32,
     pub diff_minimap_lens: Live<[f32; 4]>,
 }
 
@@ -789,6 +790,7 @@ impl AppState {
             last_placement_save: None,
             graph_scroll_y: Live::new(0.0),
             diff_scroll_metrics: Arc::new(Mutex::new(ScrollPos::default())),
+            diff_view_width: 0.0,
             diff_minimap_lens: Live::new([0.0, 0.0, 0.0, 0.0]),
         }
     }

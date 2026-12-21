@@ -3,7 +3,7 @@ use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 use rune::{
-    Align, Color, Drag, El, GrowthSpec, Phase, ScrollPos, ScrollSpec, Shape, Span, Tx, col, el,
+    Align, Color, Drag, El, GrowthSpec, Live, Phase, ScrollPos, ScrollSpec, Shape, Span, Tx, col, el,
     icon, rich, row, text,
 };
 use rune_kit::{ScrollBar, ScrollBarStyle};
@@ -23,6 +23,9 @@ use super::theme::{
 };
 
 const MINIMAP_W: f32 = 40.0;
+const SPLIT_NUMBER: f32 = 34.0;
+const SPLIT_PREFIX: f32 = 14.0;
+const SPLIT_PADDING: f32 = 8.0;
 
 fn push_minimap_run(runs: &mut Vec<(usize, usize)>, idx: usize) {
     if let Some(last) = runs.last_mut()
@@ -62,6 +65,8 @@ fn resolve_file_status(s: &AppState, target: &DiffTarget) -> FileStatus {
 pub struct DiffPresentation {
     file: DiffFile,
     layout: OnceCell<DiffLayout>,
+    split_offset: Live<[f32; 2]>,
+    line_width: Cell<Option<(f32, u64, f32)>>,
     copy_right: Cell<bool>,
     selection_drag_point: Cell<Option<(f32, f32)>>,
 }
@@ -71,9 +76,38 @@ impl DiffPresentation {
         Rc::new(Self {
             file,
             layout: OnceCell::new(),
+            split_offset: Live::new([0.0; 2]),
+            line_width: Cell::new(None),
             copy_right: Cell::new(true),
             selection_drag_point: Cell::new(None),
         })
+    }
+
+    // Include offscreen lines so vertical scrolling never changes the horizontal range.
+    fn widest_line(&self, size: f32) -> f32 {
+        let epoch = rune::text::font_epoch();
+        if let Some((cached_size, cached_epoch, width)) = self.line_width.get()
+            && (size, epoch) == (cached_size, cached_epoch)
+        {
+            return width;
+        }
+        let font = mono_font(size, 400.0);
+        let measure = |line: &str| rune::text::measure(line, &[], font, None).0;
+        let mut longest = "";
+        let mut width = 0.0_f32;
+        for line in self.file.hunks.iter().flat_map(|h| &h.lines) {
+            let text = self.file.line_text(line);
+            if text.is_ascii() && !text.contains('\t') {
+                if text.len() > longest.len() {
+                    longest = text;
+                }
+            } else {
+                width = width.max(measure(text));
+            }
+        }
+        let width = width.max(measure(longest)).ceil();
+        self.line_width.set(Some((size, epoch, width)));
+        width
     }
 
     fn layout(&self, mode: DiffViewMode) -> &DiffLayout {
@@ -440,6 +474,8 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
     let font_size = s.config.settings.font_size;
     let code = CodeStyle::new(s, d.target.path(), theme);
 
+    let split_scroll = diff_mode == DiffViewMode::Split && !wrap;
+    let view_width = if split_scroll { s.diff_view_width } else { 0.0 };
     let count = presentation.layout(diff_mode).rows.len();
     let total_rows = count.max(1) as f32;
     let est_content_h = total_rows * 20.0;
@@ -455,7 +491,7 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
     };
     let ver = (
         s.diff_version,
-        diff_mode as u8,
+        (diff_mode as u8, view_width.to_bits()),
         presentation.copy_right.get(),
         wrap,
         (font_size * 10.0) as i32,
@@ -475,29 +511,41 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
                 DiffRowItem::Header(hunk) => Cow::Owned(format!("hunk-{hunk}")),
                 _ => Cow::Owned(format!("drow-{i}")),
             },
-            move |_: &AppState, i| match diff.layout(diff_mode).rows[i] {
-                DiffRowItem::Header(hunk) => build_hunk_header_row(
-                    hunk,
-                    &diff,
-                    &target_c,
-                    patch_busy,
-                    any_busy,
-                    theme,
-                ),
-                DiffRowItem::Unified { hunk, line } => build_unified_line_row(
-                    &code,
-                    &diff.file,
-                    &diff.file.hunks[hunk].lines[line],
-                ),
-                DiffRowItem::Split { hunk, row } => {
-                    let cells = row.lines(&diff.file.hunks[hunk]);
-                    build_split_line_row(&code, cells, &diff)
-                }
+            move |_: &AppState, i| {
+                let line = match diff.layout(diff_mode).rows[i] {
+                    DiffRowItem::Header(hunk) => build_hunk_header_row(
+                        hunk,
+                        &diff,
+                        &target_c,
+                        patch_busy,
+                        any_busy,
+                        theme,
+                    ),
+                    DiffRowItem::Unified { hunk, line } => build_unified_line_row(
+                        &code,
+                        &diff.file,
+                        &diff.file.hunks[hunk].lines[line],
+                    ),
+                    DiffRowItem::Split { hunk, row } => {
+                        let cells = row.lines(&diff.file.hunks[hunk]);
+                        build_split_line_row(&code, cells, &diff)
+                    }
+                };
+                if view_width > 0.0 { line.w(view_width).sticky_left(0.0) } else { line }
             },
         );
 
+    // Pin each row to the viewport. Only the clipped code inside each half moves.
+    let vrows = if split_scroll {
+        let half = (view_width - 1.0) / 2.0;
+        let required = SPLIT_NUMBER + SPLIT_PREFIX + presentation.widest_line(font_size) + SPLIT_PADDING;
+        vrows.min_w(view_width + (required - half).max(0.0))
+    } else {
+        vrows
+    };
     let metrics_watch = s.diff_scroll_metrics.clone();
     let lens_watch = s.diff_minimap_lens.clone();
+    let offset = presentation.split_offset.clone();
     let diff_scroll = col()
         .key("diff-scroll")
         .grow(1.0)
@@ -510,9 +558,23 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
                 *g = pos;
             }
             lens_watch.set(minimap_lens_rect(&pos, MINIMAP_W));
+            offset.set([-pos.offset[0], 0.0]);
         })
         .child(vrows);
     let diff_scroll = if wrap { diff_scroll } else { diff_scroll.scroll_xy() };
+
+    let diff_scroll = if split_scroll {
+        diff_scroll.on_layout_tx(|s: &mut AppState, [_, _, width, _], tx| {
+            if width > 0.0 && width != s.diff_view_width {
+                s.diff_view_width = width;
+                tx.instant();
+            } else {
+                tx.live_only();
+            }
+        })
+    } else {
+        diff_scroll
+    };
 
     let metrics_drag = s.diff_scroll_metrics.clone();
     let lens_el = el()
@@ -766,18 +828,24 @@ fn line_number(theme: &Theme, number: Option<u32>, width: f32, right_padding: f3
 }
 
 fn code_line(
-    style: &CodeStyle, file: &DiffFile, ln: &DiffLine, split: bool, selectable: bool,
+    style: &CodeStyle, file: &DiffFile, ln: &DiffLine, split_offset: Option<&Live<[f32; 2]>>, selectable: bool,
 ) -> El {
+    let split = split_offset.is_some();
     let (bg, bar, word_bg, prefix) = line_colors(style.theme, ln.kind);
     let is_code = ln.kind != DiffLineKind::NoNewline;
     let code = style.text(file.line_text(ln), ln.word_range.map(|range| (range, word_bg)), selectable && is_code);
     let code = if is_code { code } else { code.color(style.theme.text_muted) };
+    let code = if let Some(offset) = split_offset && !style.wrap {
+        col().items_start().clip_soft(0.0).child(code.live_offset(offset))
+    } else {
+        code
+    };
     row().grow(1.0).min_w(0.0).self_stretch().fill(bg)
-        .child(row().w(if split { 14.0 } else { 16.0 }).py(2.0).child(
+        .child(row().w(if split { SPLIT_PREFIX } else { 16.0 }).py(2.0).child(
             mono_text(prefix, style.font_size, 500.0, if bar.a > 0.0 { bar } else { style.theme.text_muted })
                 .w_full().align(Align::Center),
         ))
-        .child(code.grow(1.0).min_w(0.0).self_stretch().py(2.0).pr(if split { 8.0 } else { 10.0 }))
+        .child(code.grow(1.0).min_w(0.0).self_stretch().py(2.0).pr(if split { SPLIT_PADDING } else { 10.0 }))
 }
 
 fn build_unified_line_row(style: &CodeStyle, file: &DiffFile, ln: &DiffLine) -> El {
@@ -785,7 +853,7 @@ fn build_unified_line_row(style: &CodeStyle, file: &DiffFile, ln: &DiffLine) -> 
     row().w_full().min_h(21.0)
         .child(line_number(theme, ln.old_line, 34.0, 6.0))
         .child(line_number(theme, ln.new_line, 34.0, 6.0))
-        .child(code_line(style, file, ln, false, true))
+        .child(code_line(style, file, ln, None, true))
 }
 
 fn build_split_line_row(
@@ -799,9 +867,9 @@ fn build_split_line_row(
             let number = if right { line.new_line } else { line.old_line };
             let selectable = diff.copy_right.get() == right;
             let diff = diff.clone();
-            base.child(line_number(theme, number, 34.0, 6.0))
+            base.child(line_number(theme, number, SPLIT_NUMBER, 6.0))
                 .child(
-                    code_line(style, &diff.file, line, true, selectable)
+                    code_line(style, &diff.file, line, Some(&diff.split_offset), selectable)
                         .on_pointer_move_any(move |pointer, tx| {
                             let point = (pointer.window_x, pointer.window_y);
                             // Rune also reports a pointer move when a press releases.

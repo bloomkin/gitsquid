@@ -512,3 +512,52 @@ fn switching_tabs_while_editing_restores_graph_shortcuts() {
     press(&mut rt, Key::Down);
     assert_ne!(rt.state.tab.selected_commit, before);
 }
+
+#[test]
+fn unwrapped_split_diff_scrolls_code_inside_equal_panes() {
+    let mut state = AppState::default();
+    scene_diff(&mut state);
+    state.config.settings.word_wrap_diff = false;
+    state.config.settings.diff_mode = config::DiffViewMode::Split;
+    let CenterView::Diff(panel) = &mut state.tab.center_view else { unreachable!() };
+    panel.loaded_diff_mode = config::DiffViewMode::Split;
+    let long = "abcd".repeat(65);
+    let patch = format!("@@ -1 +1 @@\n-{long}old\n+{long}new\n");
+    panel.diff = Some(ui::diff::DiffPresentation::new(git::diff::parse_unified_diff(&patch, "wide.rs")));
+    let mut rt = runtime(state);
+    let settle = |rt: &mut Runtime<AppState>| {
+        for _ in 0..15 { rt.frame(FRAME); }
+    };
+    settle(&mut rt);
+    let rect = |rt: &Runtime<AppState>, key: &str| rt.presented(key).unwrap_or_else(|| panic!("missing {key}")).0;
+    let left = code_key(&rt, "drow-1/old");
+    let right = code_key(&rt, "drow-1/new");
+    for width in [1440.0, 1150.0] {
+        rt.set_viewport((width, 900.0), 2.0);
+        settle(&mut rt);
+        let viewport = rect(&rt, "diff-scroll");
+        let old = rect(&rt, "drow-1/old");
+        let new = rect(&rt, "drow-1/new");
+        assert_eq!(rect(&rt, "hunk-0")[2], viewport[2]);
+        assert!((old[2] - new[2]).abs() < 1.0);
+        assert!((old[0] - viewport[0]).abs() < 1.0);
+        assert!((new[0] + new[2] - viewport[0] - viewport[2]).abs() < 1.0);
+    }
+    let old = rect(&rt, "drow-1/old");
+    let new = rect(&rt, "drow-1/new");
+    rt.wheel_xy(old[0] + 90.0, old[1] + 10.0, -3000.0, 0.0);
+    settle(&mut rt);
+    for (key, pane) in [(&left, old), (&right, new)] {
+        let line = rect(&rt, key);
+        let end = line[0] + line[2];
+        assert!(line[0] < pane[0] && (pane[0]..=pane[0] + pane[2]).contains(&end));
+    }
+    assert_eq!(rect(&rt, "drow-1/old"), old);
+    assert_eq!(rect(&rt, "drow-1/new"), new);
+    for wrap in [true, false] {
+        rt.update(|s, _| s.config.settings.word_wrap_diff = wrap);
+        settle(&mut rt);
+        assert_eq!(rect(&rt, &left)[3] > old[3], wrap);
+        assert!((rect(&rt, "drow-1/new")[0] - new[0]).abs() < 0.5);
+    }
+}
