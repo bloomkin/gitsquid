@@ -799,6 +799,7 @@ pub enum GitOpRequest {
     },
     DiscardAll,
     ApplyPatch {
+        hunk_idx: usize,
         patch: String,
         cached: bool,
         reverse: bool,

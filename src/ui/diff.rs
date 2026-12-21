@@ -449,7 +449,8 @@ fn build_diff_body(s: &AppState, d: &DiffPanelState, theme: &'static Theme) -> E
     let target_c = d.target.clone();
     let any_busy = s.is_op_busy();
     let patch_busy = match s.active_busy_op() {
-        Some(BusyOp::ApplyPatch { cached, reverse }) => Some((*cached, *reverse)),
+        Some(BusyOp::ApplyPatch { diff_version, hunk_idx, cached, reverse })
+            if *diff_version == s.diff_version => Some((*hunk_idx, *cached, *reverse)),
         _ => None,
     };
     let ver = (
@@ -604,7 +605,7 @@ fn build_hunk_header_row(
     hunk_idx: usize,
     diff: &Rc<DiffPresentation>,
     target: &DiffTarget,
-    patch_busy: Option<(bool, bool)>,
+    patch_busy: Option<(usize, bool, bool)>,
     any_busy: bool,
     theme: &'static Theme,
 ) -> El {
@@ -636,7 +637,7 @@ fn build_hunk_header_row(
     };
     for &(name, label, progress, cached, reverse) in actions {
         let key = format!("{name}-hunk-{hunk_idx}");
-        let loading = patch_busy == Some((cached, reverse));
+        let loading = patch_busy == Some((hunk_idx, cached, reverse));
         let mut button = theme.patch_btn(
             key,
             if loading { progress } else { label },
@@ -649,6 +650,7 @@ fn build_hunk_header_row(
             button = button.on_press(move |s: &mut AppState| {
                 if let Some(patch) = build_hunk_patch(&diff.file, hunk_idx) {
                     s.dispatch_op(GitOpRequest::ApplyPatch {
+                        hunk_idx,
                         patch,
                         cached,
                         reverse,

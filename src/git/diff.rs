@@ -624,7 +624,7 @@ index 1111111..2222222 100644
         let second = build_hunk_patch(&split, 1).unwrap();
         assert_eq!(build_hunk_patch(&unified, 1).unwrap(), second);
         super::super::ops::execute_op(fixture.path(), super::super::GitOpRequest::ApplyPatch {
-            patch: first, cached: true, reverse: false,
+            hunk_idx: 0, patch: first, cached: true, reverse: false,
         }).unwrap();
         let staged = run(&["show", ":multi.txt"]);
         assert!(staged.contains("first edit"));

@@ -831,6 +831,7 @@ mod tests {
         let stage = operation(
             &repo,
             GitOpRequest::ApplyPatch {
+                hunk_idx: 0,
                 patch: patch.clone(),
                 cached: true,
                 reverse: false,
@@ -842,6 +843,7 @@ mod tests {
         let discard = operation(
             &repo,
             GitOpRequest::ApplyPatch {
+                hunk_idx: 0,
                 patch,
                 cached: false,
                 reverse: true,

@@ -404,7 +404,7 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         GitOpRequest::UnstageAll => super::file_undo::stage(repo, None, false),
         GitOpRequest::DiscardFile { path, untracked } => super::file_undo::discard_file(repo, &path, untracked),
         GitOpRequest::DiscardAll => super::file_undo::discard_all(repo),
-        GitOpRequest::ApplyPatch { patch, cached, reverse } => {
+        GitOpRequest::ApplyPatch { patch, cached, reverse, .. } => {
             super::file_undo::patch(repo, &patch, cached, reverse)
         }
         GitOpRequest::Commit { message, amend_head } => {

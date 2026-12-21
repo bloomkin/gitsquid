@@ -516,7 +516,7 @@ pub enum BusyOp {
     DiscardAll,
     StageFile(String),
     UnstageFile(String),
-    ApplyPatch { cached: bool, reverse: bool },
+    ApplyPatch { diff_version: u64, hunk_idx: usize, cached: bool, reverse: bool },
     Other,
 }
 
@@ -527,7 +527,7 @@ struct ActiveOp {
     kind: BusyOp,
 }
 
-fn busy_op_for(op: &GitOpRequest) -> BusyOp {
+fn busy_op_for(op: &GitOpRequest, diff_version: u64) -> BusyOp {
     match op {
         GitOpRequest::FetchAll | GitOpRequest::FetchRemote(_)
         | GitOpRequest::PullBranch { .. } | GitOpRequest::PullInactiveBranch(_) => {
@@ -559,9 +559,9 @@ fn busy_op_for(op: &GitOpRequest) -> BusyOp {
         GitOpRequest::DiscardAll => BusyOp::DiscardAll,
         GitOpRequest::StageFile(p) => BusyOp::StageFile(p.clone()),
         GitOpRequest::UnstageFile(p) => BusyOp::UnstageFile(p.clone()),
-        GitOpRequest::ApplyPatch {
-            cached, reverse, ..
-        } => BusyOp::ApplyPatch {
+        GitOpRequest::ApplyPatch { hunk_idx, cached, reverse, .. } => BusyOp::ApplyPatch {
+            diff_version,
+            hunk_idx: *hunk_idx,
             cached: *cached,
             reverse: *reverse,
         },
@@ -2192,7 +2192,7 @@ impl AppState {
         let Some(worker) = self.worker.clone() else { return };
         self.op_seq += 1;
         let op_id = self.op_seq;
-        let kind = busy_op_for(&op);
+        let kind = busy_op_for(&op, self.diff_version);
         let push = kind == BusyOp::Push;
         self.active_ops.push(ActiveOp {
             id: op_id,
