@@ -457,7 +457,7 @@ pub(super) fn mono_text(content: impl rune::IntoTextStr, size: f32, weight: f32,
 
 // Inline 16 × 16 SVG icons share the same view box.
 macro_rules! svg_icon {
-    ($id:ident, $name:literal, $body:literal) => {
+    ($id:ident, $name:literal, $body:expr) => {
         pub static $id: Icon = Icon { name: $name, view: 16.0, body: $body };
     };
 }
@@ -474,9 +474,17 @@ svg_icon!(ICON_LAPTOP, "gs-laptop",
 svg_icon!(ICON_TAG, "gs-tag",
     r#"<path d="M2.5 8.5V3.5a1 1 0 0 1 1-1h5l5 5-5 5-6-4Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><circle cx="5.5" cy="5.5" r="1" fill="currentColor"/>"#
 );
-svg_icon!(ICON_STASH, "gs-stash",
-    r#"<path d="M1.5 8 4 3.5h8L14.5 8v4a.5.5 0 0 1-.5.5H2a.5.5 0 0 1-.5-.5V8Zm0 0h4l1 1.5h3l1-1.5h4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/>"#
-);
+macro_rules! stash_tray {
+    () => {
+        r#"<path d="M4 7 1.5 10v3a.75.75 0 0 0 .75.75h11.5a.75.75 0 0 0 .75-.75v-3L12 7M1.5 10h4l1 1.5h3l1-1.5h4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>"#
+    };
+}
+svg_icon!(ICON_STASH, "gs-stash", concat!(stash_tray!(),
+    r#"<path d="M7.15 1.5h1.7v4H11l-3 3-3-3h2.15Z" fill="currentColor"/>"#
+));
+svg_icon!(ICON_POP, "gs-pop", concat!(stash_tray!(),
+    r#"<path d="M7.15 8.5h1.7v-4H11l-3-3-3 3h2.15Z" fill="currentColor"/>"#
+));
 svg_icon!(ICON_WORKTREE, "gs-worktree",
     r#"<path d="M8 2.5v11M8 5.5L4.5 8M8 7.5l3.5 2.5M4.5 3.5h7" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>"#
 );
@@ -494,9 +502,6 @@ svg_icon!(ICON_FETCH, "gs-fetch",
 );
 svg_icon!(ICON_PUSH, "gs-push",
     r#"<path d="M8 10.5v-8M5 5.5 8 2.5l3 3M2.5 13h11" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>"#
-);
-svg_icon!(ICON_POP, "gs-pop",
-    r#"<path d="M3 10v2.5h10V10M8 2.5v6.5M5.5 5 8 2.5 10.5 5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#
 );
 svg_icon!(ICON_SEARCH, "gs-search",
     r#"<circle cx="7" cy="7" r="4.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10.3 10.3 3.2 3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>"#
