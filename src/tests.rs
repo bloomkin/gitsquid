@@ -450,3 +450,37 @@ fn shift_selected_commits_show_the_net_diff_and_squash_from_any_selected_row() {
     assert_eq!(repo.git(&["show", ":after"]), format!("{edited}staged"));
     assert_eq!(std::fs::read_to_string(root.join("after")).unwrap(), format!("{edited}unstaged\n"));
 }
+
+#[test]
+fn switching_tabs_while_editing_restores_graph_shortcuts() {
+    let mut rt = runtime(fixture_state(true, true));
+    rt.on_key = Some(on_key);
+    rt.frame(FRAME);
+    click(&mut rt, "wip-inline-input");
+    press(&mut rt, Key::Down);
+    assert_eq!(rt.state.tab.selected_commit.as_deref(), Some("__wip__"));
+    let cycle = |rt: &mut Runtime<AppState>, shift| {
+        rt.key(KeyEvent { key: Key::Tab, mods: rune::Mods { ctrl: true, shift, ..Default::default() } });
+        rt.frame(FRAME);
+    };
+    cycle(&mut rt, false);
+    // Reload after the cached snapshot expires and the working tree becomes clean.
+    rt.update(|s, _| {
+        s.evict_expired_tabs(std::time::Instant::now() + state::TAB_CACHE_TTL);
+    });
+    cycle(&mut rt, true);
+    let mut clean = fixture_state(false, true);
+    rt.update(|s, _| s.on_repo_loaded(s.load_gen, Ok(clean.repo.take().unwrap())));
+    rt.frame(FRAME);
+    assert!(rt.find("wip-inline-input").is_none());
+    rt.update(|s, _| s.open_diff(DiffTarget::CommitFile {
+        sha: s.tab.selected_commit.clone().unwrap(),
+        path: clean.commit_files[0].path.clone(),
+    }));
+    rt.frame(FRAME);
+    press(&mut rt, Key::Escape);
+    assert!(matches!(rt.state.tab.center_view, CenterView::Graph));
+    let before = rt.state.tab.selected_commit.clone();
+    press(&mut rt, Key::Down);
+    assert_ne!(rt.state.tab.selected_commit, before);
+}

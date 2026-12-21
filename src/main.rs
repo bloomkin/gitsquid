@@ -165,7 +165,7 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             s.close_search(tx);
             return true;
         }
-        if s.has_focused_text_input() {
+        if tx.text_focused() {
             tx.blur();
             return true;
         }
@@ -203,7 +203,7 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         && s.popover.is_none()
         && s.context_menu.is_none()
         && s.file_history.is_none()
-        && !s.has_focused_text_input()
+        && !tx.text_focused()
     {
         let delta = if ev.key == Key::Down { 1 } else { -1 };
         match (&s.tab.center_view, &ev.key, ev.mods.cmd) {

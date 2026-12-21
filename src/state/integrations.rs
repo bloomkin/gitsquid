@@ -39,10 +39,6 @@ impl IntegrationEditor {
         };
     }
 
-    pub(super) fn focused(&self) -> bool {
-        self.custom_host.focused || self.custom_token.focused || self.edited_token.focused
-    }
-
     pub fn cancel_transient(&mut self) -> bool {
         if self.confirm_remove.take().is_some() {
             return true;

@@ -590,10 +590,6 @@ pub struct ProfileEditor {
 }
 
 impl ProfileEditor {
-    fn focused(&self) -> bool {
-        self.name.focused || self.git_name.focused || self.git_email.focused || self.ssh_key.focused
-    }
-
     fn is_blank(&self) -> bool {
         self.id.is_none()
             && self.name.text.is_empty()
@@ -1441,20 +1437,6 @@ impl AppState {
         self.tab.center_view = CenterView::Graph;
         self.tab.selected_file_path = None;
         self.reset_diff_scroll_metrics();
-    }
-
-    pub fn has_focused_text_input(&self) -> bool {
-        self.search_query.focused
-            || self.tab.commit_summary.focused
-            || self.tab.wip_inline_summary.focused
-            || self.tab.commit_desc.focused
-            || self.message_edit.as_ref().is_some_and(|e| e.summary.focused || e.description.focused)
-            || self.profile_editor.focused()
-            || self.settings_edits.new_group.focused
-            || self.settings_edits.rename_group_input.focused
-            || self.dialog_input1.focused
-            || self.dialog_input2.focused
-            || self.integration_editor.focused()
     }
 
     pub fn request_load_active_repo(&mut self) {
