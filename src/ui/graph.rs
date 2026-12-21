@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::time::Duration;
 
 use rune::{
@@ -46,18 +47,35 @@ fn indexed_refs<'a>(repo: &'a RepoData, sha: &str) -> impl ExactSizeIterator<Ite
     repo.graph.ref_indices(sha).iter().map(|&index| &repo.refs[index])
 }
 
-fn ref_label_overflow<'a>(
-    primary: &RefInfo,
-    refs: impl ExactSizeIterator<Item = &'a RefInfo>,
-) -> (Option<&'a RefInfo>, usize) {
-    let count = refs.len();
-    let remote = if primary.kind == RefKind::LocalBranch {
-        refs.filter(|r| r.kind == RefKind::RemoteBranch && r.name == primary.name)
-            .max_by_key(|r| primary.upstream.as_deref() == r.full_name.strip_prefix("refs/remotes/"))
-    } else {
-        None
-    };
-    (remote, count.saturating_sub(1 + usize::from(remote.is_some())))
+#[derive(Clone, Copy)]
+struct RefLabel<'a> {
+    reference: &'a RefInfo,
+    remote: Option<&'a RefInfo>,
+}
+
+fn ref_labels<'a>(refs: impl ExactSizeIterator<Item = &'a RefInfo> + Clone) -> Vec<RefLabel<'a>> {
+    let mut labels = Vec::with_capacity(refs.len());
+    let mut locals = HashMap::new();
+    for reference in refs.clone().filter(|r| r.kind == RefKind::LocalBranch) {
+        locals.insert(reference.name.as_str(), labels.len());
+        labels.push(RefLabel { reference, remote: None });
+    }
+    for mut reference in refs.filter(|r| r.kind != RefKind::LocalBranch) {
+        if reference.kind == RefKind::RemoteBranch
+            && let Some(&index) = locals.get(reference.name.as_str())
+        {
+            // Fold one remote per local, preferring its upstream. Keep other remotes actionable.
+            let label = &mut labels[index];
+            let upstream = label.reference.upstream.as_deref();
+            if label.remote.is_none() || upstream == reference.full_name.strip_prefix("refs/remotes/") {
+                let Some(previous) = label.remote.replace(reference) else { continue };
+                reference = previous;
+            }
+        }
+        labels.push(RefLabel { reference, remote: None });
+    }
+    labels.sort_by_key(|label| ref_priority(label.reference));
+    labels
 }
 
 fn ref_menu_open(s: &AppState) -> bool {
@@ -288,10 +306,9 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
     }
     let sha = s.graph_ref_hover.as_deref()?;
     let repo = s.repo.as_ref()?;
-    let refs = indexed_refs(repo, sha);
-    let primary = refs.clone().min_by_key(|r| ref_priority(r))?;
-    let (remote, extra) = ref_label_overflow(primary, refs.clone());
-    if extra == 0 {
+    let labels = ref_labels(indexed_refs(repo, sha));
+    let (primary, remaining) = labels.split_first()?;
+    if remaining.is_empty() {
         return None;
     }
 
@@ -301,8 +318,8 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
     let opens_above = cx.anchor_placement(REF_LIST_KEY).is_some_and(|(side, _)| side == Side::Top);
     let drop_label = s.graph_branch_drag.as_ref().and_then(|drag| drag.target.as_ref())
         .and_then(|target| target.label_key.as_deref());
-    let build_item = |reference: &RefInfo| {
-        let is_primary = reference.full_name == primary.full_name;
+    let build_item = |&RefLabel { reference, remote }: &RefLabel| {
+        let is_primary = reference.full_name == primary.reference.full_name;
         let [bg, fg] = match (is_primary, reference.kind, theme.graph.local_ref) {
             (true, _, _) => [theme.cyan_bg, theme.graph.head_text],
             (false, RefKind::LocalBranch, Some(local)) => local,
@@ -332,7 +349,7 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
         item = item
             .child(ref_label_text(reference, fg).wrap_anywhere())
             .child(icon(glyph, REF_ICON_SIZE).color(fg));
-        if is_primary && let Some(remote) = remote {
+        if let Some(remote) = remote {
             let key = format!("graph-folded-{}", remote.full_name);
             let remote_icon = row()
                 .key(&key)
@@ -349,13 +366,7 @@ pub(super) fn build_ref_list(s: &AppState, theme: &'static Theme, cx: &Cx<AppSta
         super::with_ref_context_menu(item, reference, true)
     };
     let primary_item = build_item(primary);
-    let mut sorted: Vec<_> = refs.collect();
-    sorted.sort_by_key(|r| ref_priority(r));
-    let remaining = popover::fit_scroll(col().w_full().children(
-        sorted.into_iter().skip(1)
-            .filter(|r| remote.is_none_or(|remote| remote.full_name != r.full_name))
-            .map(build_item),
-    ));
+    let remaining = popover::fit_scroll(col().w_full().children(remaining.iter().map(build_item)));
     let sha = sha.to_owned();
     let surface = col()
         .key(REF_LIST_KEY)
@@ -854,7 +865,8 @@ fn build_branch_cell<'a>(
         .center_y()
         .gap(3.0);
 
-    let Some(primary) = refs.clone().min_by_key(|r| ref_priority(r)) else {
+    let labels = ref_labels(refs);
+    let Some(&RefLabel { reference: primary, remote }) = labels.first() else {
         if let Some(ghost) = ghost_ref {
             let ic = if ghost.kind == RefKind::RemoteBranch {
                 &ICON_REMOTE
@@ -889,7 +901,7 @@ fn build_branch_cell<'a>(
         }
         return (base, None);
     };
-    let (remote, extra) = ref_label_overflow(primary, refs);
+    let extra = labels.len() - 1;
 
     let lane_col = theme.lane_color(gr.node_color as usize);
     let [local_bg, local_fg] = theme.graph.local_ref.unwrap_or([theme.remote_bg, theme.text]);
