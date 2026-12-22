@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.27 — 2026-12-22
+
+### Changed
+
+- In-app updates and GitHub releases now show the same notes from the GitSquid changelog. This release leaves app behavior unchanged.
+
 ## 0.1.26 — 2026-12-21
 
 ### Fixed
