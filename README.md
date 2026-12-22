@@ -8,7 +8,7 @@
 
 ## Install
 
-1. Download the `.dmg` under **Assets** on the [latest GitSquid release](https://github.com/timwedde/gitsquid/releases/latest).
+1. Download the `.dmg` under **Assets** on the [latest GitSquid release](https://github.com/bloomkin/gitsquid/releases/latest).
 2. Open the DMG and drag **GitSquid** into **Applications**.
 3. Open **GitSquid** from Applications.
 
