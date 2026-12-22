@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.28 — 2026-12-22
+
+### Changed
+
+- GitSquid now checks for updates in the Bloomkin GitHub organization.
+
 ## 0.1.27 — 2026-12-22
 
 ### Changed
