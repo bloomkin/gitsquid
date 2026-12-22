@@ -14,7 +14,7 @@
 
 GitSquid requires an Apple Silicon Mac, macOS 12 or later, and Git. If you need Git, run `xcode-select --install` in Terminal to install Apple’s Command Line Tools.
 
-After installing, use **GitSquid → Check for Updates…** to check for a new version.
+After installing, use **GitSquid → Check for Updates…** to check for a new version. See the [changelog](CHANGELOG.md) for what’s new.
 
 ## Features
 

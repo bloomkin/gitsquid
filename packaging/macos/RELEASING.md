@@ -35,11 +35,15 @@ Open the DMG in `target/macos` to check the window layout and drag-install flow.
 
 ## Cut a release
 
-Update the version in `Cargo.toml`, refresh and commit `Cargo.lock`, and push the matching tag after the release commit lands on GitHub.
+Update the version in `Cargo.toml` and `Cargo.lock`. Review the [changelog](../../CHANGELOG.md), consolidate the unreleased bullets under a dated heading such as `## 0.2.0 — 2026-12-22`, and restore an empty `## Unreleased` above it.
+
+Preview the notes before committing all three files. The workflow requires exactly one dated section for the tag with at least one bullet. It uses that section for both GitHub Releases and Sparkle.
 
 ```sh
+awk -v version=0.2.0 -f packaging/release-notes.awk CHANGELOG.md
+git commit -m "Release v0.2.0" -- Cargo.toml Cargo.lock CHANGELOG.md
 git tag v0.2.0
-git push origin v0.2.0
+git push origin HEAD v0.2.0
 ```
 
 Actions signs and notarizes the DMG and generates a signed appcast. When the previous stable release has a DMG, Sparkle can generate one delta from that exact archive. Actions applies the delta and verifies the patched app's signature before publishing it with the appcast and full DMG. The full DMG also serves updates from older versions and cases where Sparkle skips the delta.
