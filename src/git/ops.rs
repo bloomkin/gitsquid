@@ -258,6 +258,22 @@ fn fast_forward_tag(repo: &str, drop: &BranchDrop) -> Result<OpOutcome, String> 
     Ok(OpOutcome::ok(ref_undo::tag_change(tag.full_name.clone(), Some(old), Some(new))))
 }
 
+pub(super) fn tag_remotes(repo: &str, name: &str) -> Result<(String, Vec<String>), String> {
+    let reference = format!("refs/tags/{name}");
+    git_read(repo, &["check-ref-format", &reference])?;
+    let oid = ref_undo::direct_ref(repo, &reference)?
+        .ok_or_else(|| format!("Tag {name} no longer exists."))?;
+    let mut remotes = Vec::new();
+    for remote in git_read(repo, &["remote"])?.lines() {
+        let refs = git_read(repo, &["ls-remote", "--refs", "--", remote, &reference])
+            .map_err(|error| format!("Could not check {remote} for {name}. {error}"))?;
+        if refs.lines().any(|line| line.split_once('\t').is_some_and(|(_, r)| r == reference)) {
+            remotes.push(remote.to_owned());
+        }
+    }
+    Ok((oid, remotes))
+}
+
 fn push_tag(repo: &str, name: &str, remote: &str) -> Result<OpOutcome, String> {
     let reference = format!("refs/tags/{name}");
     let local = git_read(repo, &["rev-parse", "--verify", "--end-of-options", &reference])?;
@@ -459,8 +475,8 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         GitOpRequest::CreateTag { name, target, message } => {
             ref_undo::create_tag(repo, &name, &target, &message).map(OpOutcome::ok)
         }
-        GitOpRequest::DeleteTag { name, remote } => {
-            ref_undo::delete_tag(repo, &name, remote.as_deref()).map(OpOutcome::ok)
+        GitOpRequest::DeleteTag { name, oid, remote } => {
+            ref_undo::delete_tag(repo, &name, oid, remote.as_deref()).map(OpOutcome::ok)
         }
         GitOpRequest::PushTag { name, remote } => push_tag(repo, &name, &remote),
         GitOpRequest::CherryPick(sha) => move_head(&["cherry-pick", &sha], Effect::Worktree),
@@ -705,8 +721,15 @@ mod tests {
         local.git(&["push", "origin", "refs/tags/release"]);
         let tag = local.oid("refs/tags/release");
         let commit = local.oid("HEAD");
+        let other = TestRepo::new();
+        local.git(&["remote", "add", "other", other.path()]);
+        let (oid, remotes) = tag_remotes(local.path(), "release").unwrap();
+        assert_eq!(remotes, ["origin"]);
+        local.git(&["push", "other", "refs/tags/release"]);
+        assert_eq!(tag_remotes(local.path(), "release").unwrap().1, ["origin", "other"]);
         let delete = GitOpRequest::DeleteTag {
             name: "release".into(),
+            oid,
             remote: Some("origin".into()),
         };
 
@@ -717,11 +740,14 @@ mod tests {
 
         remote.git(&["update-ref", "refs/tags/release", &tag]);
         let undo = local.run(delete).undo.unwrap();
+        assert_eq!(other.oid("refs/tags/release"), tag);
+        local.git(&["remote", "remove", "other"]);
         local.run(GitOpRequest::FetchAll);
         assert!(local.git(&["tag"]).is_empty());
         local.run(GitOpRequest::Undo(undo));
         assert_eq!(local.oid("refs/tags/release"), tag);
         assert!(remote.git(&["tag"]).is_empty());
+        assert!(tag_remotes(local.path(), "release").unwrap().1.is_empty());
     }
 
     #[test]

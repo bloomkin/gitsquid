@@ -506,12 +506,13 @@ pub(super) fn create_tag(
 pub(super) fn delete_tag(
     repo: &str,
     name: &str,
+    oid: String,
     remote: Option<&str>,
 ) -> Result<Option<UndoAction>, String> {
     let reference = format!("refs/tags/{name}");
-    git_read(repo, &["check-ref-format", &reference])?;
-    let oid =
-        direct_ref(repo, &reference)?.ok_or_else(|| format!("Tag {name} no longer exists."))?;
+    if direct_ref(repo, &reference)?.as_ref() != Some(&oid) {
+        return Err(format!("Tag {name} changed before deletion."));
+    }
     if let Some(remote) = remote {
         let lease = format!("--force-with-lease={reference}:{oid}");
         git_write(repo, &["push", "--no-follow-tags", &lease, "--", remote, &format!(":{reference}")])?;
@@ -594,7 +595,7 @@ mod tests {
         .unwrap();
         let signed = object.trim();
         repo.git(&["update-ref", "refs/tags/release", signed]);
-        let delete = run(&repo, GitOpRequest::DeleteTag { name: "release".into(), remote: None });
+        let delete = run(&repo, GitOpRequest::DeleteTag { name: "release".into(), oid: signed.into(), remote: None });
 
         repo.git(&["update-ref", "refs/tags/release", &annotated]);
         assert!(execute_op(repo.path(), GitOpRequest::Undo(delete.clone())).is_err());

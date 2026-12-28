@@ -415,14 +415,10 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
             menu = menu
                 .item(git_item(format!("Checkout {name}"), GitOpRequest::Checkout(name.clone())))
                 .item(push)
-                .item(git_item("Delete Local Tag...", GitOpRequest::DeleteTag {
-                    name: name.clone(), remote: None,
-                }).key("tag-delete").danger(true));
-            for remote in &repo.remotes {
-                menu = menu.item(git_item(format!("Delete Locally and on {}...", remote.name),
-                    GitOpRequest::DeleteTag { name: name.clone(), remote: Some(remote.name.clone()) },
-                ).danger(true));
-            }
+                .item(ctx_item(format!("Delete tag {name}..."), {
+                    let name = name.clone();
+                    move |s| s.request_tag_deletion(name.clone())
+                }).key("tag-delete").danger(true).disabled(s.is_op_busy()));
         }
         ContextTarget::Worktree { path, is_main } => {
             let p1 = path.clone();
@@ -550,6 +546,27 @@ fn build_modal(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) {
     use DialogInput::{First, Second};
     let field = |slot: DialogInput, label, placeholder, mono| slot.field(s, label, placeholder, mono);
     let shell = match modal {
+        ModalState::CheckingTagRemotes(_) => ModalShell::new("dlg-tag-check", "Checking remotes…")
+            .cancel(theme, "Cancel"),
+        ModalState::ChooseTagRemote { repo, name, oid, remotes } => {
+            let mut shell = ModalShell::new("dlg-tag-remote", "Choose a remote")
+                .description(theme, &format!("Which remote should {name} be deleted from along with the local tag? Other remotes can restore it on fetch."))
+                .scrollable()
+                .cancel(theme, "Cancel");
+            for remote in remotes {
+                let repo = repo.clone();
+                let op = GitOpRequest::DeleteTag {
+                    name: name.clone(), oid: oid.clone(), remote: Some(remote.clone()),
+                };
+                shell = shell.child(raised_btn(theme, format!("tag-remote-{remote}"), remote, 13.0)
+                    .w_full().h(32.0).on_press(move |s: &mut AppState| {
+                        if s.active_repo_path() == Some(&repo) {
+                            s.dispatch_op(op.clone());
+                        }
+                    }));
+            }
+            shell
+        }
         ModalState::ConfirmGitAction(action) => {
             ModalShell::new("dlg-confirm-git-action", action.title)
                 .width(440.0)

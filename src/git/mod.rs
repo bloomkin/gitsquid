@@ -593,6 +593,7 @@ impl ReadRequest {
 }
 
 pub enum GitJob {
+    ResolveTagRemotes { id: u64, repo: String, name: String },
     LoadRepo {
         repo: String,
         max_commits: usize,
@@ -822,7 +823,7 @@ pub enum GitOpRequest {
         target: String,
         message: String,
     },
-    DeleteTag { name: String, remote: Option<String> },
+    DeleteTag { name: String, oid: String, remote: Option<String> },
     PushTag { name: String, remote: String },
     CherryPick(String),
     RevertCommit(String),
@@ -1135,6 +1136,13 @@ fn process_job(job: GitJob, handle: &AppHandle<AppState>, watched: &mut Option<W
                 let result = check.resolve_with_worktrees(&repo, Some(&paths));
                 handle.update(move |s, _| s.on_identity_resolved(repo, epoch, check.revision, result));
             }
+        }
+        GitJob::ResolveTagRemotes { id, repo, name } => {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                let result = ops::tag_remotes(&repo, &name);
+                handle.update(move |s, _| s.on_tag_remotes(id, repo, name, result));
+            });
         }
         GitJob::CloneRepo { id, group, repo, url, profile } => {
             let handle = handle.clone();

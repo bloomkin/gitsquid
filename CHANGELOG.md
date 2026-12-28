@@ -4,7 +4,7 @@
 
 ### Added
 
-- Delete a tag locally and on a selected remote so fetching from that remote won’t bring it back.
+- Deleting a tag also removes it from its remote. GitSquid only asks which remote when several have the tag.
 
 ## 0.1.28 — 2026-12-22
 

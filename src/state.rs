@@ -217,6 +217,8 @@ pub enum ModalState {
     RewriteMessageConfirm,
     ForcePushConfirm(ForcePushTarget),
     ConfirmGitAction(GitActionConfirmation),
+    CheckingTagRemotes(u64),
+    ChooseTagRemote { repo: String, name: String, oid: String, remotes: Vec<String> },
     CreateBranch {
         start_point: String,
     },
@@ -2068,6 +2070,33 @@ impl AppState {
         });
     }
 
+    pub fn request_tag_deletion(&mut self, name: String) {
+        let Some(repo) = self.active_repo_path().map(str::to_owned) else { return };
+        if self.is_op_busy() { return; }
+        self.op_seq += 1;
+        let id = self.op_seq;
+        if self.send_job(GitJob::ResolveTagRemotes { id, repo, name }) {
+            self.modal = Some(ModalState::CheckingTagRemotes(id));
+        }
+    }
+
+    pub fn on_tag_remotes(
+        &mut self, id: u64, repo: String, name: String, result: Result<(String, Vec<String>), String>,
+    ) {
+        if self.modal != Some(ModalState::CheckingTagRemotes(id)) { return; }
+        self.modal = None;
+        if self.active_repo_path() != Some(&repo) { return; }
+        match result {
+            Err(error) => self.notify_error(error),
+            Ok((oid, mut remotes)) if remotes.len() <= 1 => {
+                self.dispatch_op(GitOpRequest::DeleteTag { name, oid, remote: remotes.pop() });
+            }
+            Ok((oid, remotes)) => {
+                self.modal = Some(ModalState::ChooseTagRemote { repo, name, oid, remotes });
+            }
+        }
+    }
+
     pub fn dispatch_op(&mut self, op: GitOpRequest) {
         if self.is_op_busy() {
             return;
@@ -2097,14 +2126,14 @@ impl AppState {
                 format!("This will delete {branch} from {remote} for everyone using that remote."),
                 "Delete branch",
             ),
-            GitOpRequest::DeleteTag { name, remote: Some(remote) } => (
+            GitOpRequest::DeleteTag { name, remote: Some(remote), .. } => (
                 "Delete local and remote tag?",
                 format!("Delete {name} locally and from {remote} for everyone using that remote. Undo only restores the local tag."),
                 "Delete both",
             ),
-            GitOpRequest::DeleteTag { name, remote: None } => (
+            GitOpRequest::DeleteTag { name, remote: None, .. } => (
                 "Delete local tag?",
-                format!("Delete {name} locally. Fetching can restore it if it exists on a remote."),
+                format!("Delete the local tag {name}? No remote has this tag."),
                 "Delete tag",
             ),
             GitOpRequest::FastForwardTag(drop) => (
