@@ -503,11 +503,19 @@ pub(super) fn create_tag(
     Ok(tag_change(reference, None, Some(oid)))
 }
 
-pub(super) fn delete_tag(repo: &str, name: &str) -> Result<Option<UndoAction>, String> {
+pub(super) fn delete_tag(
+    repo: &str,
+    name: &str,
+    remote: Option<&str>,
+) -> Result<Option<UndoAction>, String> {
     let reference = format!("refs/tags/{name}");
     git_read(repo, &["check-ref-format", &reference])?;
     let oid =
         direct_ref(repo, &reference)?.ok_or_else(|| format!("Tag {name} no longer exists."))?;
+    if let Some(remote) = remote {
+        let lease = format!("--force-with-lease={reference}:{oid}");
+        git_write(repo, &["push", "--no-follow-tags", &lease, "--", remote, &format!(":{reference}")])?;
+    }
     let action = RefChange {
         name: reference,
         oid: Change {
@@ -515,7 +523,10 @@ pub(super) fn delete_tag(repo: &str, name: &str) -> Result<Option<UndoAction>, S
             after: None,
         },
     };
-    action.apply(repo, true)?;
+    action.apply(repo, true).map_err(|error| match remote {
+        Some(remote) => format!("Deleted {name} from {remote}, but local deletion failed. {error}"),
+        None => error,
+    })?;
     Ok(Some(LocalRefUndo::Tag(action).into()))
 }
 
@@ -583,7 +594,7 @@ mod tests {
         .unwrap();
         let signed = object.trim();
         repo.git(&["update-ref", "refs/tags/release", signed]);
-        let delete = run(&repo, GitOpRequest::DeleteTag("release".into()));
+        let delete = run(&repo, GitOpRequest::DeleteTag { name: "release".into(), remote: None });
 
         repo.git(&["update-ref", "refs/tags/release", &annotated]);
         assert!(execute_op(repo.path(), GitOpRequest::Undo(delete.clone())).is_err());

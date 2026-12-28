@@ -822,7 +822,7 @@ pub enum GitOpRequest {
         target: String,
         message: String,
     },
-    DeleteTag(String),
+    DeleteTag { name: String, remote: Option<String> },
     PushTag { name: String, remote: String },
     CherryPick(String),
     RevertCommit(String),

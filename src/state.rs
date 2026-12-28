@@ -534,6 +534,7 @@ fn busy_op_for(op: &GitOpRequest, diff_version: u64) -> BusyOp {
             BusyOp::Fetch
         }
         GitOpRequest::Push | GitOpRequest::ForcePush(_) | GitOpRequest::PushBranch { .. }
+        | GitOpRequest::DeleteTag { remote: Some(_), .. }
         | GitOpRequest::PushTag { .. } => {
             BusyOp::Push
         }
@@ -2096,9 +2097,14 @@ impl AppState {
                 format!("This will delete {branch} from {remote} for everyone using that remote."),
                 "Delete branch",
             ),
-            GitOpRequest::DeleteTag(name) => (
+            GitOpRequest::DeleteTag { name, remote: Some(remote) } => (
+                "Delete local and remote tag?",
+                format!("Delete {name} locally and from {remote} for everyone using that remote. Undo only restores the local tag."),
+                "Delete both",
+            ),
+            GitOpRequest::DeleteTag { name, remote: None } => (
                 "Delete local tag?",
-                format!("This will delete the local tag {name}."),
+                format!("Delete {name} locally. Fetching can restore it if it exists on a remote."),
                 "Delete tag",
             ),
             GitOpRequest::FastForwardTag(drop) => (
@@ -2665,6 +2671,7 @@ pub fn op_requires_profile(op: &GitOpRequest) -> bool {
             | GitOpRequest::Push
             | GitOpRequest::ForcePush(_)
             | GitOpRequest::PushBranch { .. }
+            | GitOpRequest::DeleteTag { remote: Some(_), .. }
             | GitOpRequest::PushTag { .. }
             | GitOpRequest::PullBranch { .. }
             | GitOpRequest::PullInactiveBranch(_)

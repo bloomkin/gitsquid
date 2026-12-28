@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Delete a tag locally and on a selected remote so fetching from that remote won’t bring it back.
+
 ## 0.1.28 — 2026-12-22
 
 ### Changed

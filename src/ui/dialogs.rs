@@ -415,8 +415,14 @@ fn build_context_menu(s: &AppState, theme: &'static Theme, layer: &mut Vec<El>) 
             menu = menu
                 .item(git_item(format!("Checkout {name}"), GitOpRequest::Checkout(name.clone())))
                 .item(push)
-                .item(git_item(format!("Delete tag {name}..."), GitOpRequest::DeleteTag(name.clone()))
-                    .key("tag-delete").danger(true));
+                .item(git_item("Delete Local Tag...", GitOpRequest::DeleteTag {
+                    name: name.clone(), remote: None,
+                }).key("tag-delete").danger(true));
+            for remote in &repo.remotes {
+                menu = menu.item(git_item(format!("Delete Locally and on {}...", remote.name),
+                    GitOpRequest::DeleteTag { name: name.clone(), remote: Some(remote.name.clone()) },
+                ).danger(true));
+            }
         }
         ContextTarget::Worktree { path, is_main } => {
             let p1 = path.clone();

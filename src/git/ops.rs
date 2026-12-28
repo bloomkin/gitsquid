@@ -459,7 +459,9 @@ pub fn execute_op(repo: &str, op: GitOpRequest) -> Result<OpOutcome, String> {
         GitOpRequest::CreateTag { name, target, message } => {
             ref_undo::create_tag(repo, &name, &target, &message).map(OpOutcome::ok)
         }
-        GitOpRequest::DeleteTag(name) => ref_undo::delete_tag(repo, &name).map(OpOutcome::ok),
+        GitOpRequest::DeleteTag { name, remote } => {
+            ref_undo::delete_tag(repo, &name, remote.as_deref()).map(OpOutcome::ok)
+        }
         GitOpRequest::PushTag { name, remote } => push_tag(repo, &name, &remote),
         GitOpRequest::CherryPick(sha) => move_head(&["cherry-pick", &sha], Effect::Worktree),
         GitOpRequest::RevertCommit(sha) => move_head(&["revert", "--no-edit", &sha], Effect::Worktree),
@@ -691,6 +693,35 @@ mod tests {
         assert_eq!(repo.git(&["branch", "--show-current"]), "topic");
         assert_eq!(repo.oid("HEAD"), next);
         assert_eq!(repo.oid("main"), next);
+    }
+
+    #[test]
+    fn deleting_a_pushed_tag_checks_the_remote_and_survives_fetch() {
+        let local = TestRepo::with_author();
+        let remote = TestRepo::new();
+        local.git(&["remote", "add", "origin", remote.path()]);
+        local.git(&["commit", "--allow-empty", "-m", "root"]);
+        local.git(&["tag", "-a", "release", "-m", "annotation"]);
+        local.git(&["push", "origin", "refs/tags/release"]);
+        let tag = local.oid("refs/tags/release");
+        let commit = local.oid("HEAD");
+        let delete = GitOpRequest::DeleteTag {
+            name: "release".into(),
+            remote: Some("origin".into()),
+        };
+
+        remote.git(&["update-ref", "refs/tags/release", &commit]);
+        assert!(execute_op(local.path(), delete.clone()).is_err());
+        assert_eq!(remote.oid("refs/tags/release"), commit);
+        assert_eq!(local.oid("refs/tags/release"), tag);
+
+        remote.git(&["update-ref", "refs/tags/release", &tag]);
+        let undo = local.run(delete).undo.unwrap();
+        local.run(GitOpRequest::FetchAll);
+        assert!(local.git(&["tag"]).is_empty());
+        local.run(GitOpRequest::Undo(undo));
+        assert_eq!(local.oid("refs/tags/release"), tag);
+        assert!(remote.git(&["tag"]).is_empty());
     }
 
     #[test]
