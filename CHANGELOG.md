@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-### Added
+## 0.1.29 — 2026-12-28
 
-- Deleting a tag also removes it from its remote. GitSquid only asks which remote when several have the tag.
+### Changed
+
+- Deleting a pushed tag now removes it locally and from the remote. GitSquid asks you to choose a remote only when several have the tag.
 
 ## 0.1.28 — 2026-12-22
 
